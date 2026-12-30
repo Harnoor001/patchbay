@@ -101,6 +101,8 @@ Everything stays on your Mac. There is no account, sync or analytics.
 | ![A folder on the server next to a terminal](docs/files-light.png) | ![Processor, memory, GPUs and containers](docs/server-dark.png) |
 | **One command on several servers** | **Ports** |
 | ![The output of a command from two servers](docs/commands-light.png) | ![A port that leads to a notebook on the server](docs/ports-dark.png) |
+| **Databases of a server** | **Who can get in** |
+| ![A server with its key, saved password and three databases](docs/databases-light.png) | ![Every key that opens a server, and which ones are yours](docs/access-dark.png) |
 
 ## Getting started
 
