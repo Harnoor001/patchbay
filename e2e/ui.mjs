@@ -1461,6 +1461,7 @@ const scenarios = {
       await sheet.getByLabel("Database", { exact: true }).fill("shop");
       await sheet.getByText("Connects to store, runs mysql there and enters the password for you.").waitFor();
       await a.shot("database-new");
+      await a.dark("database-new-dark");
       await a.button("Save and open", sheet).click();
       await terminal("mysql>");
       await page.keyboard.type("show tables;\n");
@@ -1473,6 +1474,7 @@ const scenarios = {
       same(await page.getByRole("tab", { name: /shop/ }).count(), 1, "tabs for the same database");
       await a.nav("Hosts");
       await a.shot("database-details");
+      await a.dark("database-details-dark");
     });
     await step("a system user opens it through sudo, without a password of its own", async () => {
       await a.button("Add another", panel).click();
@@ -1544,6 +1546,76 @@ const scenarios = {
     return a;
   },
 
+  async access(step) {
+    const entry = (name, port, user) => `Host ${name}\n  HostName 127.0.0.1\n  Port ${port}\n  User ${user}\n  IdentityFile ~/.ssh/id_ed25519\n`;
+    const a = await app(browser, base, "access", { home: scratch({ config: entry("box", 2201, "keeper") + entry("store", 2401, "tester") + entry("gone", 1, "nobody") }) });
+    const { page } = a;
+    const panel = page.locator(".panel");
+    const dialog = page.getByRole("dialog");
+    const inside = (container, user, command) => execFileSync("docker", ["exec", "-u", user, container, "sh", "-c", command], { encoding: "utf8" });
+    const file = (user) => `/home/${user}/.ssh/authorized_keys`;
+    // Somebody who has left, with a key on both servers.
+    execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "sam@old-laptop", "-f", join(a.home, "sam")]);
+    const line = `from="10.9.*",no-pty ${a.file("sam.pub").trim()}`;
+    const [box, store] = [["patchbay-test-sshd", "keeper"], ["patchbay-test-databases", "tester"]];
+    for (const [c, user] of [box, store]) inside(c, user, `sed -i '/old-laptop/d' ${file(user)}; echo '${line}' >> ${file(user)}`);
+    const there = ([c, user]) => inside(c, user, `grep -c old-laptop ${file(user)} || true`).trim();
+    await step("a server lists every key that opens it, and says which are yours", async () => {
+      await a.nav("Access");
+      await a.name("box").click();
+      await a.button("Check who can get in", panel).click();
+      await trust(a);
+      await panel.getByText(/^7 keys open keeper on box\. 6 are yours\.$/).waitFor();
+      const row = (name) => panel.getByRole("listitem").filter({ hasText: name });
+      await row("sam@old-laptop").getByText('from="10.9.*",no-pty').waitFor();
+      await row("team_rsa").getByText("Last used 3 Dec 2026 from 10.0.0.4").or(row("team_rsa").getByText("Last used 3 December 2026 from 10.0.0.4")).waitFor();
+      same(await row("id_ed25519").getByRole("button").count(), 0, "ways to lock oneself out");
+      await a.shot("access-light");
+    });
+    await step("a name finds every server where that person can get in", async () => {
+      await a.button("Check all").click();
+      await a.button("store needs you").click();
+      await trust(a);
+      await until(() => a.db().access.length === 2, "both are known");
+      await a.name("gone").click();
+      await panel.getByRole("alert").waitFor();
+      await page.getByPlaceholder("Type to find a server or a key").fill("sam@");
+      same(await page.getByRole("option").count(), 2, "servers with that key");
+      await a.name("box").click();
+      await a.dark("access-found-dark");
+    });
+    await step("one key is taken off all servers at once, and can be put back", async () => {
+      await a.name("box").click();
+      await a.button("Remove sam@old-laptop", panel).click();
+      await dialog.getByText("Whoever has this key can no longer sign in as keeper.").waitFor();
+      await dialog.getByText("Also remove it from store").click();
+      await a.shot("access-remove");
+      await a.button("Remove key", dialog).click();
+      await page.getByText("Removed sam@old-laptop from 2 servers.").waitFor();
+      same([there(box), there(store)], ["0", "0"], "lines left");
+      await a.button("Undo").click();
+      await until(() => there(box) === "1" && there(store) === "1", "both are back");
+      ok(inside(...box, `cat ${file("keeper")}`).includes(line), "with its limits");
+      await until(async () => (await panel.getByText("sam@old-laptop").count()) === 1, "and shown again");
+      await a.button("Remove sam@old-laptop", panel).click();
+      await a.button("Remove key", dialog).click();
+      await page.getByText("Removed sam@old-laptop from box.").waitFor();
+      same([there(box), there(store)], ["0", "1"], "only from this one");
+    });
+    await step("the page is there from a host's menu too, and forgets a host that is deleted", async () => {
+      await a.nav("Hosts");
+      await fromMenu(a, "store", "Who can get in");
+      await panel.getByText(/keys open tester on store/).waitFor();
+      await editHost(a, "gone").then(() => page.keyboard.press("Escape"));
+      await a.nav("Hosts");
+      await fromMenu(a, "box", /^Delete/);
+      await a.button("Delete host", dialog).click();
+      await until(() => a.db().access.length === 1, "its list is gone");
+      for (const [c, user] of [box, store]) inside(c, user, `sed -i '/old-laptop/d' ${file(user)}`);
+    });
+    return a;
+  },
+
   async certificates(step) {
     const home = scratch({ config: CONFIG.replaceAll("2201", "2207") });
     copyFileSync(join(root, "e2e/.run/certs/lab_ecdsa-cert.pub"), join(home, ".ssh/lab_ecdsa-cert.pub"));
@@ -1589,7 +1661,7 @@ const scenarios = {
   async looks(step) {
     const a = await app(browser, base, "looks");
     const { page } = a;
-    const VIEWS = ["Hosts", "Keys", "Ports", "Commands", "Settings", "the session"];
+    const VIEWS = ["Hosts", "Keys", "Access", "Ports", "Commands", "Settings", "the session"];
     const see = (view) => (view === "the session" ? tab(a, "lab").click() : a.nav(view));
     const css = (sel, what) => page.locator(sel).first().evaluate((e, w) => getComputedStyle(e)[w], what);
     const root = () => page.evaluate(() => Math.round(Number.parseFloat(getComputedStyle(document.documentElement).fontSize) * 10) / 10);

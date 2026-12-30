@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { openAccess } from "../lib/access";
 import { KINDS } from "../lib/databases";
 import { address, byUse, filterHosts, NO_FILTERS, rank } from "../lib/hosts";
 import { ipc } from "../lib/ipc";
@@ -71,6 +72,7 @@ function Inner() {
       const score = (label: string) => Math.max(rank(label, q), rank(h.name, q) ? 0.6 : 0);
       out.push({ id: `files ${h.id}`, label: `Files on ${h.name}`, mark: <Icon name="folder" />, verb: "Open", run: () => openFiles(h.id), score: score(`Files on ${h.name}`) });
       out.push({ id: `server ${h.id}`, label: `Status of ${h.name}`, mark: <Icon name="gauge" />, verb: "Open", run: () => openStatus(h.id), score: score(`Status of ${h.name}`) });
+      out.push({ id: `access ${h.id}`, label: `Who can get in to ${h.name}`, mark: <Icon name="lock" />, verb: "Open", run: () => openAccess(h), score: score(`Who can get in to ${h.name}`) });
     }
     const terminal = tabs.find((t) => t.id === active && t.state === "connected" && isTerminal(t));
     for (const c of snap.commands) {
@@ -95,6 +97,7 @@ function Inner() {
     command("Run a command on several hosts", "commands", () => set({ runSheet: { name: "", command: "" } }), "Choose");
     command("Hosts", "hosts", () => go("hosts"));
     command("Copy files", "folder", () => go("files"));
+    command("Access: who can get in", "lock", () => go("access"));
     command("SSH keys", "keys", () => go("keys"));
     if (active) command("Active sessions", "sessions", () => showTab(active));
     command("Settings", "settings", () => go("settings"));

@@ -1,3 +1,4 @@
+import { callIt, inOrder, mine, seenOn } from "./access";
 import { asksPassword } from "./sudo";
 import { describe, expect, it } from "vitest";
 import { ago, duration, list } from "./format";
@@ -6,7 +7,7 @@ import { parseDestination, parsePasted } from "./sshCommand";
 import { advice } from "./keyAdvice";
 import { type Layout, panes, place, resize, split, without } from "./layout";
 import { isReport, memory, plainText, quote, size } from "./text";
-import type { Host, Profile } from "./types";
+import type { Access, Holder, Host, Key, Profile } from "./types";
 
 const profile = (p: Partial<Profile>): Profile => ({
   id: "p", name: "Direct", hostname: "h", port: 22, username: "u", auth: "key", keyId: null, jumps: [], proxyCommand: "", hasSavedPassword: false, hasSavedSudo: false, lastAddress: null, users: [],
@@ -146,4 +147,19 @@ it("knows a prompt for the user's own password from any other", () => {
     "Enter password: ", "Enter passphrase for key '/home/ada/.ssh/id': ", "New password: ", "Username for 'https://github.com': ", "ada@web:~$ echo Password:",
   ]) expect(asks(no), no).toBe(false);
   expect(asks("[sudo] password for ada:", " x")).toBe(false);
+});
+
+describe("who can get in", () => {
+  const keys = [{ id: "k", name: "work", fingerprint: "SHA256:me" }] as Key[];
+  const k = (fingerprint: string, comment = "", lastUsed: number | null = null) => ({ fingerprint, comment, lastUsed, authority: false }) as Holder;
+  it("puts strangers first, and the ones seen last before the others", () => {
+    const all = [k("SHA256:me", "ada@mac", 9), k("SHA256:b", "bob"), k("SHA256:c", "cy", 5), k("SHA256:d")];
+    expect(inOrder(all, keys).map((x) => callIt(x, keys))).toEqual(["cy", "A key without a name", "bob", "work"]);
+    expect(mine(all[1], keys)).toBeUndefined();
+  });
+  it("knows where a key was seen, for the account a host signs in to", () => {
+    const hosts = [host({ name: "a" }), host({ name: "b" })];
+    const seen = (hostId: string, profileId: string) => ({ hostId, profileId, keys: [k("SHA256:b")] }) as unknown as Access;
+    expect(seenOn("SHA256:b", hosts, [seen("a", "p"), seen("b", "other")]).map((h) => h.name)).toEqual(["a"]);
+  });
 });

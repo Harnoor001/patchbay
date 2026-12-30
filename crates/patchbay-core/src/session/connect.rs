@@ -692,7 +692,7 @@ pub async fn connect(hops: &[Hop], known: &KnownHosts, ui: &Ui, ctx: &AuthContex
                 }
             };
             stage(Stage::Authenticating);
-            let how = auth::authenticate(&mut handle, hop, ui, ctx).await.map_err(|e| {
+            let (how, with_key) = auth::authenticate(&mut handle, hop, ui, ctx).await.map_err(|e| {
                 // A dropped connection looks like a refusal to the auth layer.
                 let ended = shared.ended.lock().unwrap().clone();
                 placed(match (e.code, ended) {
@@ -700,7 +700,10 @@ pub async fn connect(hops: &[Hop], known: &KnownHosts, ui: &Ui, ctx: &AuthContex
                     _ => e,
                 })
             })?;
-            shared.info.lock().unwrap().signed_in_with = how;
+            {
+                let mut info = shared.info.lock().unwrap();
+                (info.signed_in_with, info.key_fingerprint) = (how, with_key);
+            }
             chain.push(handle);
             last = Some(shared);
         }

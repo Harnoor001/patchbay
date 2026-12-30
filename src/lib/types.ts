@@ -160,6 +160,33 @@ export interface SavedDatabase {
   hasSavedPassword: boolean;
 }
 
+/** One key that opens an account on a server. */
+export interface Holder {
+  fingerprint: string;
+  algorithm: string;
+  bits: number | null;
+  comment: string;
+  /** Such as from="10.0.0.*". */
+  limits: string;
+  /** Every certificate it has signed gets in. */
+  authority: boolean;
+  lastUsed: number | null;
+  lastFrom: string | null;
+  line: string;
+}
+
+/** Who can sign in to an account with a key, as last seen on the server. */
+export interface Access {
+  hostId: string;
+  profileId: string;
+  checkedAt: number;
+  keys: Holder[];
+  used: string | null;
+  elsewhere: string[];
+  /** How far back the server's log goes, if it can be read. */
+  logSince: number | null;
+}
+
 /** Which saved password to show or copy. */
 export type SecretOf =
   | { of: "login" | "sudo"; hostId: string; profileId: string }
@@ -202,6 +229,7 @@ export interface Snapshot {
   forwards: Forward[];
   commands: SavedCommand[];
   databases: SavedDatabase[];
+  access: Access[];
   approvedPrograms: string[];
   openTabs: OpenTab[];
   terminals: { id: string; name: string }[];
@@ -266,6 +294,7 @@ export interface ConnectionInfo {
   hostKeyFingerprint: string;
   vouchedBy: string | null;
   signedInWith: string;
+  keyFingerprint: string | null;
   hops: number;
   /** The IP address, if no other machine is in between. */
   address: string | null;
@@ -350,6 +379,7 @@ export type Purpose =
   | { kind: "stats" }
   | { kind: "database"; id: string }
   | { kind: "forward"; id: string }
+  | { kind: "access"; remove?: string; restore?: string }
   | { kind: "install"; keyId: string; replaces?: string };
 
 export type SessionEvent =
@@ -362,6 +392,7 @@ export type SessionEvent =
   | { type: "transfer"; transfer: Transfer }
   | { type: "forward"; status: ForwardStatus }
   | { type: "stats"; stats: Stats }
+  | { type: "access"; access: Access }
   | { type: "installed"; added: boolean; removed: number }
   | { type: "closed"; exitStatus: number | null; byUser: boolean }
   | { type: "failed"; error: AppError; wasConnected: boolean };

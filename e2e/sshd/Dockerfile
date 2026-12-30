@@ -14,6 +14,8 @@ RUN echo 'root:over the top' | chpasswd && useradd -m -s /bin/bash -G sudo picky
  && mkdir /opt/router && for a in sh ls cat readlink mkdir mv rm rmdir touch chmod wc find cp ln; do ln -s /bin/busybox /opt/router/$a; done \
  && printf '#!/bin/busybox sh\nexport PATH=/opt/router\nexec /bin/busybox sh "$@"\n' > /usr/local/bin/routersh && chmod 755 /usr/local/bin/routersh \
  && useradd -m -s /usr/local/bin/routersh router && echo 'router:small box' | chpasswd
+# `keeper` has a key file that tests take keys out of, and may read when each was last used.
+RUN useradd -m -s /bin/bash keeper && echo 'keeper:under the mat' | chpasswd
 COPY fake-docker /usr/local/bin/docker
 COPY fake-nvidia-smi /usr/local/bin/nvidia-smi
 RUN chmod 755 /usr/local/bin/docker /usr/local/bin/nvidia-smi

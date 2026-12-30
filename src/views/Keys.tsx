@@ -5,6 +5,7 @@ import { ask } from "../components/Overlays";
 import { Acts, Address, Editable, Fact, Facts, Page } from "../components/Page";
 import { plugMenu } from "../components/hostMenu";
 import { Button, Check, CopyButton, Dialog, Field, MenuButton, SecretInput, Segmented, cx } from "../components/ui";
+import { seenOn } from "../lib/access";
 import { CORD_NAMES } from "../lib/cords";
 import { date, list } from "../lib/format";
 import { address, byUse, hostsUsing } from "../lib/hosts";
@@ -122,6 +123,7 @@ function Detail({ k, onRename }: { k: Key; onRename: () => void }) {
   const [form, setForm] = useState<"line" | "block">("line");
   const [unlock, setUnlock] = useState<"agent" | "public" | null>(null);
   const used = hostsUsing(k.id, snap.hosts);
+  const also = k.fingerprint ? seenOn(k.fingerprint, snap.hosts, snap.access).filter((h) => !used.some((u) => u.host.id === h.id)) : [];
   const old = advice(k);
 
   useEffect(() => {
@@ -210,6 +212,7 @@ function Detail({ k, onRename }: { k: Key; onRename: () => void }) {
         <Fact name="File"><code>{tidy(k.privatePath ?? k.publicPath)}</code></Fact>
         <Fact name="Fingerprint"><code>{k.fingerprint ?? "Hidden until the key is unlocked"}</code></Fact>
         <Fact name={k.origin === "imported" ? "Imported" : "Created"}>{date(k.origin === "imported" ? k.addedAt : k.createdAt)}</Fact>
+        {also.length > 0 && <Fact name="Also on"><span>{list(also.map((h) => h.name))}</span><small>Found there, though no host here uses it for that.</small></Fact>}
         {k.certificate && (
           <Fact name="Certificate">
             {k.certificate.name || "Unnamed"}, for {list(k.certificate.users) || "nobody"}.{" "}

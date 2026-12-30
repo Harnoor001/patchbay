@@ -121,6 +121,12 @@ export async function app(browser, base, name, { home = scratch(), theme = "ligh
       await sleep(260);
       await page.screenshot({ path: join(shots, `${n}.png`) });
     },
+    /** The same picture in the other theme. */
+    dark: async (n) => {
+      await page.emulateMedia({ colorScheme: "dark" });
+      await a.shot(n);
+      await page.emulateMedia({ colorScheme: "light" });
+    },
     screen: (n) => page.evaluate((n) => window.terminalText(n), n),
     /** Asks the engine directly, for things a headless browser cannot do. */
     engine: (name, args = {}) => page.evaluate(([n, a]) => window.engine(n, a), [name, args]),

@@ -1,4 +1,5 @@
 import { ipc } from "../lib/ipc";
+import { openAccess } from "../lib/access";
 import { hostsUsing } from "../lib/hosts";
 import { attempt, get, refresh, set, toast } from "../lib/store";
 import type { Host, Key } from "../lib/types";
@@ -106,6 +107,7 @@ export function hostMenu(h: Host): MenuItem[] {
     });
     items.push({ label: "Put a key on this server\u2026", icon: "upload", run: () => set({ installing: { hostId: h.id, profileId: h.defaultProfileId, keyId: "" } }) });
   }
+  items.push({ label: "Who can get in", icon: "lock", run: () => openAccess(h) });
   items.push("line", { label: "Edit\u2026", icon: "edit", run: () => set({ sheet: { host: h } }) });
   items.push({
     label: "Duplicate",

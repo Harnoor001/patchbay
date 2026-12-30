@@ -19,6 +19,7 @@ import { dropTarget } from "./views/Files";
 import { CopyOverlays, FilesPage } from "./views/FilesPage";
 import { Hosts } from "./views/Hosts";
 import { Keys, offerImport } from "./views/Keys";
+import { Access } from "./views/Access";
 import { PortSheet, Ports } from "./views/Ports";
 import { Sessions, Tabs, requestClose } from "./views/Sessions";
 import { Settings } from "./views/Settings";
@@ -27,6 +28,7 @@ const VIEWS: { id: View; label: string }[] = [
   { id: "hosts", label: "Hosts" },
   { id: "files", label: "Files" },
   { id: "keys", label: "Keys" },
+  { id: "access", label: "Access" },
   { id: "ports", label: "Ports" },
   { id: "commands", label: "Commands" },
   { id: "settings", label: "Settings" },
@@ -53,6 +55,7 @@ const COMMANDS: Record<string, () => void> = {
   hosts: () => go("hosts"),
   copy: () => go("files"),
   keys: () => go("keys"),
+  access: () => go("access"),
   sessions: showSessions,
   ports: () => go("ports"),
   commands: () => go("commands"),
@@ -218,7 +221,7 @@ export function App() {
 
   const asks = (kind: string) => Object.entries(tasks).some(([k, t]) => k.startsWith(kind) && t.prompts.length > 0);
   /** Something on another page is open, or waits for an answer there. */
-  const mark = (v: View) => (v === "ports" && (asks("port:") ? "busy" : ports ? "live" : null)) || (v === "commands" && view !== v && asks("run:") ? "busy" : null);
+  const mark = (v: View) => (v === "ports" && (asks("port:") ? "busy" : ports ? "live" : null)) || (v === "access" && view !== v && asks("access:") ? "busy" : null) || (v === "commands" && view !== v && asks("run:") ? "busy" : null);
   return (
     <div className="app">
       <header className="bar" data-tauri-drag-region="deep">
@@ -238,6 +241,7 @@ export function App() {
       <main>
         {view === "hosts" && <Hosts />}
         {view === "keys" && <Keys />}
+        {view === "access" && <Access />}
         {view === "ports" && <Ports />}
         {view === "commands" && <Commands />}
         {view === "settings" && <Settings />}

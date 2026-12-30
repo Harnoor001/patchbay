@@ -1,6 +1,7 @@
 //! Everything that is saved to disk. No secret ever appears in these types: saved passwords
 //! and passphrases live in the OS keychain, and only a "there is one" flag lives here.
 
+use crate::session::access::Access;
 use serde::{Deserialize, Serialize};
 
 pub fn now_ms() -> i64 {
@@ -490,6 +491,8 @@ pub struct Database {
     pub forwards: Vec<Forward>,
     pub commands: Vec<SavedCommand>,
     pub databases: Vec<SavedDatabase>,
+    /// Which keys open which server, as last seen there.
+    pub access: Vec<Access>,
     /// `ProxyCommand` programs the user has agreed to run on this computer.
     pub approved_programs: Vec<String>,
     pub open_tabs: Vec<OpenTab>,
@@ -509,6 +512,7 @@ impl Default for Database {
             forwards: vec![],
             commands: vec![],
             databases: vec![],
+            access: vec![],
             approved_programs: vec![],
             open_tabs: vec![],
         }

@@ -2,9 +2,11 @@
 //!
 //! `connect` builds a verified, authenticated connection (through jump hosts if needed),
 //! `auth` proves who the user is, `prompt` asks questions, `shell` runs the terminal. One
-//! connection can also carry `files`, `forward` (ports), `stats` and `install` (keys).
+//! connection can also carry `files`, `forward` (ports), `stats`, `install` (keys) and `access`
+//! (whose keys are there).
 //! `reach` finds the way to a server that does not speak SSH, for `telnet`. `serial` needs no way.
 
+pub mod access;
 pub mod auth;
 pub mod connect;
 pub mod disk;
@@ -50,6 +52,8 @@ pub struct ConnectionInfo {
     pub vouched_by: Option<String>,
     /// For example "key lab_dgx" or "password".
     pub signed_in_with: String,
+    /// The key that was accepted, if it was a key.
+    pub key_fingerprint: Option<String>,
     pub hops: usize,
     /// The IP address its name led to. Not known when another machine is in between.
     pub address: Option<String>,
@@ -74,6 +78,8 @@ pub enum Event {
     Stats { stats: stats::Stats },
     /// A key was put on the server, tried, and chosen for this host.
     Installed { added: bool, removed: usize },
+    /// The keys that open an account on a server.
+    Access { access: access::Access },
     /// The shell ended or the user disconnected.
     Closed { exit_status: Option<u32>, by_user: bool },
     /// The connection could not be made, or was lost.

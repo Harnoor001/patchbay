@@ -16,6 +16,7 @@ e2e/                   Test server and interface tests
 - **One data file**: `~/Library/Application Support/app.patchbay.desktop/patchbay.json`, readable only by you and replaced in one step so a crash cannot leave half a file.
 - **Output is metered.** The interface reports what it has drawn. If a server sends faster than that, the engine stops reading until the screen catches up.
 - **Tabs are groups of panes.** `src/lib/layout.ts` decides where each one goes, without knowing what is in it.
+- **Who can get in is what the server says** (`session/access.rs`). One script reads the account's `authorized_keys` and, where it may, the server's own log of sign-ins. If the server is set to look for keys in other places as well, the page says so instead of guessing.
 - **Databases are opened by their own clients** (`databases.rs`). The client runs on the server in a terminal, so nothing has to be installed on the Mac, and everything the client can do works. `Answering` stands between it and the screen, and answers the password prompt.
 - **Dragging is done with pointer events** (`src/lib/copies.ts`). The browser's own drag and drop is not available, because the window uses it for files from the Finder.
 - **Terminals live outside React** in `src/terminal/sessions.ts`, so switching pages never disturbs one.

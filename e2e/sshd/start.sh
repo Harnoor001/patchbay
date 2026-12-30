@@ -19,6 +19,16 @@ certify() { # set name valid
 certify good 127.0.0.1,box.lab always:forever; certify other other.lab always:forever; certify stale 127.0.0.1 20200101:20200201
 install -d -m 700 -o tester -g tester /home/tester/.ssh
 install -m 600 -o tester -g tester /keys/authorized_keys /home/tester/.ssh/authorized_keys
+install -d -m 700 -o keeper -g keeper /home/keeper/.ssh
+install -m 600 -o keeper -g keeper /keys/authorized_keys /home/keeper/.ssh/authorized_keys
+print() { ssh-keygen -lf /keys/authorized_keys | grep -F "$1" | cut -d' ' -f2; }
+cat > /var/log/auth.log <<X
+2026-10-01T08:00:00.000000+00:00 box sshd[11]: Accepted publickey for keeper from 10.0.0.9 port 50000 ssh2: ED25519 SHA256:somebodywholeftlongago
+2026-11-20T09:30:00.000000+00:00 box sshd[12]: Accepted publickey for keeper from 10.0.0.5 port 50000 ssh2: RSA $(print 'team rsa')
+2026-12-03T10:11:12.000000+00:00 box sshd[13]: Accepted publickey for keeper from 10.0.0.4 port 50000 ssh2: RSA $(print 'team rsa')
+2026-12-04T10:11:12.000000+00:00 box sshd[14]: Accepted publickey for tester from 10.0.0.7 port 50000 ssh2: ECDSA $(print 'lab ecdsa')
+X
+chmod 644 /var/log/auth.log
 
 serve() { # port hostkeys extra-options...
   local port=$1 keys=$2; shift 2

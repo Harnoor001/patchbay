@@ -625,6 +625,55 @@ async fn a_terminal_on_this_computer() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs e2e/sshd"]
+async fn who_can_get_in() {
+    use patchbay_core::session::access::Access;
+    let l = lab();
+    let mut p = l.profile(2201, Some("id_ed25519"));
+    p.username = "keeper".into();
+    let h = l.host(p);
+    let ask = async |remove: Option<&str>, restore: Option<&str>| -> std::result::Result<Access, patchbay_core::AppError> {
+        let s = l.purpose(&h, Purpose::Access { remove: remove.map(Into::into), restore: restore.map(Into::into) }, trust);
+        s.until("an answer", |e, _| {
+            e.iter().find_map(|e| match e {
+                Event::Access { access } => Some(Ok(access.clone())),
+                Event::Failed { error, .. } => Some(Err(error.clone())),
+                _ => None,
+            })
+        })
+        .await
+    };
+    let print = |name: &str| l.core.store.read(|db| db.keys.iter().find(|k| k.name == name).unwrap().fingerprint.clone().unwrap());
+    let has = |a: &Access, f: &str| a.keys.iter().any(|k| k.fingerprint == f);
+    let before = ask(None, None).await.unwrap();
+    assert_eq!(before.used.as_ref(), Some(&print("id_ed25519")));
+    let rsa = before.keys.iter().find(|k| k.fingerprint == print("team_rsa")).unwrap();
+    assert_eq!((rsa.algorithm.as_str(), rsa.bits, rsa.comment.as_str(), rsa.last_from.as_deref()), ("RSA", Some(3072), "team rsa", Some("10.0.0.4")));
+    let lab_key = before.keys.iter().find(|k| k.fingerprint == print("lab_ecdsa")).unwrap();
+    assert!(lab_key.last_used.is_none() && before.log_since.is_some(), "another user signed in with that one");
+    // Somebody else's key, with a limit on it.
+    let id = rpc::call(&l.core, "generate_key", json!({ "fileName": "someone", "kind": "ed25519", "comment": "gone@elsewhere", "name": "someone" })).await.unwrap();
+    let line = std::fs::read_to_string(l.core.paths.ssh_dir.join("someone.pub")).unwrap_or_else(|_| panic!("{id}"));
+    let line = format!("from=\"10.9.*\",no-pty {}", line.trim());
+    let added = ask(None, Some(&line)).await.unwrap();
+    let theirs = print("someone");
+    let k = added.keys.iter().find(|k| k.fingerprint == theirs).unwrap();
+    assert_eq!((k.limits.as_str(), k.comment.as_str(), k.line.as_str()), ("from=\"10.9.*\",no-pty", "gone@elsewhere", line.as_str()));
+    // It is remembered, for when nothing is connected.
+    assert_eq!(l.core.store.read(|db| db.access.clone()), std::slice::from_ref(&added));
+    let gone = ask(Some(&theirs), None).await.unwrap();
+    assert_eq!(gone.keys, before.keys, "nothing else has changed");
+    assert_eq!(ask(Some(&theirs), None).await.unwrap_err().code, Code::NotFound);
+    // Nobody locks themselves out.
+    let e = ask(Some(&print("id_ed25519")), None).await.unwrap_err();
+    assert!(e.message.contains("so it stays"), "{e:?}");
+    assert!(ask(None, Some("rm -rf /")).await.is_err() && ask(None, Some("-----BEGIN OPENSSH PRIVATE KEY-----")).await.is_err());
+    assert!(has(&ask(None, None).await.unwrap(), &print("id_ed25519")));
+    l.core.delete_host(&h.id).unwrap();
+    assert!(l.core.store.read(|db| db.access.is_empty()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_backup_moves_to_another_computer() {
     let a = lab();
     let gate = a.host(a.profile(2201, Some("locked_ed25519")));

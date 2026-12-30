@@ -24,7 +24,6 @@ Everything stays on your Mac. There is no account, sync or analytics.
 - Jump hosts, proxy commands, startup commands, environment variables, agent forwarding, and X11 forwarding with [XQuartz](https://www.xquartz.org)
 - Test a connection before saving it
 - Paste a whole `ssh user@host -p 2222 -J bastion` command and the form fills itself in
-
 - See what each server has in one place: its IP address, key, saved password, sudo password and databases
 
 **Databases**
@@ -41,6 +40,11 @@ Everything stays on your Mac. There is no account, sync or analytics.
 - Warns about weak and old keys, and replaces one everywhere it is used
 - Copies, exports and shares public keys. Private keys cannot be shown, copied or shared
 - Uses a certificate that lies beside a key, and says when it has expired
+
+**Who can get in**
+- Lists every key that opens a server, says which ones are yours, and when each was last used if the server's log can be read
+- Find a name to see every server that person can still get in to
+- Takes an old key off one server or all of them, with Undo. It never removes the key you are signed in with
 
 **Sessions**
 - Several terminals at once in tabs and split panes, with find, resize and full colour

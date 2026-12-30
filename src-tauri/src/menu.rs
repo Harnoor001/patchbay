@@ -38,6 +38,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
                 .item(&item("hosts", "Hosts", None)?)
                 .item(&item("copy", "Files", None)?)
                 .item(&item("keys", "SSH Keys", None)?)
+                .item(&item("access", "Access", None)?)
                 .item(&item("ports", "Ports", None)?)
                 .item(&item("commands", "Commands", None)?)
                 .item(&item("sessions", "Active Sessions", None)?)

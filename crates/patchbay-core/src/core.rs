@@ -25,6 +25,7 @@ use crate::keys::{self, KeyView};
 use crate::known_hosts::KnownHosts;
 use crate::model::*;
 use crate::secrets::{Secret, SecretStore, database_account, passphrase_account, password_account, profile_accounts, sudo_account, user_account};
+use crate::session::access::{self, Access};
 use crate::session::auth::{AuthContext, Gate, SavedFlags};
 use crate::session::connect::{self, Connection, Hop, Identity};
 use crate::session::files::{self, Files};
@@ -177,6 +178,7 @@ pub struct Snapshot {
     pub forwards: Vec<Forward>,
     pub commands: Vec<SavedCommand>,
     pub databases: Vec<SavedDatabase>,
+    pub access: Vec<Access>,
     pub approved_programs: Vec<String>,
     pub open_tabs: Vec<OpenTab>,
     pub ssh_dir: String,
@@ -216,6 +218,15 @@ pub enum Purpose {
         /// Take this key off the server afterwards.
         #[serde(default)]
         replaces: Option<String>,
+    },
+    /// Lists the keys that open this account, after taking one away or putting one back.
+    Access {
+        /// The fingerprint of a key.
+        #[serde(default)]
+        remove: Option<String>,
+        /// A line of the key file.
+        #[serde(default)]
+        restore: Option<String>,
     },
 }
 
@@ -372,6 +383,7 @@ impl Core {
             forwards: db.forwards.clone(),
             commands: db.commands.clone(),
             databases: db.databases.clone(),
+            access: db.access.clone(),
             approved_programs: db.approved_programs.clone(),
             open_tabs: db.open_tabs.clone(),
             ssh_dir: self.paths.ssh_dir.display().to_string(),
@@ -517,6 +529,7 @@ impl Core {
             db.history.retain(|e| e.host_id != id);
             db.forwards.retain(|f| f.host_id != id);
             db.open_tabs.retain(|t| t.host_id != id);
+            db.access.retain(|a| a.host_id != id);
             let gone: Vec<String> = db.databases.extract_if(.., |d| d.host_id == id).map(|d| database_account(&d.id)).collect();
             let host = db.hosts.remove(i);
             if let Some(o) = &host.config_origin {
@@ -1017,7 +1030,7 @@ impl Core {
         ready: impl FnOnce(&ConnectionInfo),
     ) -> Result<End> {
         let ui = Ui::new(sink.clone(), self.prompts.clone(), controls.cancel.clone());
-        let wants_channel = !matches!(plan.purpose, Purpose::Forward { .. } | Purpose::Install { .. } | Purpose::FilesAs { .. });
+        let wants_channel = !matches!(plan.purpose, Purpose::Forward { .. } | Purpose::Install { .. } | Purpose::Access { .. } | Purpose::FilesAs { .. });
         let (conn, channel) = tokio::select! {
             r = self.link(plan, wants_channel, &ui) => r?,
             () = controls.cancel.cancelled() => return Err(AppError::cancelled()),
@@ -1035,6 +1048,10 @@ impl Core {
             },
             (Purpose::Install { key_id, replaces }, _) => tokio::select! {
                 r = self.install(plan, &conn, key_id, replaces.as_deref(), &ui) => r.map(|()| End::Exited(Some(0))),
+                () = stop.cancelled() => Err(AppError::cancelled()),
+            },
+            (Purpose::Access { remove, restore }, _) => tokio::select! {
+                r = self.access(plan, &conn, remove.as_deref(), restore.as_deref(), &ui) => r.map(|()| End::Exited(Some(0))),
                 () = stop.cancelled() => Err(AppError::cancelled()),
             },
             (Purpose::FilesAs { user, via }, _) => {
@@ -1370,6 +1387,33 @@ impl Core {
             None => 0,
         };
         ui.sink.event(Event::Installed { added, removed });
+        self.platform.changed();
+        Ok(())
+    }
+
+    /// Who can sign in to this account with a key. It is remembered, to be seen without connecting.
+    async fn access(self: &Arc<Self>, plan: &Plan, conn: &Arc<Connection>, remove: Option<&str>, restore: Option<&str>, ui: &Ui) -> Result<()> {
+        let mut now = access::list(conn).await?;
+        if let Some(print) = remove {
+            let own = |k: &KeyRecord| k.fingerprint.as_deref() == Some(print) && plan.host.profiles.iter().any(|p| p.auth == AuthMethod::Key && p.key_id.as_ref() == Some(&k.id));
+            if self.store.read(|db| db.keys.iter().any(own)) {
+                return Err(AppError::invalid(format!("{} is set to sign in with this key, so it stays.", plan.host.name)).hint("Choose another key for this host first."));
+            }
+            access::take(conn, &now, print).await?;
+        }
+        if let Some(line) = restore {
+            access::give(conn, line).await?;
+        }
+        if remove.is_some() || restore.is_some() {
+            now = access::list(conn).await?;
+        }
+        (now.host_id, now.profile_id) = (plan.host.id.clone(), plan.profile.id.clone());
+        self.store.write(|db| {
+            db.access.retain(|a| (&a.host_id, &a.profile_id) != (&now.host_id, &now.profile_id));
+            db.access.push(now.clone());
+            Ok(())
+        })?;
+        ui.sink.event(Event::Access { access: now });
         self.platform.changed();
         Ok(())
     }

@@ -3,7 +3,7 @@ import { asError, ipc } from "./ipc";
 import type { Layout } from "./layout";
 import type { AppError, ConfigStatus, ConnectionInfo, ForwardStatus, Host, ImportCandidate, Probe, Question, Release, Settings, Snapshot, Stage, Stats, Transfer, Via, Workspace } from "./types";
 
-export type View = "hosts" | "files" | "keys" | "sessions" | "ports" | "commands" | "settings";
+export type View = "hosts" | "files" | "keys" | "access" | "sessions" | "ports" | "commands" | "settings";
 
 /** What a pane shows. All but files and server are terminals. */
 export type PaneKind = { kind: "shell" } | { kind: "local" } | { kind: "container"; id: string; name: string; logs: boolean } | { kind: "database"; id: string; name: string } | { kind: "files"; as?: { user: string; via: Via } } | { kind: "server" };
