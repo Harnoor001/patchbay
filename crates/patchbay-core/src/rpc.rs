@@ -233,6 +233,30 @@ struct RestoreBackup {
 }
 
 #[derive(Deserialize)]
+struct AddAuthority {
+    patterns: String,
+    key: String,
+}
+
+#[derive(Deserialize)]
+struct RemoveAuthority {
+    patterns: String,
+    fingerprint: String,
+}
+
+#[derive(Deserialize)]
+struct EnterPassword {
+    id: String,
+    typed: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct KeepPassword {
+    id: String,
+    keep: bool,
+}
+
+#[derive(Deserialize)]
 struct AnswerPrompt {
     id: String,
     answer: Answer,
@@ -492,6 +516,31 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
             let r: OpenExternal = args(a)?;
             out(core.open_external(&r.app, &r.host_id, r.profile_id.as_deref(), r.key_id).await?)
         }
+        "authorities" => out(core.known.authorities()),
+        "add_authority" => {
+            let r: AddAuthority = args(a)?;
+            core.known.add_authority(&r.patterns, &r.key)?;
+            Ok(Value::Null)
+        }
+        "remove_authority" => {
+            let r: RemoveAuthority = args(a)?;
+            core.known.remove_authority(&r.patterns, &r.fingerprint)?;
+            Ok(Value::Null)
+        }
+        "unlock_passwords" => {
+            core.unlock_passwords().await?;
+            Ok(Value::Null)
+        }
+        "enter_password" => {
+            let r: EnterPassword = args(a)?;
+            core.enter_password(&r.id, r.typed.map(crate::core::secret)).await?;
+            Ok(Value::Null)
+        }
+        "keep_password" => {
+            let r: KeepPassword = args(a)?;
+            core.keep_password(&r.id, r.keep)?;
+            Ok(Value::Null)
+        }
         "answer_prompt" => {
             let r: AnswerPrompt = args(a)?;
             core.prompts.answer(&r.id, r.answer)?;
@@ -687,16 +736,24 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
             core.platform.open_url(&url)?;
             Ok(Value::Null)
         }
-        "check_updates" => {
-            let answer = core.platform.fetch_release().await;
-            let answer = answer.ok_or_else(|| AppError::new(Code::Unreachable, "GitHub could not be reached.").hint("Check your internet connection."))?;
-            out(updates::newer(&answer, env!("CARGO_PKG_VERSION"))?)
+        "check_updates" => out(core.newer_version().await?),
+        "update_now" => {
+            // Asked again here, so the UI cannot choose what is installed.
+            let found = core.newer_version().await?.ok_or_else(|| AppError::invalid("This is already the newest version."))?;
+            core.platform.update(found.version).await?;
+            Ok(Value::Null)
         }
         _ => Err(AppError::invalid("That request was not understood.")),
     }
 }
 
 impl Core {
+    async fn newer_version(&self) -> Result<Option<updates::Release>> {
+        let answer = self.platform.fetch_release().await;
+        let answer = answer.ok_or_else(|| AppError::new(Code::Unreachable, "GitHub could not be reached.").hint("Check your internet connection."))?;
+        updates::newer(&answer, env!("CARGO_PKG_VERSION"))
+    }
+
     /// Remembers files the user chose or dropped. The UI gets a token and their names only.
     pub fn choose_files(&self, paths: Vec<std::path::PathBuf>) -> (String, Vec<String>) {
         let names = paths.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();

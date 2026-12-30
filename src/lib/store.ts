@@ -37,6 +37,8 @@ export interface Tab {
   resting: boolean;
   /** Reconnecting by itself: how many tries so far, and when the next one is. Zero means now. */
   again: { tries: number; at: number } | null;
+  /** The cell where a program waits for the account's password, while Patchbay offers to enter it. */
+  asks: { col: number; row: number; refused: boolean } | null;
 }
 
 export interface Group {
@@ -227,10 +229,6 @@ export async function start() {
   } catch (e) {
     set({ fatal: asError(e) });
   }
-  if (get().snap?.settings.updates === "on") {
-    void lookForUpdate();
-    setInterval(() => get().snap?.settings.updates === "on" && void lookForUpdate(), 24 * 3600 * 1000);
-  }
   ipc.on("changed", () => void refresh().catch(() => {}));
   // Keys and config are ordinary files, so look again whenever the user comes back.
   let last = Date.now();
@@ -240,17 +238,6 @@ export async function start() {
       void refresh().catch(() => {});
     }
   });
-}
-
-export interface Release {
-  version: string;
-  url: string;
-}
-
-/** Mentions a newer version, and keeps quiet about everything else. */
-async function lookForUpdate() {
-  const found = await ipc.call<Release | null>("check_updates").catch(() => null);
-  if (found) toast(`Patchbay ${found.version} is out.`, { action: { label: "See what is new", run: () => void attempt(ipc.call("open_url", { text: found.url })) } });
 }
 
 export function saveSettings(change: (s: Settings) => Settings) {

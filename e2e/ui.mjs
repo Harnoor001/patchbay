@@ -996,6 +996,177 @@ const scenarios = {
     return a;
   },
 
+  async sudo(step) {
+    const a = await app(browser, base, "sudo");
+    const { page } = a;
+    const profile = (name) => a.db().hosts.find((h) => h.name === name).profiles[0];
+    const offer = page.locator(".pane:not(.pane-off) .offer");
+    const ask = async (what) => {
+      await a.type(`sudo -k; sudo echo ${what}-$((6*7))`);
+      await offer.waitFor();
+    };
+    await step("a password can be saved where sudo asks for it", async () => {
+      await openHost(a, "dgx-h100");
+      await trust(a);
+      await a.state("Connected");
+      same(await offer.count(), 0, "offers at an ordinary prompt");
+      await ask("first");
+      const [o, t] = [await offer.boundingBox(), await page.locator(".pane:not(.pane-off) .xterm-screen").boundingBox()];
+      // Under the usual shell line and the notice sudo shows the first time, just after the prompt itself.
+      const lines = (await a.screen()).split("\n");
+      const row = lines.findIndex((l) => l.startsWith("[sudo] password for tester:"));
+      const height = t.height / (await page.evaluate(() => window.terminalRows()));
+      ok(row > 0 && Math.abs(o.y + o.height / 2 - (t.y + (row + 0.5) * height)) < height / 2 && o.x > t.x + 150 && o.x < t.x + 420, `beside the prompt: row ${row}, ${JSON.stringify(o)}`);
+      await a.shot("sudo-save");
+      await a.button("Save password\u2026").click();
+      await page.getByLabel("Password for tester on dgx-h100").fill("not it");
+      await a.shot("sudo-form");
+      await a.button("Enter and save").click();
+      await a.button("Not accepted. Try another password\u2026").waitFor();
+      ok(!profile("dgx-h100").hasSavedPassword, "a refused password is not kept");
+      await page.keyboard.press("Meta+Enter");
+      await page.getByLabel("Password for tester on dgx-h100").fill(PASSWORD);
+      await page.keyboard.press("Enter");
+      await a.sees("first-42");
+      same(await offer.count(), 0, "offers left over");
+      await until(() => profile("dgx-h100").hasSavedPassword, "saved once accepted", 9000);
+    });
+    await step("one click enters the saved password, and so does the keyboard", async () => {
+      await ask("click");
+      await a.shot("sudo-saved");
+      await a.button("Enter saved password").click();
+      await a.sees("click-42");
+      await ask("keys");
+      await page.keyboard.press("Meta+Enter");
+      await a.sees("keys-42");
+      ok(!(await a.screen()).includes(PASSWORD) && !a.file("data/patchbay.json").includes(PASSWORD), "it is shown and stored nowhere else");
+      await a.type("echo typing-$((5*5))");
+      await a.sees("typing-25");
+    });
+    await step("typing it yourself puts the button away", async () => {
+      await ask("hand");
+      await page.keyboard.type("c");
+      await until(async () => !(await offer.count()), "gone at the first letter");
+      await a.type(PASSWORD.slice(1));
+      await a.sees("hand-42");
+    });
+    await step("it is out of the way while looking back, and there again after", async () => {
+      await a.type("seq 200");
+      await a.sees("200");
+      await ask("scroll");
+      await page.locator(".pane:not(.pane-off) .xterm-screen").hover();
+      await page.mouse.wheel(0, -600);
+      await until(async () => !(await offer.count()), "hidden");
+      await page.mouse.wheel(0, 2000);
+      await offer.waitFor();
+      await page.keyboard.press("Control+c");
+      await until(async () => !(await offer.count()), "gone with the prompt");
+    });
+    await step("other passwords are not offered this one", async () => {
+      for (const line of ["ada@inner\\047s password: ", "[sudo] password for root: ", "Enter password: "]) {
+        await a.type(`clear; printf '${line}'; read -r x`);
+        await a.sees(line.replace("\\047", "'"));
+        await sleep(200);
+        same(await offer.count(), 0, `offers at ${line}`);
+        await page.keyboard.press("Enter");
+      }
+    });
+    await step("it works inside tmux, and in several panes at once", async () => {
+      await a.type("clear; tmux new -s offer");
+      await a.sees("[offer]");
+      await ask("tmux");
+      await a.button("Enter saved password").click();
+      await a.sees("tmux-42");
+      await a.type("tmux kill-server");
+      await a.sees("[server exited]");
+      await page.keyboard.press("Meta+d");
+      await until(async () => (await page.locator(".pane:not(.pane-off)").count()) === 2, "two panes");
+      await a.state("Connected");
+      await page.keyboard.press("Meta+Alt+KeyI");
+      await a.type("clear; sudo -k; sudo echo both-$((6*7))");
+      await until(async () => (await offer.count()) === 2, "one in each pane");
+      await a.shot("sudo-panes");
+      await a.button("Enter saved password").first().click();
+      await until(async () => (await a.screen(0)).includes("both-42"), "the first pane");
+      ok(!(await a.screen(1)).includes("both-42"), "each is answered by itself");
+      await a.button("Enter saved password").click();
+      await until(async () => (await a.screen(1)).includes("both-42"), "the second pane");
+    });
+    await step("Touch ID comes first if it is on", async () => {
+      await a.nav("Settings");
+      await page.getByText("Ask for Touch ID before").click();
+      await until(() => a.db().settings.touchId, "on");
+      await a.nav(/^Active sessions/);
+      await page.getByText("Typing in all 2 terminals").click();
+      await page.locator(".pane:not(.pane-off) .term").first().click();
+      await ask("touch");
+      await page.keyboard.press("Meta+Enter");
+      await a.sees("touch-42");
+    });
+    await step("the button can be switched off, and the password forgotten", async () => {
+      await a.nav("Settings");
+      await page.getByText("Offer the saved password when sudo asks for it").click();
+      await until(() => a.db().settings.offerPasswords === false, "saved");
+      await a.nav(/^Active sessions/);
+      await a.type("clear; sudo -k; sudo echo off-$((6*7))");
+      await a.sees("password for tester");
+      await sleep(300);
+      same(await offer.count(), 0, "offers");
+      await page.keyboard.press("Control+c");
+      await a.nav("Hosts");
+      await a.button("Edit dgx-h100").click();
+      await page.getByRole("dialog").getByRole("button", { name: "Advanced" }).click();
+      await page.getByText("A password is saved in Keychain.").waitFor();
+      await a.shot("sudo-host");
+      await page.getByRole("dialog").getByRole("button", { name: "Forget" }).click();
+      await page.getByRole("dialog").getByRole("button", { name: "Save", exact: true }).click();
+      await until(() => !profile("dgx-h100").hasSavedPassword, "forgotten");
+    });
+    return a;
+  },
+
+  async certificates(step) {
+    const home = scratch({ config: CONFIG.replaceAll("2201", "2207") });
+    copyFileSync(join(root, "e2e/.run/certs/lab_ecdsa-cert.pub"), join(home, ".ssh/lab_ecdsa-cert.pub"));
+    copyFileSync(join(root, "e2e/.run/certs/old_pem-cert.pub"), join(home, ".ssh/old_pem-cert.pub"));
+    const a = await app(browser, base, "certificates", { home });
+    const { page } = a;
+    const ca = readFileSync(join(root, "e2e/.run/keys/ca.pub"), "utf8").trim();
+    await step("an authority is trusted once, and then vouches for its servers", async () => {
+      await a.nav("Settings");
+      await a.button("Trust an authority").click();
+      const d = page.getByRole("dialog");
+      await d.getByLabel("Servers").fill("127.0.0.*");
+      await d.getByLabel("Public key of the authority").fill("not a key");
+      await d.getByRole("button", { name: "Trust it" }).click();
+      await d.getByText("That is not a public key.").waitFor();
+      await d.getByLabel("Public key of the authority").fill(ca);
+      await d.getByRole("button", { name: "Trust it" }).click();
+      await a.button("Stop trusting the test authority").waitFor();
+      ok(a.file(".ssh/known_hosts").startsWith("@cert-authority 127.0.0.* ssh-ed25519 "), "written where ssh reads it");
+      await page.getByText("the test authority").scrollIntoViewIfNeeded();
+      await a.shot("settings-authorities");
+      await openHost(a, "dgx-h100");
+      await a.state("Connected");
+      ok((await page.locator(".status-tech").getAttribute("title")).includes("Vouched for by: SHA256:"), "says who vouches");
+    });
+    await step("a key shows its certificate, and says when it has expired", async () => {
+      await a.nav("SSH keys");
+      await page.locator(".key-list button", { hasText: "lab_ecdsa" }).click();
+      await page.getByText("lab_ecdsa for somebody-else, for somebody-else.").waitFor();
+      await page.locator(".key-list button", { hasText: /^old_pem(?!_)/ }).first().click();
+      await page.getByText("Expired on 1 February 2020").waitFor();
+    });
+    await step("trust can be taken back", async () => {
+      await a.nav("Settings");
+      await a.button("Stop trusting the test authority").click();
+      await page.getByRole("dialog").getByRole("button", { name: "Stop trusting it" }).click();
+      await until(async () => !(await a.button("Stop trusting the test authority").count()), "gone");
+      ok(!a.file(".ssh/known_hosts").includes("cert-authority"), "gone from the file");
+    });
+    return a;
+  },
+
   async protection(step) {
     const a = await app(browser, base, "protection", { theme: "dark" });
     const { page } = a;
@@ -1026,14 +1197,17 @@ const scenarios = {
     await step("looking for a new version happens only on request", async () => {
       await a.button("Look for a new version").click();
       await page.getByText("GitHub could not be reached.").waitFor();
-      a.write("release", JSON.stringify({ message: "Not Found" }));
+      a.write("release", "https://github.com/ips610/patchbay/releases");
       await a.button("Look for a new version").click();
       await page.getByText("This is the newest version.").waitFor();
-      a.write("release", JSON.stringify({ tag_name: "v99.0.0", html_url: "https://github.com/ips610/patchbay/releases/tag/v99.0.0" }));
+      a.write("release", "https://github.com/ips610/patchbay/releases/tag/v99.0.0");
       await a.button("Look for a new version").click();
       await page.getByText("Version 99.0.0 is out.").waitFor();
-      await a.button("See it on GitHub").click();
+      await a.button("See what is new").click();
       await until(() => a.has("opened-url"), "release page");
+      await a.button("Update now").click();
+      await until(() => a.has("updated-to"), "the update");
+      same(a.file("updated-to"), "99.0.0", "version");
     });
     await step("an encrypted backup comes back on another computer", async () => {
       await a.button("Make a backup").click();

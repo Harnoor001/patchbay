@@ -153,6 +153,15 @@ function Detail({ k }: { k: Key }) {
         <div><dt>Type</dt><dd>{keyType(k)}</dd></div>
         <div><dt>{k.origin === "imported" ? "Imported" : "Created"}</dt><dd>{date(k.origin === "imported" ? k.addedAt : k.createdAt)}</dd></div>
         <div className="wide"><dt>Fingerprint</dt><dd><code>{k.fingerprint ?? "Hidden until the key is unlocked"}</code></dd></div>
+        {k.certificate && (
+          <div className="wide">
+            <dt>Certificate</dt>
+            <dd>
+              <span>{k.certificate.name || "Unnamed"}, for {list(k.certificate.users) || "nobody"}. </span>
+              <span className={cx(k.certificate.expired && "warn")}>{k.certificate.expired ? `Expired on ${date(k.certificate.until)}, so it is not used.` : k.certificate.until ? `Valid until ${date(k.certificate.until)}.` : "Does not expire."}</span>
+            </dd>
+          </div>
+        )}
         <div className="wide">
           <dt>Cord</dt>
           <dd className="cord-picker" role="radiogroup" aria-label="Cord colour">

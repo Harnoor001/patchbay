@@ -16,7 +16,7 @@ use super::prompt::{Answer, Field, Question, Ui};
 use crate::agent::Agent;
 use crate::error::{AppError, Code, Result};
 use crate::keys::{self, Unlock};
-use crate::model::{AuthMethod, KeyRecord};
+use crate::model::{AuthMethod, KeyRecord, now_ms};
 use crate::secrets::{Secret, SecretStore, passphrase_account, password_account};
 use crate::validate::printable;
 
@@ -234,6 +234,20 @@ impl Attempt<'_> {
         };
         let key = self.unlock(k, &path).await?;
         let hash = self.rsa_hash().await;
+        let certificate = keys::certificate(&path).filter(|c| c.public_key() == key.public_key().key_data());
+        let expired = certificate.as_ref().is_some_and(|c| c.valid_before() <= now_ms().unsigned_abs() / 1000);
+        if let (Some(cert), false) = (certificate, expired) {
+            let signer = PrivateKeyWithHashAlg::new(Arc::new(key.clone()), hash);
+            match Step::from(self.handle.authenticate_openssh_cert(&self.hop.username, signer, cert).await.map_err(|_| cut_off())?) {
+                Step::Refused(m) if self.lost(&m) => return Err(cut_off()),
+                // The server may know the key itself, or not know the authority.
+                Step::Refused(_) => {}
+                step => {
+                    self.how.push(format!("{label} and its certificate"));
+                    return Ok(step);
+                }
+            }
+        }
         let result = self
             .handle
             .authenticate_publickey(&self.hop.username, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
@@ -242,7 +256,8 @@ impl Attempt<'_> {
         let step = Step::from(result);
         match &step {
             Step::Refused(_) => {
-                self.key_problem = Some(format!("{} did not accept the key \u{201c}{}\u{201d}.", self.hop.hostname, k.name));
+                let also = if expired { " Its certificate has expired." } else { "" };
+                self.key_problem = Some(format!("{} did not accept the key \u{201c}{}\u{201d}.{also}", self.hop.hostname, k.name));
             }
             _ => self.how.push(label),
         }

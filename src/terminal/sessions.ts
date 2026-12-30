@@ -11,6 +11,7 @@ import { asError, ipc } from "../lib/ipc";
 import { type Layout, panes, resize, split, without } from "../lib/layout";
 import { Meter, placeOf, turn, waitAfter } from "../lib/link";
 import { type Group, type PaneKind, type Tab, attempt, get, set, toast, toastError, uid, useStore } from "../lib/store";
+import { asksPassword } from "../lib/sudo";
 import { isReport } from "../lib/text";
 import type { Purpose, SessionEvent, TerminalSettings } from "../lib/types";
 import { terminalColours } from "./themes";
@@ -189,6 +190,9 @@ export class Link {
   }
 }
 
+/** How soon a server asks again when it did not like a password. */
+const REFUSAL = 6000;
+
 /** A pane with a terminal in it. */
 export class Session extends Link {
   readonly term: Terminal;
@@ -200,6 +204,10 @@ export class Session extends Link {
   private meter: Meter | null = null;
   /** A program ran here, and may have left the terminal in an odd mode. */
   private used = false;
+  /** The line of a password prompt that has been answered, or that the user is typing at. */
+  private answered: number | null = null;
+  /** Runs while a password that was just entered may yet be refused. */
+  private entered = 0;
 
   constructor(tabId: string) {
     super(tabId);
@@ -229,6 +237,8 @@ export class Session extends Link {
     this.term.onResize(({ cols, rows }) => {
       if (this.live) void ipc.call("resize_session", { id: this.live, cols, rows }).catch(() => {});
     });
+    this.term.onWriteParsed(() => this.watch());
+    this.term.onRender(() => this.watch()); // Also after scrolling and resizing.
     this.term.onSelectionChange(() => {
       const text = this.term.getSelection();
       if (text && get().snap?.settings.terminal.copyOnSelect) void ipc.call("copy_text", { text }).catch(() => {});
@@ -266,7 +276,68 @@ export class Session extends Link {
   }
 
   send(d: string) {
+    const { asks } = find(this.tabId) ?? {};
+    // They are typing it themselves.
+    if (asks && !isReport(d)) this.dismiss();
+    // A new command, so the password before it was fine. A refusal asks again by itself.
+    else if (d.includes("\r")) this.settled(true);
     void this.writer?.send(d);
+  }
+
+  private dismiss() {
+    const b = this.term.buffer.active;
+    this.answered = b.baseY + b.cursorY;
+    patch(this.tabId, { asks: null });
+  }
+
+  /** Notices when the cursor waits at a password prompt. The screen is read, so it works in tmux too. */
+  private watch() {
+    const tab = find(this.tabId);
+    const snap = get().snap;
+    if (!tab || tab.pane.kind !== "shell" || !snap) return;
+    const b = this.term.buffer.active;
+    const line = b.baseY + b.cursorY;
+    const text = b.getLine(line);
+    const profile = snap.hosts.find((h) => h.id === tab.hostId)?.profiles.find((p) => p.id === tab.profileId);
+    const waits =
+      tab.state === "connected" && snap.settings.offerPasswords && !!text && !!profile &&
+      asksPassword(text.translateToString(false, 0, b.cursorX), text.translateToString(false, b.cursorX), profile.username);
+    if (!waits || line !== this.answered) this.answered = null;
+    let asks: Tab["asks"] = null;
+    if (waits && this.answered === null) {
+      const refused = this.entered > 0;
+      this.settled(false);
+      // Out of sight while the user looks back through the scrollback.
+      if (b.viewportY === b.baseY) asks = { col: b.cursorX, row: b.cursorY, refused: refused || !!tab.asks?.refused };
+    }
+    if (JSON.stringify(asks) !== JSON.stringify(tab.asks)) patch(this.tabId, { asks });
+  }
+
+  /** The server has accepted or refused the password, so a new one is kept or forgotten. */
+  private settled(keep: boolean) {
+    if (!this.entered) return;
+    clearTimeout(this.entered);
+    this.entered = 0;
+    if (this.live) void attempt(ipc.call("keep_password", { id: this.live, keep }));
+  }
+
+  /** Answers the prompt with the saved password, or with a new one that is then saved. */
+  async enterPassword(typed?: string) {
+    const id = this.live;
+    this.term.focus();
+    if (!typed && get().snap?.settings.touchId && !(await attempt(ipc.call("unlock_passwords"))).ok) return;
+    // Touch ID takes a moment. At any other place the password would be typed as a command.
+    this.watch();
+    if (!id || id !== this.live || !find(this.tabId)?.asks) return toast("The server is no longer asking for a password, so nothing was entered.");
+    this.dismiss();
+    clearTimeout(this.entered);
+    this.entered = window.setTimeout(() => this.settled(true), REFUSAL);
+    const r = await attempt(ipc.call("enter_password", { id, typed: typed ?? null }));
+    this.term.focus();
+    if (r.ok) return;
+    this.settled(false);
+    this.answered = null;
+    this.watch();
   }
 
   protected override size() {
@@ -304,6 +375,10 @@ export class Session extends Link {
 
   protected override ended() {
     this.writer = null;
+    clearTimeout(this.entered);
+    this.entered = 0;
+    this.answered = null;
+    patch(this.tabId, { asks: null });
   }
 
   mount(el: HTMLElement) {
@@ -356,6 +431,7 @@ export class Session extends Link {
 
   override dispose() {
     super.dispose();
+    clearTimeout(this.entered);
     this.webgl?.dispose();
     this.term.dispose();
   }
@@ -426,7 +502,7 @@ function freeSlot(hostId: string) {
 const newTab = (p: NewPane, group: string): Tab => ({
   id: uid(), group, pane: p.pane, hostId: p.hostId ?? "", profileId: p.profileId ?? "", keyId: p.keyId, slot: p.pane.kind === "shell" ? freeSlot(p.hostId ?? "") : 0,
   state: "connecting", stage: null, prompts: [], banner: null, info: null, error: null, opened: false, exitStatus: null, byUser: false, since: Date.now(), unread: false,
-  resting: false, again: null,
+  resting: false, again: null, asks: null,
 });
 
 /** Opens a pane in a tab of its own, or next to another one. */
@@ -613,6 +689,7 @@ const useTabs = (f: () => void) => {
 // Lets the end-to-end tests read the screen, which is drawn on a canvas. Not in real builds.
 if (import.meta.env.MODE !== "production") {
   Object.assign(window, {
+    terminalRows: () => session(get().activeTab!).term.rows,
     terminalText: (n?: number) => {
       const g = activeGroup();
       const id = n === undefined ? get().activeTab : g && panes(g.layout)[n];

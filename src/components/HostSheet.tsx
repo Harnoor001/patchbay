@@ -134,6 +134,19 @@ function Form({ original, startOn }: { original: Host | null; startOn?: string }
   const others = snap.hosts.filter((h) => h.id !== host.id);
   const addressReady = p.hostname.trim() && p.username.trim() && (p.auth !== "key" || p.keyId);
 
+  const passwordField = (
+    <Field label="Password" hint={passwords[p.id] ? "Will be saved in Keychain." : p.hasSavedPassword ? "A password is saved in Keychain. Type a new one to replace it." : p.auth === "password" ? "Leave empty to be asked each time." : "Optional. One click enters it where sudo asks. Also used to sign in if the key is not accepted."} wide>
+      {(id, d) => (
+        <div className="row nowrap">
+          <SecretInput id={id} describedBy={d} value={passwords[p.id] ?? ""} placeholder={p.hasSavedPassword && passwords[p.id] === undefined ? "Saved" : ""} onChange={(v) => { setTest(null); setPasswords((o) => { const n = { ...o, [p.id]: v }; if (!v) delete n[p.id]; return n; }); }} />
+          {p.hasSavedPassword && (
+            <Button onClick={() => { setPasswords((o) => ({ ...o, [p.id]: "" })); editProfile({ hasSavedPassword: false }); }}>Forget</Button>
+          )}
+        </div>
+      )}
+    </Field>
+  );
+
   return (
     <Dialog
       side
@@ -211,18 +224,7 @@ function Form({ original, startOn }: { original: Host | null; startOn?: string }
               </Field>
             )}
             {p.auth === "agent" && <p className="field-wide muted">{snap.agentRunning ? "Offers the keys your SSH agent is holding, such as those from a password manager." : "No SSH agent is running right now."}</p>}
-            {p.auth === "password" && (
-              <Field label="Password" hint={passwords[p.id] ? "Will be saved in Keychain." : p.hasSavedPassword ? "A password is saved in Keychain. Type a new one to replace it." : "Leave empty to be asked each time."} wide>
-                {(id, d) => (
-                  <div className="row nowrap">
-                    <SecretInput id={id} describedBy={d} value={passwords[p.id] ?? ""} placeholder={p.hasSavedPassword && passwords[p.id] === undefined ? "Saved" : ""} onChange={(v) => { setTest(null); setPasswords((o) => { const n = { ...o, [p.id]: v }; if (!v) delete n[p.id]; return n; }); }} />
-                    {p.hasSavedPassword && (
-                      <Button onClick={() => { setPasswords((o) => ({ ...o, [p.id]: "" })); editProfile({ hasSavedPassword: false }); }}>Forget</Button>
-                    )}
-                  </div>
-                )}
-              </Field>
-            )}
+            {p.auth === "password" && passwordField}
             {!p.proxyCommand && <Jumps p={p} others={others} onChange={(jumps) => editProfile({ jumps })} />}
             <div className="field-wide checks">
               <Check checked={p.advanced.tmux} onChange={(tmux) => editAdvanced({ tmux })}>
@@ -235,6 +237,7 @@ function Form({ original, startOn }: { original: Host | null; startOn?: string }
             </div>
             {more && (
               <>
+                {p.auth !== "password" && passwordField}
                 <Field label="Run after connecting" hint="Typed into the shell for you, for example: cd /data && ls" wide>{(id, d) => <input id={id} aria-describedby={d} className="input mono" value={p.advanced.startupCommand} spellCheck={false} onChange={(e) => editAdvanced({ startupCommand: e.target.value })} />}</Field>
                 <Field label="Give up connecting after (seconds)">{(id) => <input id={id} type="number" min={3} max={120} className="input" value={p.advanced.connectTimeoutSecs} onChange={(e) => editAdvanced({ connectTimeoutSecs: Number(e.target.value) })} />}</Field>
                 <Field label="Keep-alive every (seconds)" hint="0 turns it off">{(id, d) => <input id={id} aria-describedby={d} type="number" min={0} max={3600} className="input" value={p.advanced.keepaliveSecs} onChange={(e) => editAdvanced({ keepaliveSecs: Number(e.target.value) })} />}</Field>

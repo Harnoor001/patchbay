@@ -7,8 +7,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use russh::keys::ssh_key::{HashAlg, LineEnding, private::KeypairData, public::KeyData};
-use russh::keys::{Algorithm, EcdsaCurve, PrivateKey, PublicKey};
+use russh::keys::ssh_key::{HashAlg, LineEnding, certificate::CertType, private::KeypairData, public::KeyData};
+use russh::keys::{Algorithm, Certificate, EcdsaCurve, PrivateKey, PublicKey};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -169,6 +169,19 @@ pub struct KeyView {
     /// The .pub file beside it belongs to a different key.
     pub mismatched: bool,
     pub in_agent: bool,
+    pub certificate: Option<CertificateView>,
+}
+
+/// What an authority says about a key, and for how long.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CertificateView {
+    pub name: String,
+    /// The accounts it is good for. Servers take an empty list to mean none.
+    pub users: Vec<String>,
+    pub until: Option<i64>,
+    pub expired: bool,
+    pub authority: String,
 }
 
 #[derive(Default, Clone)]
@@ -293,6 +306,27 @@ pub fn reconcile(records: &mut Vec<KeyRecord>, ssh_dir: &Path, extra: &[PathBuf]
     changed
 }
 
+/// The certificate that belongs to a key, where ssh looks for it too: `id_x-cert.pub` for `id_x`.
+pub fn certificate(private: &Path) -> Option<Certificate> {
+    let mut name = private.file_name()?.to_os_string();
+    name.push("-cert.pub");
+    let path = private.with_file_name(name);
+    let cert = Certificate::from_openssh(files::read_small(&path, MAX_KEY_FILE).ok()?.trim()).ok()?;
+    (cert.cert_type() == CertType::User).then_some(cert)
+}
+
+fn certificate_view(c: &Certificate) -> CertificateView {
+    // "For ever" is written as the largest number there is.
+    let until = i64::try_from(c.valid_before()).ok().and_then(|s| s.checked_mul(1000));
+    CertificateView {
+        name: validate::printable(c.key_id(), 200),
+        users: c.valid_principals().iter().map(|p| validate::printable(p, 100)).collect(),
+        until,
+        expired: until.is_some_and(|t| t <= now_ms()),
+        authority: c.signature_key().fingerprint(HashAlg::Sha256).to_string(),
+    }
+}
+
 /// The least used cord colour, so keys stay easy to tell apart.
 pub fn next_cord(records: &[KeyRecord]) -> u8 {
     let mut used: HashMap<u8, usize> = HashMap::new();
@@ -340,6 +374,7 @@ pub fn view(r: &KeyRecord, agent: &HashSet<String>) -> KeyView {
         too_open: private.as_ref().and_then(|p| p.mode).is_some_and(|m| m & 0o077 != 0),
         mismatched,
         in_agent: print.as_ref().is_some_and(|f| agent.contains(f)),
+        certificate: r.private_path.as_ref().and_then(|p| certificate(Path::new(p))).map(|c| certificate_view(&c)),
         fingerprint: print,
     }
 }

@@ -97,6 +97,61 @@ async fn a_changed_host_key_is_loud() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs e2e/sshd"]
+async fn certificates_vouch_for_servers() {
+    let l = lab();
+    let host = |port| l.host(l.profile(port, Some("id_ed25519")));
+    let ca = std::fs::read_to_string(keys_dir().join("../keys/ca.pub")).unwrap();
+    // Nobody is trusted yet, so the server is asked about like any other.
+    let s = l.open(&host(2207), trust);
+    assert!(s.connected().await.vouched_by.is_none());
+    assert_eq!(s.questions().len(), 1);
+    std::fs::remove_file(&l.core.known.user_file).unwrap();
+    l.core.known.add_authority("127.0.0.*", &ca).unwrap();
+    let before = l.known_hosts();
+    let never = |q: &Question| -> Answer { panic!("asked {q:?}") };
+    let s = l.open(&host(2207), never);
+    let info = s.connected().await;
+    assert_eq!((info.vouched_by, info.host_key_algorithm.as_str()), (Some(l.core.known.authorities()[0].fingerprint.clone()), "ssh-ed25519"));
+    assert_eq!(l.known_hosts(), before, "nothing needs remembering");
+    for (port, why) in [(2208, "another server"), (2209, "expired")] {
+        let e = l.open(&host(port), never).failed().await;
+        assert!(e.code == Code::HostKeyRejected && e.message.contains(why), "{e:?}");
+    }
+    // Servers without a certificate are asked about as before.
+    let s = l.open(&host(2201), trust);
+    s.connected().await;
+    assert_eq!(s.questions().len(), 1);
+    // An authority that was withdrawn vouches for nobody.
+    let ca_line = ca.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+    std::fs::write(&l.core.known.user_file, format!("{before}@revoked * {ca_line}\n")).unwrap();
+    assert_eq!(l.open(&host(2207), never).failed().await.code, Code::HostKeyRevoked);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs e2e/sshd"]
+async fn a_certificate_beside_the_key_signs_in() {
+    let l = lab();
+    let put = |name: &str| std::fs::copy(keys_dir().join(format!("../certs/{name}-cert.pub")), l.core.paths.ssh_dir.join(format!("{name}-cert.pub"))).unwrap();
+    // The server knows none of these keys, only the authority.
+    let h = l.host(l.profile(2207, Some("stranger")));
+    assert_eq!(l.open(&h, |q| if matches!(q, Question::HostKey { .. }) { Answer::Trust } else { Answer::Cancel }).failed().await.code, Code::Cancelled);
+    put("stranger");
+    assert_eq!(l.open(&h, trust).connected().await.signed_in_with, "key stranger and its certificate");
+    // It is for someone else, but the server knows the key itself.
+    put("lab_ecdsa");
+    assert_eq!(l.open(&l.host(l.profile(2207, Some("lab_ecdsa"))), trust).connected().await.signed_in_with, "key lab_ecdsa");
+    // Out of date, and so not even offered.
+    put("old_pem");
+    assert_eq!(l.open(&l.host(l.profile(2207, Some("old_pem"))), trust).connected().await.signed_in_with, "key old_pem");
+    let keys = l.core.snapshot().await.unwrap().keys;
+    let cert = |n: &str| keys.iter().find(|k| k.name == n).unwrap().certificate.clone();
+    let c = cert("stranger").unwrap();
+    assert_eq!((c.users, c.until, c.expired), (vec!["tester".to_string()], None, false));
+    assert!(cert("old_pem").unwrap().expired && cert("team_rsa").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs e2e/sshd"]
 async fn passphrases_are_asked_checked_and_saved() {
     let l = lab();
     for k in ["locked_ed25519", "old_pem_locked"] {

@@ -304,6 +304,8 @@ pub struct Settings {
     pub restore_tabs: bool,
     /// Ask for Touch ID or the login password before a saved secret is used.
     pub touch_id: bool,
+    /// Show a button that enters the saved password where sudo asks for it.
+    pub offer_passwords: bool,
     /// Terminals on this computer. Off until agreed to in a system dialog.
     pub local_terminal: bool,
     /// "ask", "on" or "off": whether to look for a new version once a day.
@@ -321,6 +323,7 @@ impl Default for Settings {
             auto_reconnect: true,
             restore_tabs: false,
             touch_id: false,
+            offer_passwords: true,
             local_terminal: false,
             updates: "ask".into(),
         }

@@ -7,6 +7,7 @@ import "./styles/app.css";
 import { createRoot } from "react-dom/client";
 import { App, CrashScreen } from "./App";
 import { startTransport } from "./lib/ipc";
+import { watchForUpdates } from "./components/updates";
 import { start } from "./lib/store";
 import { keepTabs } from "./terminal/sessions";
 
@@ -16,4 +17,7 @@ createRoot(document.getElementById("root")!).render(
     <App />
   </CrashScreen>,
 );
-void start().then(keepTabs);
+void start().then(() => {
+  keepTabs();
+  watchForUpdates();
+});

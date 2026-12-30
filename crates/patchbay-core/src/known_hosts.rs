@@ -1,9 +1,8 @@
 //! Reading and writing `known_hosts` in OpenSSH's format, so Patchbay and `ssh` always agree
 //! about which servers are trusted.
 //!
-//! Supports plain, wildcard, negated and hashed host patterns, `[host]:port` entries and the
-//! `@revoked` marker. `@cert-authority` lines are ignored: Patchbay does not ask servers for
-//! host certificates, so such servers present their plain key and the user is asked about it.
+//! Supports plain, wildcard, negated and hashed host patterns, `[host]:port` entries, the
+//! `@revoked` marker and `@cert-authority` lines, whose keys vouch for servers by certificate.
 
 use std::path::PathBuf;
 
@@ -47,6 +46,19 @@ struct Line<'a> {
     patterns: &'a str,
     algorithm: &'a str,
     key: Vec<u8>,
+    comment: String,
+}
+
+/// A key that may vouch for the servers its patterns cover.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Authority {
+    pub patterns: String,
+    pub algorithm: String,
+    pub fingerprint: String,
+    pub comment: String,
+    /// In the user's own file, so it can be taken out again.
+    pub own: bool,
 }
 
 fn parse(line: &str) -> Option<Line<'_>> {
@@ -63,7 +75,8 @@ fn parse(line: &str) -> Option<Line<'_>> {
     }
     let algorithm = parts.next()?;
     let key = B64.decode(parts.next()?).ok()?;
-    Some(Line { marker, patterns: first, algorithm, key })
+    let comment = parts.collect::<Vec<_>>().join(" ");
+    Some(Line { marker, patterns: first, algorithm, key, comment })
 }
 
 fn lookup_name(host: &str, port: u16) -> String {
@@ -188,6 +201,72 @@ impl KnownHosts {
         } else {
             Verdict::Unknown
         }
+    }
+
+    /// The keys that may vouch for this host. As in ssh, an entry without a port covers every port.
+    pub fn authorities_for(&self, host: &str, port: u16) -> Vec<Vec<u8>> {
+        let (name, bare) = (lookup_name(host, port), lookup_name(host, 22));
+        let mut out = vec![];
+        self.for_each(|_, _, l| {
+            if l.marker == Some("@cert-authority") && (matches(l.patterns, &name) || matches(l.patterns, &bare)) {
+                out.push(l.key);
+            }
+        });
+        out
+    }
+
+    /// Whether an `@revoked` line for this host names the key.
+    pub fn is_revoked(&self, host: &str, port: u16, key: &[u8]) -> bool {
+        self.check(host, port, "", key) == Verdict::Revoked
+    }
+
+    pub fn authorities(&self) -> Vec<Authority> {
+        let mut out = vec![];
+        self.for_each(|file, _, l| {
+            if l.marker == Some("@cert-authority") {
+                out.push(Authority {
+                    patterns: l.patterns.to_string(),
+                    algorithm: l.algorithm.to_string(),
+                    fingerprint: fingerprint(&l.key),
+                    comment: crate::validate::printable(&l.comment, 200),
+                    own: *file == self.user_file,
+                });
+            }
+        });
+        out
+    }
+
+    /// Lets the owner of a public key vouch for the servers these patterns cover.
+    pub fn add_authority(&self, patterns: &str, public: &str) -> Result<()> {
+        use russh::keys::ssh_key::PublicKey;
+        let patterns: Vec<&str> = patterns.split([',', ' ']).filter(|p| !p.is_empty()).collect();
+        let plain = |p: &&str| p.chars().all(|c| c.is_ascii_alphanumeric() || ".-_*?!:[]".contains(c));
+        if patterns.is_empty() || !patterns.iter().all(plain) || patterns.iter().all(|p| p.starts_with('!')) {
+            return Err(AppError::invalid("Enter the server names it may vouch for, such as *.example.com."));
+        }
+        let public = public.trim().trim_start_matches("@cert-authority").trim();
+        let key = PublicKey::from_openssh(public).map_err(|_| AppError::invalid("That is not a public key. It starts with something like ssh-ed25519."))?;
+        let wire = key.to_bytes().map_err(|_| AppError::invalid("That public key could not be read."))?;
+        let patterns = patterns.join(",").to_lowercase();
+        let print = fingerprint(&wire);
+        if self.authorities().iter().any(|a| a.fingerprint == print && a.patterns == patterns) {
+            return Err(AppError::new(Code::Conflict, "That authority is already trusted for those servers."));
+        }
+        let mut text = self.read_user_file()?;
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        let algorithm = public.split_ascii_whitespace().next().unwrap_or_default();
+        let comment = crate::validate::printable(&key.comment().to_string(), 200);
+        text.push_str(format!("@cert-authority {patterns} {algorithm} {} {comment}", B64.encode(&wire)).trim_end());
+        text.push('\n');
+        self.save(&text)
+    }
+
+    pub fn remove_authority(&self, patterns: &str, print: &str) -> Result<()> {
+        let old = self.read_user_file()?;
+        let gone = |raw: &str| parse(raw).is_some_and(|l| l.marker == Some("@cert-authority") && l.patterns == patterns && fingerprint(&l.key) == print);
+        self.save(&old.split_inclusive('\n').filter(|l| !gone(l)).collect::<String>())
     }
 
     /// The key types already saved for a host. Asking the server for these first avoids a
@@ -335,6 +414,28 @@ mod tests {
         assert_eq!(h.check("bad.lab", 22, ED, &k(A)), Verdict::Unknown);
         assert_eq!(h.check("anything", 22, ED, &k(B)), Verdict::Revoked);
         assert_eq!(h.check("x.org", 22, ED, &k(A)), Verdict::Unknown);
+    }
+
+    #[test]
+    fn authorities_are_matched_added_and_removed() {
+        let (_d, h) = with(&format!("web {ED} {A}\n@cert-authority *.org,!bad.org {ED} {A} the lab\n@revoked * {ED} {B}"));
+        assert_eq!(h.authorities_for("x.org", 22), vec![k(A)]);
+        assert_eq!(h.authorities_for("x.org", 2222), vec![k(A)]);
+        assert!(h.authorities_for("bad.org", 22).is_empty() && h.authorities_for("web", 22).is_empty());
+        assert!(h.is_revoked("x.org", 2222, &k(B)) && !h.is_revoked("x.org", 22, &k(A)));
+        // An authority is not itself a server's key.
+        assert_eq!(h.check("x.org", 22, ED, &k(A)), Verdict::Unknown);
+        let before = std::fs::read_to_string(&h.user_file).unwrap();
+        h.add_authority("*.Lab.example, gpu?", &format!("{ED} {A} ca@lab\n")).unwrap();
+        assert_eq!(std::fs::read_to_string(&h.user_file).unwrap(), format!("{before}\n@cert-authority *.lab.example,gpu? {ED} {A} ca@lab\n"));
+        assert_eq!(h.authorities()[1], Authority { patterns: "*.lab.example,gpu?".into(), algorithm: ED.into(), fingerprint: fingerprint(&k(A)), comment: "ca@lab".into(), own: true });
+        assert_eq!(h.authorities_for("gpu1", 22), vec![k(A)]);
+        assert_eq!(h.add_authority("*.lab.example,gpu?", &format!("{ED} {A}")).unwrap_err().code, Code::Conflict);
+        for (patterns, key) in [("", A), ("!x", A), ("a\nb", A), ("a|b", A), ("a", "nonsense")] {
+            assert!(h.add_authority(patterns, &format!("{ED} {key}")).is_err(), "{patterns:?}");
+        }
+        h.remove_authority("*.lab.example,gpu?", &fingerprint(&k(A))).unwrap();
+        assert_eq!(std::fs::read_to_string(&h.user_file).unwrap(), format!("{before}\n"));
     }
 
     #[test]

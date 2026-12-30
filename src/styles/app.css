@@ -424,6 +424,12 @@ button.bay-plug:hover .jack { transform: scale(1.18); }
 .status-tech { flex: 0 10 auto; }
 .find { position: absolute; z-index: 10; top: 8px; right: 16px; display: flex; align-items: center; gap: 7px; height: 34px; padding: 0 5px 0 10px; border-radius: 8px; background: var(--raised); box-shadow: 0 0 0 1px var(--line-strong), var(--shadow); color: var(--ink-3); }
 .find input { width: 170px; border: 0; background: none; outline: 0; color: var(--ink); }
+.offer { position: absolute; z-index: 4; top: 0; left: 0; }
+.offer-btn { display: flex; align-items: center; gap: 9px; height: 20px; padding: 0 7px; border: 0; border-radius: 5px; background: var(--raised); box-shadow: 0 0 0 1px var(--line-strong), 0 2px 8px -2px oklch(0 0 0 / 0.35); color: var(--ink); font: 550 12px/1 var(--sans); white-space: nowrap; }
+.offer-btn:hover { background: color-mix(in oklch, var(--ink) 9%, var(--raised)); }
+.offer-btn:active { background: color-mix(in oklch, var(--ink) 15%, var(--raised)); }
+.offer-bad { color: var(--bad); }
+.offer-form { display: grid; gap: 12px; width: min(330px, calc(100% - 28px)); padding: 13px 14px; border-radius: 9px; background: var(--raised); box-shadow: 0 0 0 1px var(--line-strong), var(--shadow); }
 .find small { min-width: 58px; text-align: right; font-variant-numeric: tabular-nums; }
 
 /* ---- files on a server ---- */

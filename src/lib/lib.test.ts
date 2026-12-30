@@ -1,3 +1,4 @@
+import { asksPassword } from "./sudo";
 import { describe, expect, it } from "vitest";
 import { ago, duration, list } from "./format";
 import { NO_FILTERS, address, byUse, filterHosts, rank, statusOf } from "./hosts";
@@ -131,4 +132,18 @@ describe("key advice", () => {
     expect(key({ createdAt: Date.UTC(2021, 0, 1) })).toMatchObject({ short: "5 years old", weak: false });
     expect(key({ createdAt: Date.UTC(2021, 0, 1), hardware: true })).toBeNull();
   });
+});
+
+it("knows a prompt for the user's own password from any other", () => {
+  const asks = (line: string, after = "") => asksPassword(line, after, "ada");
+  for (const yes of [
+    "[sudo] password for ada: ", "[sudo] Passwort f\u00fcr ada: ", "[sudo] Mot de passe de ada\u00a0: ", "[sudo] ada \u7684\u5bc6\u7801\uff1a", "[sudo: authenticate] Password: ",
+    "Password:", "Password: ", "doas (ada@web) password: ", "left pane \u2502[sudo] password for ada: ",
+  ]) expect(asks(yes), yes).toBe(true);
+  expect(asks("[sudo] password for ada: ", "   \u2502 other pane")).toBe(true);
+  for (const no of [
+    "", "ada@web:~$ ", "ada@inner's password: ", "(ada@inner) Password: ", "[sudo] password for root: ", "[sudo] password for adam: ", "[sudo] password for ada: ***",
+    "Enter password: ", "Enter passphrase for key '/home/ada/.ssh/id': ", "New password: ", "Username for 'https://github.com': ", "ada@web:~$ echo Password:",
+  ]) expect(asks(no), no).toBe(false);
+  expect(asks("[sudo] password for ada:", " x")).toBe(false);
 });

@@ -495,6 +495,49 @@ async fn saved_secrets_wait_for_the_owner() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs e2e/sshd"]
+async fn the_password_is_entered_where_sudo_asks() {
+    let l = lab();
+    let h = l.host(l.profile(2201, Some("id_ed25519")));
+    let account = password_account(&h.id, &h.profiles[0].id);
+    let saved = || l.core.store.read(|db| db.hosts[0].profiles[0].has_saved_password);
+    let s = l.open(&h, trust);
+    s.connected().await;
+    // Nothing is saved for a host that signs in with a key.
+    assert_eq!(l.core.enter_password(&s.id, None).await.unwrap_err().code, Code::NotFound);
+    s.type_in("sudo -k; sudo echo one-$((6*7))\n").await;
+    s.sees("password for tester:").await;
+    for bad in ["", "two\nlines", "ctrl\u{3}c"] {
+        assert_eq!(l.core.enter_password(&s.id, Some(secret(bad))).await.unwrap_err().code, Code::Invalid);
+    }
+    // A wrong one is not kept.
+    l.core.enter_password(&s.id, Some(secret("not it"))).await.unwrap();
+    s.sees("try again").await;
+    l.core.keep_password(&s.id, false).unwrap();
+    l.core.keep_password(&s.id, true).unwrap();
+    assert!(!saved() && l.core.secrets.get(&account).unwrap().is_none());
+    l.core.enter_password(&s.id, Some(secret(PASS))).await.unwrap();
+    s.sees("one-42").await;
+    assert!(!saved(), "not before the server was seen to accept it");
+    l.core.keep_password(&s.id, true).unwrap();
+    assert!(saved());
+    // From now on the saved one does it.
+    s.type_in("sudo -k; sudo echo two-$((6*7))\n").await;
+    s.until("second prompt", |_, t| (t.matches("password for tester:").count() == 3).then_some(())).await;
+    l.core.enter_password(&s.id, None).await.unwrap();
+    s.sees("two-42").await;
+    assert!(!String::from_utf8_lossy(&s.rec.text.lock().unwrap()).contains(PASS), "the server does not show it");
+    // Touch ID guards this way too.
+    l.os.yes.store(true, Ordering::Relaxed);
+    l.core.set_touch_id(true).await.unwrap();
+    l.core.enter_password(&s.id, None).await.unwrap();
+    // Only a terminal on the host itself has an account to enter.
+    let other = l.purpose(&h, Purpose::Run { command: "sleep 5".into() }, silent);
+    other.connected().await;
+    assert_eq!(l.core.enter_password(&other.id, None).await.unwrap_err().code, Code::NotFound);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_terminal_on_this_computer() {
     let l = lab();
     let open = || l.request(OpenRequest { purpose: Purpose::Local, cols: 91, rows: 27, ..Default::default() }, true, silent);

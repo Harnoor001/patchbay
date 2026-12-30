@@ -16,6 +16,7 @@ use super::files::Files;
 use super::{Event, Sink};
 use crate::error::{AppError, Code, Result};
 use crate::model::Advanced;
+use crate::secrets::Secret;
 
 /// How far the terminal may fall behind before the server is made to wait.
 const HIGH_WATER: usize = 1024 * 1024;
@@ -67,6 +68,10 @@ pub struct Controls {
     pub link: Mutex<Weak<Connection>>,
     /// Set in a session that is for moving files.
     pub files: Mutex<Option<Arc<Files>>>,
+    /// The host and profile whose password may be entered here. Only in a terminal on that host.
+    pub account: Mutex<Option<(String, String)>>,
+    /// A password that was just entered, until the server is seen to accept it.
+    pub unproven: Mutex<Option<Secret>>,
 }
 
 /// What to run once signed in.

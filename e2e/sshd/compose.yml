@@ -6,4 +6,4 @@ services:
     init: true
     volumes: ["../.run/keys:/keys:ro"]
     ports:
-      - "127.0.0.1:2201-2206:2201-2206"
+      - "127.0.0.1:2201-2209:2201-2209"

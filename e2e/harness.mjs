@@ -104,7 +104,7 @@ export async function app(browser, base, name, { home = scratch(), theme = "ligh
   page.on("pageerror", (e) => log.push(`PAGE ERROR ${e.message}`));
   page.on("console", (m) => log.push(`console ${m.type()}: ${m.text()}`));
   await page.goto(`${base}/?port=${p}&token=${token}`);
-  await page.locator(".app").waitFor();
+  await page.locator(".app").waitFor({ timeout: 20_000 });
   const a = {
     page, home, log, name,
     stop: () => bridge.kill(),

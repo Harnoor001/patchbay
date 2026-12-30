@@ -95,6 +95,13 @@ impl Platform for Fake {
         let p = self.home.join("release");
         Box::pin(async move { std::fs::read_to_string(p).ok() })
     }
+    fn can_update(&self) -> bool {
+        true
+    }
+    fn update(&self, version: String) -> Later<Result<()>> {
+        let done = self.note("updated-to", &version);
+        Box::pin(async move { done })
+    }
     fn terminals(&self) -> Vec<TerminalApp> {
         [("com.googlecode.iterm2", "iTerm"), ("com.apple.Terminal", "Terminal")].map(|(id, name)| TerminalApp { id: id.into(), name: name.into() }).into()
     }

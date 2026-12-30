@@ -92,9 +92,17 @@ pub trait Platform: Send + Sync {
     fn can_share(&self) -> bool;
     fn reveal(&self, path: &Path) -> Result<()>;
     fn open_url(&self, url: &str) -> Result<()>;
-    /// Fetches GitHub's description of the newest release, exactly as it comes.
+    /// Where GitHub leads from `updates::LATEST`.
     fn fetch_release(&self) -> Later<Option<String>> {
         Box::pin(async { None })
+    }
+    /// Whether this copy can replace itself with a newer one.
+    fn can_update(&self) -> bool {
+        false
+    }
+    /// Puts a newer version in place and starts it. Comes back only if that did not work.
+    fn update(&self, _version: String) -> Later<Result<()>> {
+        Box::pin(async { Err(AppError::not_found("installed app")) })
     }
     /// Other terminal apps on this computer that can open a connection.
     fn terminals(&self) -> Vec<TerminalApp> {
@@ -147,6 +155,7 @@ pub struct Snapshot {
     pub agent_running: bool,
     pub can_share: bool,
     pub can_touch_id: bool,
+    pub can_update: bool,
     pub terminals: Vec<TerminalApp>,
     pub forwards: Vec<Forward>,
     pub commands: Vec<SavedCommand>,
@@ -334,6 +343,7 @@ impl Core {
             agent_running,
             can_share: self.platform.can_share(),
             can_touch_id: self.platform.can_prove_owner(),
+            can_update: self.platform.can_update(),
             terminals: self.platform.terminals(),
             forwards: db.forwards.clone(),
             commands: db.commands.clone(),
@@ -738,6 +748,8 @@ impl Core {
             cancel: CancellationToken::new(),
             link: Mutex::default(),
             files: Mutex::default(),
+            account: Mutex::default(),
+            unproven: Mutex::default(),
         });
         let mut s = self.sessions.lock().unwrap();
         if s.contains_key(id) {
@@ -810,6 +822,9 @@ impl Core {
             _ => {}
         }
         let (controls, input) = self.register(&req.session_id, req.cols, req.rows)?;
+        if matches!(req.purpose, Purpose::Shell) {
+            *controls.account.lock().unwrap() = Some((host.id.clone(), profile.id.clone()));
+        }
         let core = self.clone();
         let plan = Plan { host, profile, hops, purpose: req.purpose, share: req.share, slot: req.slot };
         tokio::spawn(async move {
@@ -1079,6 +1094,40 @@ impl Core {
     pub async fn write(&self, id: &str, data: Bytes) -> Result<()> {
         let c = self.controls(id).ok_or_else(|| AppError::not_found("session"))?;
         c.input.send(Input::Data(data)).await.map_err(|_| AppError::not_found("session"))
+    }
+
+    /// Makes sure the owner is here before a saved password is used, if that is switched on.
+    pub async fn unlock_passwords(&self) -> Result<()> {
+        if self.store.read(|db| db.settings.touch_id) { self.prove_owner().await } else { Ok(()) }
+    }
+
+    /// Answers a password prompt in a terminal, as sudo shows. The UI says when, but never gets to
+    /// see a saved password. One that was `typed` is kept only after `keep_password`.
+    pub async fn enter_password(&self, id: &str, typed: Option<Secret>) -> Result<()> {
+        let c = self.controls(id).ok_or_else(|| AppError::not_found("session"))?;
+        let (host, profile) = c.account.lock().unwrap().clone().ok_or_else(|| AppError::not_found("saved password"))?;
+        let password = match typed {
+            // Anything else would press keys of its own.
+            Some(p) if p.is_empty() || p.chars().any(char::is_control) => return Err(AppError::invalid("That cannot be typed as a password.")),
+            Some(p) => {
+                *c.unproven.lock().unwrap() = Some(p.clone());
+                p
+            }
+            None => self.saved_secret(&password_account(&host, &profile)).await?.ok_or_else(|| AppError::not_found("saved password"))?,
+        };
+        let line = [password.as_bytes(), b"\r"].concat();
+        c.input.send(Input::Data(line.into())).await.map_err(|_| AppError::not_found("session"))
+    }
+
+    /// Saves the password that was just typed, or forgets it because the server refused it.
+    pub fn keep_password(self: &Arc<Self>, id: &str, keep: bool) -> Result<()> {
+        let Some(c) = self.controls(id) else { return Ok(()) };
+        let (password, account) = (c.unproven.lock().unwrap().take(), c.account.lock().unwrap().clone());
+        if let (true, Some(p), Some((host, profile))) = (keep, password, account) {
+            self.secrets.set(&password_account(&host, &profile), &p)?;
+            Flags(Arc::downgrade(self)).password_saved(&host, &profile);
+        }
+        Ok(())
     }
 
     pub fn resize(&self, id: &str, cols: u32, rows: u32) {

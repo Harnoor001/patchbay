@@ -82,6 +82,7 @@ const COMMANDS: Record<string, () => void> = {
   find: () => {
     if (get().view === "sessions") dispatchEvent(new Event("patchbay:find"));
   },
+  "enter-password": () => dispatchEvent(new Event("patchbay:password")),
   "zoom-in": () => zoom(1),
   "zoom-out": () => zoom(-1),
   "zoom-reset": () => zoom(null),
@@ -99,7 +100,7 @@ function run(id: string) {
 }
 
 const KEYS: Record<string, string> = {
-  k: "palette", t: "palette", d: "split-right", n: "new-host", ",": "settings", w: "close-tab", r: "reconnect", b: "sidebar", f: "find",
+  k: "palette", t: "palette", d: "split-right", n: "new-host", ",": "settings", w: "close-tab", r: "reconnect", b: "sidebar", f: "find", enter: "enter-password",
   "=": "zoom-in", "+": "zoom-in", "-": "zoom-out", "0": "zoom-reset", "]": "next-pane", "[": "previous-pane",
 };
 const SHIFTED: Record<string, string> = {
@@ -126,6 +127,7 @@ function shortcut(e: KeyboardEvent) {
   const key = e.altKey ? e.code.replace(/^Key/, "").toLowerCase() : e.key.toLowerCase();
   const id = e.altKey ? { i: "type-in-all" }[key] : (mac && e.shiftKey ? SHIFTED : KEYS)[key];
   if (!id || (id === "find" && get().view !== "sessions")) return;
+  if (id === "enter-password" && !(get().view === "sessions" && get().tabs.find((t) => t.id === get().activeTab)?.asks)) return;
   e.preventDefault();
   run(id);
 }

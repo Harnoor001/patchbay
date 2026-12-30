@@ -73,6 +73,7 @@ export interface Key {
   tooOpen: boolean;
   mismatched: boolean;
   inAgent: boolean;
+  certificate: { name: string; users: string[]; until: number | null; expired: boolean; authority: string } | null;
 }
 
 export interface Workspace {
@@ -102,6 +103,7 @@ export interface Settings {
   autoReconnect: boolean;
   restoreTabs: boolean;
   touchId: boolean;
+  offerPasswords: boolean;
   localTerminal: boolean;
   updates: "ask" | "on" | "off";
 }
@@ -151,6 +153,7 @@ export interface Snapshot {
   agentRunning: boolean;
   canShare: boolean;
   canTouchId: boolean;
+  canUpdate: boolean;
   forwards: Forward[];
   commands: SavedCommand[];
   approvedPrograms: string[];
@@ -215,6 +218,7 @@ export interface ConnectionInfo {
   cipher: string;
   hostKeyAlgorithm: string;
   hostKeyFingerprint: string;
+  vouchedBy: string | null;
   signedInWith: string;
   hops: number;
 }

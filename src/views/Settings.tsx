@@ -1,13 +1,15 @@
 import { useState } from "react";
 import { Icon } from "../components/Icon";
 import { Jack } from "../components/Jack";
+import { type Release, updateNow } from "../components/updates";
 import { Button, Check, Dialog, Field, IconButton, SecretInput, Segmented } from "../components/ui";
 import { list, plural } from "../lib/format";
 import { asError, ipc } from "../lib/ipc";
-import { type Release, attempt, refresh, saveSettings, toast, useStore } from "../lib/store";
+import { attempt, refresh, saveSettings, toast, useStore } from "../lib/store";
 import type { TerminalSettings } from "../lib/types";
 import { PALETTES, terminalColours } from "../terminal/themes";
 import { terminalTheme } from "../terminal/sessions";
+import { Authorities } from "./Authorities";
 import { restoreKey } from "./Keys";
 
 const FONTS = ["", "SF Mono", "Menlo", "Monaco", "JetBrains Mono", "Fira Code", "MesloLGS NF"];
@@ -79,6 +81,8 @@ export function Settings() {
 
       <Protection />
 
+      <Authorities />
+
       <ConfigImport />
 
       <Backup />
@@ -124,9 +128,12 @@ function Updates() {
     <section>
       <h2>Patchbay {snap.version}</h2>
       <p className="muted" role="status">
-        {found ? <>Version {found.version} is out. <button type="button" className="link" onClick={() => void attempt(ipc.call("open_url", { text: found.url }))}>See it on GitHub</button></> : found === null ? "This is the newest version." : "GitHub is asked for the version number of the newest release. Nothing about you or your servers is sent."}
+        {found ? <>Version {found.version} is out. <button type="button" className="link" onClick={() => void attempt(ipc.call("open_url", { text: found.url }))}>See what is new</button></> : found === null ? "This is the newest version." : "GitHub is asked for the version number of the newest release. Nothing about you or your servers is sent."}
       </p>
-      <div className="row"><Button icon="reload" busy={busy} onClick={() => void look()}>Look for a new version</Button></div>
+      <div className="row">
+        {found && snap.canUpdate && <Button tone="primary" icon="download" busy={busy} onClick={() => updateNow(found, setBusy)}>Update now</Button>}
+        <Button icon="reload" busy={busy && !found} disabled={busy} onClick={() => void look()}>Look for a new version</Button>
+      </div>
       <div className="checks"><Check checked={snap.settings.updates === "on"} onChange={(on) => saveSettings((x) => ({ ...x, updates: on ? "on" : "off" }))}>Look once a day and tell me</Check></div>
     </section>
   );
@@ -152,6 +159,10 @@ function Protection() {
             <small>Once every five minutes. Without a sensor, your Mac asks for your login password.</small>
           </Check>
         )}
+        <Check checked={s.offerPasswords} onChange={(offerPasswords) => saveSettings((x) => ({ ...x, offerPasswords }))}>
+          Offer the saved password when sudo asks for it
+          <small>A button appears beside the prompt. Nothing is entered until you press it.</small>
+        </Check>
         <Check checked={s.localTerminal} disabled={busy} onChange={(on) => void change("set_local_terminal", on)}>Allow terminals on this Mac</Check>
       </div>
       {approvedPrograms.length > 0 && (

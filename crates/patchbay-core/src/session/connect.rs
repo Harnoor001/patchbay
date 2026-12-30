@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use russh::client::{self, ChannelOpenHandle, DisconnectReason, Handle, Msg, Session};
-use russh::keys::{Algorithm, EcdsaCurve, HashAlg, PublicKeyOrCertificate};
+use russh::keys::ssh_key::certificate::CertType;
+use russh::keys::{Algorithm, Certificate, EcdsaCurve, HashAlg, PublicKey, PublicKeyOrCertificate};
 use russh::{Channel, ChannelMsg, ChannelOpenFailure, Disconnect, Names, Preferred, SshId};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::net::{TcpStream, UnixStream};
@@ -21,7 +22,7 @@ use super::forward::Target;
 use super::prompt::{Answer, Question, Ui};
 use super::{ConnectionInfo, Event, Stage};
 use crate::error::{AppError, Code, Result};
-use crate::known_hosts::{KnownHosts, Verdict, fingerprint};
+use crate::known_hosts::{KnownHosts, Verdict, fingerprint, wildcard};
 use crate::model::{AuthMethod, KeyRecord};
 use crate::secrets::Secret;
 use crate::validate::printable;
@@ -197,13 +198,68 @@ pub struct Client {
     shared: Arc<Shared>,
 }
 
+fn revoked_key(hostname: &str) -> AppError {
+    AppError::new(Code::HostKeyRevoked, format!("{hostname} presented a key that is marked as revoked in known_hosts."))
+        .hint("Do not sign in. Ask the server\u{2019}s administrator what happened.")
+}
+
 /// The type name at the start of a public key in wire format, such as `ssh-ed25519`.
 fn wire_type(key: &[u8]) -> String {
     let n = key.get(..4).map_or(0, |b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize);
     key.get(4..4 + n).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default()
 }
 
+/// Whether a certificate from a trusted authority really stands for this server. The signature,
+/// the dates, the names and everything it demands all have to fit.
+fn certified(cert: &Certificate, host: &str, now: u64) -> std::result::Result<(), &'static str> {
+    let authority = cert.signature_key().fingerprint(HashAlg::Sha256);
+    if cert.cert_type() != CertType::Host {
+        return Err("is meant for a person, not for a server");
+    }
+    if now < cert.valid_after() {
+        return Err("is not valid yet");
+    }
+    if now >= cert.valid_before() {
+        return Err("has expired");
+    }
+    if !cert.valid_principals().iter().any(|p| wildcard(&p.to_lowercase(), &host.to_lowercase())) {
+        return Err("was made for another server");
+    }
+    if cert.critical_options().iter().next().is_some() {
+        return Err("has conditions that Patchbay does not know");
+    }
+    // SHA-1 signatures can be forged.
+    if matches!(cert.signature().algorithm(), Algorithm::Rsa { hash: None }) || cert.validate_at(now, [&authority]).is_err() {
+        return Err("has a signature that is not valid");
+    }
+    Ok(())
+}
+
 impl Client {
+    async fn verify_certificate(&self, cert: &Certificate) -> Result<()> {
+        let unreadable = |_| AppError::new(Code::HostKeyRejected, "The server\u{2019}s certificate could not be read.");
+        let key = PublicKey::from(cert.public_key().clone()).to_bytes().map_err(unreadable)?;
+        let authority = PublicKey::from(cert.signature_key().clone()).to_bytes().map_err(unreadable)?;
+        let revoked = |k: &[u8]| self.known.is_revoked(&self.hostname, self.port, k);
+        if !self.known.authorities_for(&self.hostname, self.port).contains(&authority) && !revoked(&authority) {
+            // Signed by someone unknown, so only the key itself counts, as in ssh.
+            return self.verify(&key).await;
+        }
+        if revoked(&key) || revoked(&authority) {
+            return Err(revoked_key(&self.hostname));
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        certified(cert, &self.hostname, now).map_err(|why| {
+            AppError::new(Code::HostKeyRejected, format!("The certificate of {} {why}.", self.hostname))
+                .hint("Nothing was sent to the server. Ask whoever runs it for a new certificate.")
+        })?;
+        let mut i = self.shared.info.lock().unwrap();
+        i.host_key_algorithm = wire_type(&key);
+        i.host_key_fingerprint = fingerprint(&key);
+        i.vouched_by = Some(fingerprint(&authority));
+        Ok(())
+    }
+
     async fn verify(&self, key: &[u8]) -> Result<()> {
         let algorithm = wire_type(key);
         let print = fingerprint(key);
@@ -215,8 +271,7 @@ impl Client {
         let (status, known) = match self.known.check(&self.hostname, self.port, &algorithm, key) {
             Verdict::Trusted => return Ok(()),
             Verdict::Revoked => {
-                return Err(AppError::new(Code::HostKeyRevoked, format!("{} presented a key that is marked as revoked in known_hosts.", self.hostname))
-                    .hint("Do not sign in. Ask the server\u{2019}s administrator what happened."));
+                return Err(revoked_key(&self.hostname));
             }
             Verdict::Unknown => ("unknown", vec![]),
             Verdict::OtherTypes(k) => ("otherTypes", k),
@@ -257,10 +312,7 @@ impl client::Handler for Client {
                 Ok(bytes) => self.verify(&bytes).await,
                 Err(_) => Err(AppError::new(Code::HostKeyRejected, "The server\u{2019}s key could not be read.")),
             },
-            // Never asked for, so a server that sends one is not following the protocol.
-            PublicKeyOrCertificate::Certificate(_) => {
-                Err(AppError::new(Code::HostKeyRejected, "The server sent a certificate Patchbay did not ask for."))
-            }
+            PublicKeyOrCertificate::Certificate(c) => self.verify_certificate(c).await,
         };
         match result {
             Ok(()) => Ok(true),
@@ -350,8 +402,9 @@ fn lost_because(e: &russh::Error) -> String {
 }
 
 /// Our algorithm list with the key types we already know this host by at the front, as ssh does.
-/// SHA-1 signatures (`ssh-rsa`) are left out.
-fn preferred(known_types: &[String]) -> Preferred {
+/// SHA-1 signatures (`ssh-rsa`) are left out. Certificates are asked for only where an authority
+/// is trusted, because nobody else could judge them.
+fn preferred(known_types: &[String], certificates: bool) -> Preferred {
     let name = |a: &Algorithm| match a {
         Algorithm::Rsa { .. } => "ssh-rsa".to_string(),
         a => a.to_string(),
@@ -365,7 +418,8 @@ fn preferred(known_types: &[String]) -> Preferred {
         Algorithm::Rsa { hash: Some(HashAlg::Sha256) },
     ];
     keys.sort_by_key(|a| !known_types.contains(&name(a)));
-    Preferred { key: keys.into(), ..Preferred::DEFAULT }
+    let host_key_certificates = if certificates { keys.clone() } else { vec![] };
+    Preferred { key: keys.into(), host_key_certificates: host_key_certificates.into(), ..Preferred::DEFAULT }
 }
 
 /// Runs `work` for at most `limit`, not counting time spent waiting for the user to answer.
@@ -475,7 +529,7 @@ where
     config.keepalive_interval = hop.keepalive;
     config.keepalive_max = 3;
     config.nodelay = true;
-    config.preferred = preferred(&known.known_types(&hop.hostname, hop.port));
+    config.preferred = preferred(&known.known_types(&hop.hostname, hop.port), !known.authorities_for(&hop.hostname, hop.port).is_empty());
     let shared = Arc::new(Shared::default());
     let client = Client {
         hostname: hop.hostname.clone(),
@@ -673,10 +727,11 @@ mod tests {
 
     #[test]
     fn known_key_types_come_first_and_sha1_never() {
-        let p = preferred(&["ssh-rsa".to_string()]);
+        let p = preferred(&["ssh-rsa".to_string()], false);
         assert!(matches!(p.key[0], Algorithm::Rsa { hash: Some(HashAlg::Sha512) }));
         assert!(matches!(p.key[2], Algorithm::Ed25519));
         assert!(!p.key.contains(&Algorithm::Rsa { hash: None }));
-        assert_eq!(preferred(&[]).key[0], Algorithm::Ed25519);
+        assert_eq!(preferred(&[], false).key[0], Algorithm::Ed25519);
+        assert!(p.host_key_certificates.is_empty() && preferred(&[], true).host_key_certificates.len() == 6);
     }
 }

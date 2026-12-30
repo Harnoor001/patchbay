@@ -38,6 +38,8 @@ pub struct ConnectionInfo {
     pub cipher: String,
     pub host_key_algorithm: String,
     pub host_key_fingerprint: String,
+    /// The authority whose certificate vouches for the server, if one does.
+    pub vouched_by: Option<String>,
     /// For example "key lab_dgx" or "password".
     pub signed_in_with: String,
     pub hops: usize,

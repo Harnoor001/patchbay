@@ -2,9 +2,10 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, OnceLock};
 
-use patchbay_core::core::{Later, Platform, TerminalApp};
-use patchbay_core::error::{AppError, Result};
+use patchbay_core::core::{Core, Later, Platform, TerminalApp};
+use patchbay_core::error::{AppError, Code, Result};
 use patchbay_core::updates;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_clipboard_manager::ClipboardExt;
@@ -20,11 +21,45 @@ pub struct Desktop(pub AppHandle);
 const TERMINALS: [(&str, &str); 4] =
     [("com.googlecode.iterm2", "iTerm"), ("com.apple.Terminal", "Terminal"), ("dev.warp.Warp-Stable", "Warp"), ("net.kovidgoyal.kitty", "kitty")];
 
+/// The system's own curl, for fixed addresses at GitHub. It sends nothing but the request.
+fn curl(args: &[&str]) -> Command {
+    let mut c = Command::new("/usr/bin/curl");
+    c.args(["-q", "-sS", "--proto", "=https", "--proto-redir", "=https"]).args(args).stdin(Stdio::null());
+    c
+}
+
+fn download(url: &str, to: &Path) -> Result<()> {
+    let out = curl(&["-fL", "--max-redirs", "5", "--connect-timeout", "20", "--max-time", "600", "--max-filesize", "60000000", "-o"]).arg(to).arg(url).output();
+    if out.is_ok_and(|o| o.status.success()) {
+        return Ok(());
+    }
+    Err(AppError::new(Code::Unreachable, "The download did not arrive.").hint("Some networks block GitHub\u{2019}s downloads, so try another one. Patchbay is as it was."))
+}
+
+fn trash(old: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    return mac::trash(old);
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
 fn open(command: &mut Command) -> bool {
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
 impl Desktop {
+    /// This app on disk, and what a newer version of it has to be signed with. It cannot change
+    /// while the app runs, so it is looked up once.
+    fn requirement(&self) -> Option<(PathBuf, String)> {
+        static KNOWN: OnceLock<Option<(PathBuf, String)>> = OnceLock::new();
+        KNOWN.get_or_init(|| {
+            let app = updates::bundle_of(&std::env::current_exe().ok()?)?;
+            let requirement = updates::own_requirement(&app)?;
+            Some((app, requirement))
+        })
+        .clone()
+    }
+
     /// A file dialog that belongs to the window.
     fn dialog(&self, title: &str) -> FileDialogBuilder<tauri::Wry> {
         let dialog = self.0.dialog().file().set_title(title);
@@ -153,10 +188,40 @@ impl Platform for Desktop {
 
     fn fetch_release(&self) -> Later<Option<String>> {
         Box::pin(async {
-            // The system's own curl, with a fixed address. It sends nothing but the request.
-            let ask = || Command::new("/usr/bin/curl").args(["-q", "-sS", "--proto", "=https", "--max-time", "15", "--max-filesize", "1000000", updates::LATEST]).stdin(Stdio::null()).output();
+            // The redirect says it all, so it is read and not followed.
+            let ask = || curl(&["-o", "/dev/null", "-w", "%{redirect_url}", "--max-time", "15", updates::LATEST]).output();
             let out = tauri::async_runtime::spawn_blocking(ask).await.ok()?.ok()?;
             out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+        })
+    }
+
+    fn can_update(&self) -> bool {
+        self.requirement().is_some()
+    }
+
+    fn update(&self, version: String) -> Later<Result<()>> {
+        let (app, requirement) = (self.0.clone(), self.requirement());
+        Box::pin(async move {
+            let (bundle, requirement) = requirement.ok_or_else(|| AppError::not_found("installed app"))?;
+            let at = bundle.clone();
+            let work = move || {
+                updates::install(&updates::Update {
+                    version: &version,
+                    running: env!("CARGO_PKG_VERSION"),
+                    installed: &at,
+                    requirement: &requirement,
+                    apple_silicon: Command::new("/usr/sbin/sysctl").args(["-n", "hw.optional.arm64"]).output().is_ok_and(|o| o.stdout.starts_with(b"1")),
+                    fetch: &download,
+                    trash: &trash,
+                })
+            };
+            tauri::async_runtime::spawn_blocking(work).await.map_err(|_| failed("The update"))??;
+            app.state::<Arc<Core>>().close_all().await;
+            // The new copy must not find this one, or it would hand over to it and leave.
+            tauri_plugin_single_instance::destroy(&app);
+            open(Command::new("/usr/bin/open").arg("-n").arg(&bundle));
+            app.exit(0);
+            Ok(())
         })
     }
 
@@ -188,7 +253,7 @@ mod mac {
     use objc2::runtime::{AnyObject, Bool};
     use objc2::{AnyThread, MainThreadMarker};
     use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSModalResponse, NSSharingServicePicker, NSView, NSWindow, NSWorkspace};
-    use objc2_foundation::{NSArray, NSError, NSPoint, NSRect, NSRectEdge, NSSize, NSString};
+    use objc2_foundation::{NSArray, NSError, NSFileManager, NSPoint, NSRect, NSRectEdge, NSSize, NSString, NSURL};
     use objc2_local_authentication::{LAContext, LAPolicy};
     use tauri::WebviewWindow;
     use tokio::sync::oneshot::Sender;
@@ -242,6 +307,11 @@ mod mac {
             });
             context.evaluatePolicy_localizedReason_reply(OWNER, &NSString::from_str(reason), &done);
         }
+    }
+
+    pub fn trash(path: &std::path::Path) -> bool {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+        NSFileManager::defaultManager().trashItemAtURL_resultingItemURL_error(&url, None).is_ok()
     }
 
     /// Opens the share sheet under the button that was pressed.

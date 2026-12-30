@@ -3,6 +3,7 @@ import { PromptCard, Route, STAGES } from "../components/Connecting";
 import { Icon } from "../components/Icon";
 import { Jack } from "../components/Jack";
 import { ask } from "../components/Overlays";
+import { PasswordOffer } from "../components/PasswordOffer";
 import { Button, IconButton, Menu, type MenuAt, MenuButton, type MenuItem, cx, useSize } from "../components/ui";
 import { duration, list, plural } from "../lib/format";
 import { address, byUse, defaultProfile } from "../lib/hosts";
@@ -294,6 +295,7 @@ function Term({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean }) {
           setMenu({ x: e.clientX, y: e.clientY });
         }}
       />
+      {on && tab.asks && <PasswordOffer key={String(tab.asks.refused)} tab={tab} mine={mine} />}
       {menu && (
         <Menu
           at={menu}
@@ -493,7 +495,7 @@ function StatusBar({ tab, group }: { tab: Tab; group: Group }) {
       ) : (
         <>
           {profile && !local && <span className="status-address">{address(profile)}</span>}
-          {tab.info && on && !local && <span className="status-tech" title={`${tab.info.serverVersion}\nKey exchange: ${tab.info.keyExchange}\nCipher: ${tab.info.cipher}\nHost key: ${tab.info.hostKeyFingerprint}`}>Signed in with {tab.info.signedInWith}</span>}
+          {tab.info && on && !local && <span className="status-tech" title={`${tab.info.serverVersion}\nKey exchange: ${tab.info.keyExchange}\nCipher: ${tab.info.cipher}\nHost key: ${tab.info.hostKeyFingerprint}${tab.info.vouchedBy ? `\nVouched for by: ${tab.info.vouchedBy}` : ""}`}>Signed in with {tab.info.signedInWith}</span>}
         </>
       )}
       <span className="grow" />
