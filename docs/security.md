@@ -2,13 +2,21 @@
 
 | Rule | How it is kept |
 |---|---|
-| Private keys stay on this Mac | Read only to sign in, wiped from memory afterwards. No request returns private key data, so the interface cannot show it. |
+| Private keys stay on this Mac | Read only to sign in, wiped from memory afterwards. No request returns private key data, so the interface cannot show it. Uploads refuse private key files of any kind and leave them out of folders. Backups do not contain them. |
 | Only public keys can be shared | Copy, export and share build their text from the public half. There is no such request for the private half. |
 | No plaintext passwords | Saved only in Keychain, and only when asked. The data file records just that one exists. |
+| Putting a key on a server | Only the public half is sent, as input rather than inside a command. The new key must sign in before the host uses it, and before an old one is taken off. The server's key file is replaced in one step, and only while the new key is in it. |
+| Saved passwords can ask for you | With Touch ID on, a saved password or passphrase is used only after Touch ID or your login password, at most every five minutes. Turning it off asks too. |
+| Nothing runs on this Mac unasked | A proxy command runs only after you allow that exact command in a system dialog, which the interface cannot answer. Terminals on this Mac are off until you allow them the same way. |
 | Nothing secret in logs | The app has no log: neither the engine, the shell nor the interface writes one. Keychain errors are replaced with plain messages before they can carry a value. The interface tests search the page, the data file and all output for the passwords they used. |
 | Servers are verified | Checked against `~/.ssh/known_hosts` before any sign-in. New servers are shown with their fingerprint. A changed key stops the connection, and replacing it takes a separate confirmation. The old file is kept as `known_hosts.old`. |
-| No command injection | No shell is involved in connecting. Addresses, usernames and jump hosts are checked, and values starting with `-` are refused. |
-| Files are not lost | Generating and importing never overwrite. Removing a key from Patchbay leaves its files alone. |
+| No command injection | Addresses, usernames and jump hosts are checked, and values starting with `-` are refused. The only thing a shell on this Mac ever reads is a proxy command you allowed, and only plain characters are filled into it. |
+| Ports stay private | Ports open on this Mac listen on `127.0.0.1` only, so other computers on the network cannot use them. |
+| Files are not lost | Generating and importing never overwrite. Uploads and downloads ask or take a new name when a file is already there. Removing a key from Patchbay leaves its files alone. |
+| Backups are encrypted | Argon2id and XChaCha20-Poly1305, with a passphrase only you know. Saved passwords go in only if you tick the box. |
+| No contact without asking | Patchbay talks to your servers, and to GitHub only when you look for a new version or switch on the daily check. That request carries nothing about you. Nothing is downloaded or installed. |
 | The window is locked down | Strict content policy, no remote pages, no navigation, and a short list of allowed commands. |
+
+Two things to know about features that lend trust. **Agent forwarding** is off by default: while you are connected, whoever controls that server can sign in elsewhere with your keys. **Typing in all panes** sends what you type to every terminal in the tab, passwords included, so a dark bar marks each of them.
 
 What it does not protect against: other software running as you can read the same key files and ask for the same Keychain items, as with any SSH client.

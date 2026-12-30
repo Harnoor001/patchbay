@@ -5,6 +5,7 @@ target
 *.log
 e2e/.run
 src-tauri/gen
+src-tauri/licences.txt
 .signing-identity
 
 # Never commit keys, certificates or local settings.

@@ -9,7 +9,7 @@
   <img src="docs/overview-light.png" alt="The Overview: keys on the left, servers on the right, joined by coloured cords">
 </picture>
 
-A patchbay is the panel in a studio or telephone exchange where cords join one socket to another. Here, keys are the plugs and servers are the sockets. Click a server to get a terminal on it. Drag a key to a server to use that key there.
+A patchbay is the panel in a studio or telephone exchange where cords join one socket to another. Here, keys are the plugs and servers are the sockets. Click a server to get a terminal on it. Drag a key to a server to use that key there, or to put it there first.
 
 Everything stays on your Mac. There is no account, sync or analytics.
 
@@ -19,7 +19,7 @@ Everything stays on your Mac. There is no account, sync or analytics.
 - Name, address, username, port, tags, notes, workspaces and pinning
 - Instant search, and filters for tag, sign-in method and status
 - Several profiles for one server, such as direct, through a bastion, or as another user
-- Jump hosts, startup commands and environment variables
+- Jump hosts, proxy commands, startup commands, environment variables and agent forwarding
 - Test a connection before saving it
 - Paste a whole `ssh user@host -p 2222 -J bastion` command and the form fills itself in
 
@@ -27,23 +27,41 @@ Everything stays on your Mac. There is no account, sync or analytics.
 - Finds the keys in `~/.ssh` and shows type, fingerprint and the servers that use each one
 - Points out missing halves, mismatched pairs and files other accounts can read
 - Generates Ed25519, RSA and ECDSA keys, and imports existing ones without overwriting anything
+- Puts a key on a server and checks that it works before using it
+- Warns about weak and old keys, and replaces one everywhere it is used
 - Copies, exports and shares public keys. Private keys cannot be shown, copied or shared
 
 **Sessions**
-- Several terminals at once in tabs, with find, resize and full colour
+- Several terminals at once in tabs and split panes, with find, resize and full colour
+- Type in all panes at once
 - Sign in with a key, a passphrase, the SSH agent, a password, or a one-time code
-- Reconnect with Enter and keep the scrollback
+- Reconnects by itself when the network drops, and keeps the scrollback
+- Keeps programs running on the server between visits, with `tmux`
+- Brings back your tabs next time, if you like
+- A terminal on your own Mac, if you allow it
 - Or open any server in iTerm, Terminal, Warp or kitty instead, once or always
 
+**Files, ports and commands**
+- Browse a server's files beside its terminal. Upload, download, rename, delete, or edit one in your own editor
+- Open a port with one switch: a notebook on the server in your browser, a page on your Mac for the server, or a SOCKS proxy
+- Save commands, and run one on several servers with the results side by side
+- See processor, memory, disk and GPU use as it changes, and open a shell in a Docker or Podman container
+
+**Protection**
+- Touch ID before a saved password is used
+- Encrypted backups, which never contain private keys
+
 **~/.ssh/config**
-- Imported on first launch, including aliases, `IdentityFile`, `ProxyJump` and ports
+- Imported on first launch, including aliases, `IdentityFile`, `ProxyJump`, `ProxyCommand`, forwarded ports and more
 - Watched for new entries, and never written to
 
 | Terminal | Keys |
 |---|---|
 | ![A terminal session in the dark theme](docs/sessions-dark.png) | ![The key manager](docs/keys-light.png) |
-| **Hosts** | **Editing a host** |
-| ![The host list, grouped by workspace](docs/hosts-light.png) | ![The host editor](docs/sheet-light.png) |
+| **Files beside a terminal** | **Server status** |
+| ![A folder on the server next to a terminal](docs/files-light.png) | ![Processor, memory, GPUs and containers](docs/server-dark.png) |
+| **Hosts** | **Ports** |
+| ![The host list, grouped by workspace](docs/hosts-light.png) | ![Ports with a switch each](docs/ports-light.png) |
 
 ## Install
 
@@ -67,8 +85,13 @@ To sign with your own certificate, pass its name: `scripts/release.sh "My Certif
 |---|---|
 | `⌘K` | Find or connect |
 | `⌘N` / `⇧⌘N` | New host / new key |
-| `⌘1` to `⌘9`, `⌃Tab` | Switch session |
-| `⌘W` | Close session |
+| `⌘1` to `⌘9`, `⌃Tab` | Switch tab |
+| `⌘D` / `⇧⌘D` | Split right / down |
+| `⌘]` / `⌘[` | Next / previous pane |
+| `⌥⌘I` | Type in all panes |
+| `⇧⌘F` / `⇧⌘I` | Files / server status |
+| `⇧⌘T` | Terminal on this Mac |
+| `⌘W` | Close pane |
 | `⌘R`, or `Enter` in an ended session | Reconnect |
 | `⌘F` | Find in the terminal or the host list |
 | `⌘B` | Show or hide the sidebar |
@@ -89,11 +112,10 @@ Built with Rust ([russh](https://github.com/Eugeny/russh)), [Tauri](https://taur
 ```sh
 npm run app                       # run it with live reload
 
-npm test                          # parsing, search, formatting
-cargo test -p patchbay-core       # keys, config import, storage
+npm test                          # parsing, search, layout, formatting
 
 e2e/sshd/up.sh                    # throwaway SSH server in Docker, local only
-cargo test -p patchbay-core --test live -- --ignored
+e2e/engine.sh                     # every engine test, most of them against that server
 cargo build -p patchbay-bridge
 npx playwright-core install webkit
 npm run test:ui                   # the real interface against that server, headless
@@ -105,8 +127,8 @@ The tests make their own throwaway keys in `e2e/.run`, which git ignores. They n
 
 ## Not supported yet
 
-`ProxyCommand`, port forwarding, file transfer, agent and X11 forwarding, and host certificates. Config entries that use them are imported with a note saying what was left out. Only macOS has been built and tested.
+X11 forwarding, host certificates, remote desktops (RDP, VNC), Telnet and serial ports. Config entries that use an unsupported option are imported with a note saying what was left out. Files can be dropped in from the Finder but not dragged out to it. New versions are announced, not installed. Only macOS has been built and tested.
 
 ## Licence
 
-[MIT](LICENSE)
+[MIT](LICENSE). Fonts, terminal colours and libraries by others are listed in [THIRD-PARTY.md](THIRD-PARTY.md).

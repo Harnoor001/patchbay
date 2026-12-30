@@ -43,6 +43,18 @@ try {
   type("echo again-$((5*5))\r");
   await sees("again-25");
   done.push("reconnected");
+  button("Split").click();
+  (await until("the split menu", () => [...document.querySelectorAll("[role=menuitem]")].find((b) => b.textContent.includes("Split right")))).click();
+  await until("a second terminal", () => document.querySelectorAll(".pane:not(.pane-off) .term").length === 2 && document.querySelector(".status-state.on"));
+  done.push("split");
+  button("Files").click();
+  await until("the files", () => document.querySelector(".files-list .file, .files-none"));
+  button("Server").click();
+  await until("the server's status", () => document.querySelector(".server [role=meter]"));
+  done.push("files and server status");
+  const s = await rpc("snapshot", {});
+  done.push(s.canTouchId ? "can ask the owner" : "NO way to ask the owner");
+  done.push(`newer version on GitHub: ${(await rpc("check_updates", {}))?.version ?? "none"}`);
   const terminals = (await rpc("snapshot", {})).terminals.map((t) => t.name);
   done.push(`terminals found: ${terminals.join(" ")}`);
 } catch (e) {

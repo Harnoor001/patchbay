@@ -9,7 +9,10 @@ ID="${1:-$(cat .signing-identity 2>/dev/null || echo -)}"
 APP="target/release/bundle/macos/Patchbay.app"
 OUT="target/release/bundle/dmg"
 
-[ -n "${SKIP_BUILD:-}" ] || npx tauri build --bundles app
+if [ -z "${SKIP_BUILD:-}" ]; then
+  node scripts/licences.mjs
+  npx tauri build --bundles app --config '{"bundle":{"resources":{"licences.txt":"licences.txt"}}}'
+fi
 xattr -cr "$APP"
 # macOS may ask for permission to use the certificate. "Always Allow" stops it asking again.
 codesign --force --options runtime --timestamp=none --sign "$ID" "$APP"
