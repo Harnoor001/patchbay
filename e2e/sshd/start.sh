@@ -3,6 +3,7 @@
 #        2204 same as 2201 with different host keys | 2205 RSA host key only | 2206 key only
 #        2207 host certificate | 2208 one for another name | 2209 one that has expired. All three
 #        also take user certificates.
+#        2211 without SFTP, where `router` finds next to nothing
 #        2301 Telnet | 2302 FTP | 2303 FTP with TLS | 2304 RDP | 2305 VNC | 6087 an X server
 #        2299 on the container's loopback, so only reachable through a jump host
 set -e
@@ -22,7 +23,8 @@ install -m 600 -o tester -g tester /keys/authorized_keys /home/tester/.ssh/autho
 serve() { # port hostkeys extra-options...
   local port=$1 keys=$2; shift 2
   local args=(-D -e -f /dev/null -o Port=$port -o UsePAM=yes -o PidFile=none -o LogLevel=VERBOSE
-    -o Subsystem="sftp internal-sftp" -o AcceptEnv="PATCHBAY_*" -o PrintMotd=no -o MaxAuthTries=6 -o MaxStartups=500)
+    -o AcceptEnv="PATCHBAY_*" -o PrintMotd=no -o MaxAuthTries=6 -o MaxStartups=500)
+  [ $port = 2211 ] || args+=(-o Subsystem="sftp internal-sftp")
   for k in $keys; do args+=(-h /etc/ssh/$k); done
   for o in "$@"; do args+=(-o "$o"); done
   /usr/sbin/sshd "${args[@]}" &
@@ -34,6 +36,7 @@ serve 2202 "$A" PasswordAuthentication=no KbdInteractiveAuthentication=yes Pubke
 serve 2203 "$A" PasswordAuthentication=yes KbdInteractiveAuthentication=no AuthenticationMethods=publickey,password
 serve 2204 "b/ed25519 b/rsa" PasswordAuthentication=yes KbdInteractiveAuthentication=no
 serve 2205 "a/rsa" PasswordAuthentication=yes KbdInteractiveAuthentication=no
+serve 2211 "$A" PasswordAuthentication=yes KbdInteractiveAuthentication=no
 serve 2206 "$A" PasswordAuthentication=no KbdInteractiveAuthentication=no
 for c in good:2207 other:2208 stale:2209; do
   k=/etc/ssh/${c%:*}/ed25519-cert.pub

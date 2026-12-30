@@ -5,6 +5,7 @@ import { KeyDialogs } from "./components/KeyDialogs";
 import { ask, Overlays } from "./components/Overlays";
 import { Palette } from "./components/Palette";
 import { CORDS } from "./lib/cords";
+import { listAt, upload, within } from "./lib/copies";
 import { plural } from "./lib/format";
 import { ipc } from "./lib/ipc";
 import { type View, get, go, saveSettings, set, toast, toastError, useStore } from "./lib/store";
@@ -14,6 +15,7 @@ import type { Dropped } from "./lib/types";
 import { activeGroup, isTerminal, link, openLocal, showTab, splitPane, stepPane, stepTab, togglePane, typeInAll } from "./terminal/sessions";
 import { CommandSheet, Commands, RunSheet } from "./views/Commands";
 import { dropTarget } from "./views/Files";
+import { CopyOverlays, FilesPage } from "./views/FilesPage";
 import { Hosts } from "./views/Hosts";
 import { Keys, offerImport } from "./views/Keys";
 import { PortSheet, Ports } from "./views/Ports";
@@ -22,6 +24,7 @@ import { Settings } from "./views/Settings";
 
 const VIEWS: { id: View; label: string }[] = [
   { id: "hosts", label: "Hosts" },
+  { id: "files", label: "Files" },
   { id: "keys", label: "Keys" },
   { id: "ports", label: "Ports" },
   { id: "commands", label: "Commands" },
@@ -47,6 +50,7 @@ const COMMANDS: Record<string, () => void> = {
   palette: () => set((s) => ({ palette: !s.palette })),
   settings: () => go("settings"),
   hosts: () => go("hosts"),
+  copy: () => go("files"),
   keys: () => go("keys"),
   sessions: showSessions,
   ports: () => go("ports"),
@@ -80,7 +84,7 @@ const COMMANDS: Record<string, () => void> = {
     if (activeTab) link(activeTab).disconnect();
   },
   find: () => {
-    if (get().view === "sessions") dispatchEvent(new Event("patchbay:find"));
+    if (get().view === "sessions" || get().view === "files") dispatchEvent(new Event("patchbay:find"));
   },
   "enter-password": () => dispatchEvent(new Event("patchbay:password")),
   "zoom-in": () => zoom(1),
@@ -126,7 +130,7 @@ function shortcut(e: KeyboardEvent) {
   // With Option held, the key itself says more than the letter it makes.
   const key = e.altKey ? e.code.replace(/^Key/, "").toLowerCase() : e.key.toLowerCase();
   const id = e.altKey ? { i: "type-in-all" }[key] : (mac && e.shiftKey ? SHIFTED : KEYS)[key];
-  if (!id || (id === "find" && get().view !== "sessions")) return;
+  if (!id || (id === "find" && get().view !== "sessions" && get().view !== "files")) return;
   if (id === "enter-password" && !(get().view === "sessions" && get().tabs.find((t) => t.id === get().activeTab)?.asks)) return;
   e.preventDefault();
   run(id);
@@ -167,16 +171,23 @@ export function App() {
     const quiet = (e: MouseEvent) => !(e.target as HTMLElement).closest("input, textarea") && e.preventDefault();
     addEventListener("contextmenu", quiet);
     ipc.on("menu", ((id: string) => run(id)) as never);
-    ipc.on("dragging", ((dragging: boolean) => set({ dragging })) as never);
+    // Files from the Finder. In a tab they go to its list of files wherever they are let go.
+    const landing = (at?: { x: number; y: number } | null) => {
+      const fallback = dropTarget();
+      return (at && listAt(at.x, at.y, null)) || (fallback ? { tabId: fallback.id, folder: null } : null);
+    };
+    ipc.on("dragging", ((at: { x: number; y: number } | null) => set(at ? { carrying: { from: null, names: [], ...at }, over: landing(at) } : { carrying: null, over: null })) as never);
     ipc.on("dropped", ((d: Dropped) => {
-      set({ dragging: false });
-      const files = dropTarget();
-      if (files) dispatchEvent(new CustomEvent("patchbay:upload", { detail: { tabId: files.id, token: d.token } }));
+      const over = landing(d.at);
+      set({ carrying: null, over: null });
+      const to = get().tabs.find((t) => t.id === over?.tabId);
+      if (to?.path) void upload(to, over!.folder === null ? to.path : within(to.path, over!.folder), { token: d.token });
+      else if (get().view === "files") toast("Let go over the files of a server to copy them there.");
       else if (d.key) offerImport(d.key);
       else if (d.error) toastError(d.error);
     }) as never);
     ipc.on("close-requested", (() => {
-      const n = get().tabs.filter((t) => t.state !== "ended").length;
+      const n = get().tabs.filter((t) => t.state !== "ended" && !(t.pane.kind === "files" && !t.hostId)).length;
       const p = openPorts(get().tasks);
       if (!(n + p) || !get().snap?.settings.confirmClose) return void ipc.quit();
       ask({
@@ -227,6 +238,7 @@ export function App() {
         {view === "ports" && <Ports />}
         {view === "commands" && <Commands />}
         {view === "settings" && <Settings />}
+        <FilesPage visible={view === "files"} />
         <Sessions visible={view === "sessions"} />
       </main>
       <HostSheet />
@@ -235,6 +247,7 @@ export function App() {
       <RunSheet />
       <KeyDialogs />
       <Palette />
+      <CopyOverlays />
       <Overlays />
     </div>
   );

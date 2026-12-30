@@ -17,7 +17,7 @@ use crate::error::{AppError, Code, Result};
 use crate::files;
 use crate::keys;
 use crate::model::*;
-use crate::secrets::{Secret, passphrase_account, password_account};
+use crate::secrets::{Secret, passphrase_account, password_account, profile_accounts, user_account};
 use crate::validate;
 
 const MAGIC: &[u8; 18] = b"PATCHBAY-BACKUP-1\n";
@@ -111,7 +111,7 @@ impl Core {
             secrets: HashMap::new(),
         });
         if with_passwords {
-            let hosts = c.hosts.iter().flat_map(|h| h.profiles.iter().filter(|p| p.has_saved_password).map(|p| password_account(&h.id, &p.id)));
+            let hosts = c.hosts.iter().flat_map(|h| h.profiles.iter().flat_map(|p| profile_accounts(&h.id, p)));
             let accounts: Vec<String> = hosts.chain(c.keys.iter().filter(|k| k.has_saved_passphrase).map(|k| passphrase_account(&k.id))).collect();
             for a in accounts {
                 if let Some(s) = self.secrets.get(&a)? {
@@ -219,6 +219,12 @@ impl Core {
                     let saved = c.secrets.remove(&account);
                     p.has_saved_password = saved.is_some();
                     to_save.extend(saved.map(|s| (account, s)));
+                    for u in &mut p.users {
+                        let account = user_account(&h.id, &p.id, &u.name);
+                        let saved = c.secrets.remove(&account);
+                        u.has_saved_password = saved.is_some();
+                        to_save.extend(saved.map(|s| (account, s)));
+                    }
                     if let Some(k) = p.key_id.as_ref().filter(|_| p.auth == AuthMethod::Key).and_then(|id| db.keys.iter().find(|k| k.id == *id)) {
                         let there = [&k.private_path, &k.public_path].into_iter().flatten().any(|p| Path::new(p).exists());
                         if !there && !done.missing_keys.contains(&k.name) {

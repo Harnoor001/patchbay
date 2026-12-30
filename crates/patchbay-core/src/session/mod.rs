@@ -7,15 +7,18 @@
 
 pub mod auth;
 pub mod connect;
+pub mod disk;
 pub mod files;
 pub mod forward;
 pub mod install;
 pub mod local;
 pub mod prompt;
 pub mod reach;
+pub mod scp;
 pub mod serial;
 pub mod shell;
 pub mod stats;
+pub mod switch;
 pub mod telnet;
 pub mod x11;
 

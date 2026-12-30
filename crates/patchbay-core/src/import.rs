@@ -173,6 +173,7 @@ fn new_host(e: &ConfigEntry) -> Host {
         advanced: Advanced::default(),
         line: Line::default(),
         has_saved_password: false,
+        users: vec![],
     };
     Host {
         id: new_id(),

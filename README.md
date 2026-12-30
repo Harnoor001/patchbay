@@ -45,8 +45,16 @@ Everything stays on your Mac. There is no account, sync or analytics.
 - A terminal on your own Mac, if you allow it
 - Or open any server in iTerm, Terminal, Warp or kitty instead, once or always
 
-**Files, ports and commands**
-- Browse a server's files beside its terminal. Upload, download, rename, delete, or edit one in your own editor
+**Files**
+- Two places side by side: this Mac or any server. Drag files across to copy them
+- Copy from one server to another. The files pass through your Mac without being saved on it
+- See the files of `root` or any other user, with that user's password through `su`, or your own through `sudo`
+- When a name is taken, replace the file, keep both, or skip it
+- Drop files in from the Finder, rename, delete, or edit one in your own editor
+- Uses SFTP, and SCP on servers that have no SFTP
+- Or keep a server's files open beside its terminal
+
+**Ports and commands**
 - Open a port with one click: a notebook on the server in your browser, a page on your Mac for the server, or a SOCKS proxy
 - Save commands, and run one on several servers with the results side by side
 - See processor, memory, disk and GPU use as it changes, and open a shell in a Docker or Podman container
@@ -64,6 +72,11 @@ Everything stays on your Mac. There is no account, sync or analytics.
 - Imported on first launch, including aliases, `IdentityFile`, `ProxyJump`, `ProxyCommand`, forwarded ports and more
 - Watched for new entries, and never written to
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/copying-dark.png">
+  <img src="docs/copying-light.png" alt="Files of this Mac on the left and of a server on the right. Four files are being dragged onto a folder of the server">
+</picture>
+
 | Terminal | Keys |
 |---|---|
 | ![A terminal session in the dark theme](docs/sessions-dark.png) | ![A key, and the servers it opens](docs/keys-light.png) |
@@ -72,9 +85,30 @@ Everything stays on your Mac. There is no account, sync or analytics.
 | **One command on several servers** | **Ports** |
 | ![The output of a command from two servers](docs/commands-light.png) | ![A port that leads to a notebook on the server](docs/ports-dark.png) |
 
-## Install
+## Getting started
 
-There is no ready-made download yet, so build it from source. You need macOS 13 or later, [Rust](https://rustup.rs), Node 22 or later, and the Xcode command line tools (`xcode-select --install`).
+You need macOS 13 or newer.
+
+1. **Check which Mac you have.** Apple menu → About This Mac. If it says "Chip" (Apple M1, M2…) you have Apple Silicon. If it says "Processor" (Intel Core…) you have Intel.
+2. **Download the zip** from the [latest release](https://github.com/ips610/patchbay/releases/latest), under Assets:
+   - `patchbay-apple-silicon.zip` for Apple Silicon
+   - `patchbay-intel.zip` for Intel
+
+   If you want to check the download first, get `SHA256SUMS` from the same place and run this in Terminal, in the folder with both files. It should say `OK`. (Safari unzips by itself and moves the zip to the Trash, so drag the zip back out first.)
+
+   ```sh
+   shasum -a 256 -c SHA256SUMS --ignore-missing
+   ```
+3. **Unzip it.** Safari does this by itself. Otherwise double-click the zip in Downloads. You get `Patchbay.app`.
+4. **Move it to Applications.** Drag `Patchbay.app` onto Applications in the Finder sidebar.
+5. **Open it the first time.** Double-click Patchbay in Applications. macOS says it can't check the app for malware, because I haven't paid Apple to notarise it. Click **Done** (not Move to Trash). Then open System Settings → Privacy & Security, scroll down to Security, and next to "Patchbay was blocked" click **Open Anyway**. Enter your password and click **Open Anyway** once more. You only do this once per download.
+6. **Use it.** Patchbay lists the keys in `~/.ssh` and the servers in `~/.ssh/config`. Click a name, and click it again to connect. If you have neither, press **New host**. The first time you open Desktop, Documents or Downloads on the Files page, macOS asks whether Patchbay may read that folder.
+
+**Updating:** open Settings → Updates, press **Look for a new version**, then **Update now**. Patchbay looks by itself only if you switch that on.
+
+## Build it yourself
+
+You need [Rust](https://rustup.rs), Node 22 or later, and the Xcode command line tools (`xcode-select --install`).
 
 ```sh
 git clone https://github.com/ips610/patchbay.git
@@ -84,9 +118,7 @@ scripts/release.sh
 cp -R target/release/bundle/macos/Patchbay.app /Applications/
 ```
 
-The first build takes several minutes. The script also makes a disk image in `target/release/bundle/dmg`.
-
-To sign with your own certificate, pass its name: `scripts/release.sh "My Certificate"`. Without an Apple Developer ID, macOS blocks the app on other Macs until the user allows it in System Settings, under Privacy & Security.
+The first build takes several minutes. To sign with your own certificate, pass its name: `scripts/release.sh "My Certificate"`. `scripts/package.sh` makes the two zips of a release.
 
 ## Shortcuts
 
@@ -98,7 +130,9 @@ To sign with your own certificate, pass its name: `scripts/release.sh "My Certif
 | `⌘D` / `⇧⌘D` | Split right / down |
 | `⌘]` / `⌘[` | Next / previous pane |
 | `⌥⌘I` | Type in all panes |
-| `⇧⌘F` / `⇧⌘I` | Files / server status |
+| `⇧⌘F` / `⇧⌘I` | Files beside the terminal / server status |
+| `⌘→` / `⌘←` | Copy the chosen files to the other side |
+| `Esc` while dragging | Put the files back |
 | `⇧⌘T` | Terminal on this Mac |
 | `⌘W` | Close pane |
 | `⌘R`, or `Enter` in an ended session | Reconnect |

@@ -715,6 +715,237 @@ const scenarios = {
     return a;
   },
 
+  async copying(step) {
+    const a = await app(browser, base, "copying", { size: { width: 1280, height: 800 } });
+    const { page } = a;
+    const dir = `/tmp/ui-${Math.random().toString(36).slice(2, 10)}`;
+    const [left, right] = [page.locator(".side").nth(0), page.locator(".side").nth(1)];
+    const file = (side, n) => side.locator(".file", { has: page.locator(".file-name", { hasText: new RegExp(`^${n.replace(/[.()]/g, "\\$&")}`) }) });
+    const names = (side) => side.locator(".file .file-name").allInnerTexts();
+    const docker = (...c) => execFileSync("docker", ["exec", "patchbay-test-sshd", ...c], { encoding: "utf8" });
+    const copied = (n, t) => page.locator(".transfers li", { hasText: n }).getByText(t).first().waitFor({ timeout: 15000 });
+    const goTo = async (side, path) => {
+      await side.locator(".crumbs button").last().click();
+      await side.getByLabel(/^Folder on/).fill(path);
+      await page.keyboard.press("Enter");
+    };
+    /** An entry of the open menu, with or without a tick. */
+    const entry = (n) => page.getByRole("menuitem", { name: n }).or(page.getByRole("menuitemcheckbox", { name: n })).or(page.getByRole("menuitemradio", { name: n })).first();
+    const change = async (side, item) => {
+      await side.locator(".side-head button").click();
+      await entry(item).click();
+    };
+    /** Presses on one thing, moves to another in small steps, and lets go there. */
+    const drag = async (from, to, before = async () => {}) => {
+      const [f, t] = [await from.boundingBox(), await to.boundingBox()];
+      await page.mouse.move(f.x + 60, f.y + f.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(f.x + 80, f.y + f.height / 2 + 4, { steps: 3 });
+      await page.mouse.move(t.x + t.width / 2, t.y + t.height / 2, { steps: 8 });
+      await before();
+      await page.mouse.up();
+    };
+    const list = (side) => side.locator(".files-list");
+    await step("this Mac is on the left, and every host is one click away on the right", async () => {
+      docker("sh", "-c", `mkdir -p ${dir}/www/deep ${dir}/other && echo theirs > ${dir}/index.html && seq 300000 > ${dir}/big.log && chown -R tester: ${dir}`);
+      execFileSync("mkdir", ["-p", join(a.home, "Desktop"), join(a.home, "Documents/site/img"), join(a.home, "Downloads")]);
+      a.write("Documents/index.html", "mine\n");
+      a.write("Documents/notes.txt", "notes\n");
+      a.write("Documents/site/a.css", "a\n");
+      a.write("Documents/site/img/b.svg", "b\n");
+      await a.nav("Files");
+      await file(left, "Documents").waitFor();
+      ok((await left.locator(".side-head").innerText()).includes("This Mac"), "this Mac");
+      await right.getByRole("button", { name: "dgx-h100" }).waitFor();
+      same(await right.getByRole("button", { name: "This Mac" }).count(), 0, "this Mac twice");
+      await a.shot("copying-start");
+      await right.getByRole("button", { name: "dgx-h100" }).click();
+      await trust(a);
+      await list(right).waitFor();
+      same(await page.getByRole("tab").count(), 0, "session tabs");
+    });
+    await step("drag a file from this Mac to a server", async () => {
+      await file(left, "Documents").dblclick();
+      await file(left, "notes.txt").waitFor();
+      await goTo(right, dir);
+      await file(right, "www").waitFor();
+      await drag(file(left, "notes.txt"), list(right), async () => {
+        await page.getByText(`Copy to ${dir.slice(5)} on dgx-h100`).waitFor();
+        await a.shot("copying-drag");
+      });
+      await file(right, "notes.txt").waitFor();
+      await copied("notes.txt", `In ${dir.slice(5)} on dgx-h100`);
+      same(docker("cat", `${dir}/notes.txt`), "notes\n", "the file on the server");
+      ok(a.has("Documents/notes.txt"), "the original stays");
+    });
+    await step("a whole folder, let go over another folder, goes into that one", async () => {
+      await drag(file(left, "site"), file(right, "www"), () => page.getByText("Copy to www on dgx-h100").waitFor());
+      await copied("site", "In www on dgx-h100");
+      same(docker("sh", "-c", `cd ${dir}/www/site && find . -type f | sort`), "./a.css\n./img/b.svg\n", "the folder");
+    });
+    await step("drag several files from the server to this Mac", async () => {
+      await file(right, "big.log").click();
+      await file(right, "other").click({ modifiers: ["Meta"] });
+      await drag(file(right, "big.log"), list(left), () => page.getByText("2 items").first().waitFor());
+      await file(left, "big.log").waitFor();
+      await file(left, "other").waitFor();
+      ok(a.file("Documents/big.log") === Array.from({ length: 300000 }, (_, i) => i + 1).join("\n") + "\n", "the same bytes");
+    });
+    await step("Escape puts it back, and letting go elsewhere does nothing", async () => {
+      const before = await names(right);
+      const f = await file(left, "index.html").boundingBox();
+      const t = await list(right).boundingBox();
+      await page.mouse.move(f.x + 60, f.y + 10);
+      await page.mouse.down();
+      await page.mouse.move(t.x + 90, t.y + 90, { steps: 6 });
+      await page.locator(".carried").waitFor();
+      await page.keyboard.press("Escape");
+      same(await page.locator(".carried, .files-over, .file-over").count(), 0, "nothing carried");
+      await page.mouse.up();
+      await drag(file(left, "index.html"), page.locator(".bar"));
+      await sleep(300);
+      same(await names(right), before, "the server's files");
+      same(await page.getByRole("dialog").count(), 0, "questions");
+    });
+    await step("a name that is taken is asked about, with three ways on", async () => {
+      const again = async (answer) => {
+        await drag(file(left, "index.html"), list(right));
+        await page.getByRole("heading", { name: /^index.html is already in/ }).waitFor();
+        if (answer === "Skip") await a.shot("copying-clash");
+        await a.button(answer).click();
+        await page.getByRole("dialog").waitFor({ state: "detached" });
+      };
+      await again("Skip");
+      await sleep(400);
+      same(docker("cat", `${dir}/index.html`), "theirs\n", "skipped");
+      await again("Keep both");
+      await file(right, "index (2).html").waitFor();
+      same(docker("cat", `${dir}/index.html`), "theirs\n", "kept");
+      await again("Replace");
+      await until(() => docker("cat", `${dir}/index.html`) === "mine\n", "replaced");
+    });
+    await step("a folder opens when something is held over it", async () => {
+      const from = await file(left, "notes.txt").boundingBox();
+      const over = await file(right, "www").boundingBox();
+      await page.mouse.move(from.x + 60, from.y + 10);
+      await page.mouse.down();
+      await page.mouse.move(over.x + 60, over.y + 14, { steps: 6 });
+      await file(right, "deep").waitFor();
+      await page.getByText(/^Copy to (www|deep|site) on dgx-h100$/).waitFor();
+      const l = await list(right).boundingBox();
+      await page.mouse.move(l.x + l.width / 2, l.y + l.height - 60, { steps: 4 });
+      await page.getByText("Copy to www on dgx-h100").waitFor();
+      await page.mouse.up();
+      await file(right, "notes.txt").waitFor();
+      same(docker("cat", `${dir}/www/notes.txt`), "notes\n", "in the folder that opened");
+    });
+    await step("buttons and keys do the same", async () => {
+      await file(left, "index.html").click();
+      await a.button("Copy to dgx-h100", left).click();
+      await file(right, "index.html").waitFor();
+      await file(right, "a.css").waitFor({ state: "detached" });
+      await file(right, "site").dblclick();
+      await file(right, "a.css").click();
+      await list(right).focus();
+      await page.keyboard.press("Meta+ArrowLeft");
+      await file(left, "a.css").waitFor();
+    });
+    await step("from one server straight to another", async () => {
+      await change(left, "lab");
+      await trust(a);
+      await list(left).waitFor();
+      await goTo(left, `${dir}/other`);
+      await left.getByText("This folder is empty").waitFor();
+      await goTo(right, dir);
+      await drag(file(right, "big.log"), list(left), () => page.getByText("Copy to other on lab").waitFor());
+      await file(left, "big.log").waitFor();
+      await copied("big.log", "In other on lab");
+      same(docker("sh", "-c", `cmp ${dir}/big.log ${dir}/other/big.log && echo same`), "same\n", "the copy");
+      await a.shot("copying-servers");
+    });
+    await step("the files of another user, with that user's password", async () => {
+      docker("sh", "-c", "mkdir -p /root/secret-plans && echo root > /root/only-root.txt");
+      await change(right, /^As another user/);
+      const d = page.getByRole("dialog");
+      await d.getByLabel("User on dgx-h100").waitFor();
+      same(await d.getByLabel("User on dgx-h100").inputValue(), "root", "suggested");
+      await a.shot("copying-as");
+      await a.button("Open files", d).click();
+      await page.locator(".prompt-card input, .cover input[type=password]").first().fill("over the top");
+      await page.keyboard.press("Enter");
+      await file(right, "only-root.txt").waitFor();
+      ok((await right.locator(".side-head").innerText()).includes("as root"), "says as whom");
+      await drag(file(right, "only-root.txt"), list(left));
+      await file(left, "only-root.txt").waitFor();
+      await a.shot("copying-root");
+    });
+    await step("the way back to oneself is in the same menu, and the other user is remembered", async () => {
+      await change(right, "tester");
+      await until(async () => !(await right.locator(".side-head").innerText()).includes("as root"), "oneself again");
+      await list(right).waitFor();
+      await right.locator(".side-head button").click();
+      await entry("as root").waitFor();
+      await page.keyboard.press("Escape");
+    });
+    await step("sudo works with one's own password, and a wrong one says so", async () => {
+      await change(right, /^As another user/);
+      const d = page.getByRole("dialog");
+      await d.getByRole("radio", { name: /may use sudo/ }).check();
+      await a.button("Open files", d).click();
+      const field = page.locator(".cover input[type=password]").first();
+      await field.fill("not it");
+      await page.keyboard.press("Enter");
+      await page.locator(".cover").getByText(/wrong|not accepted|try again/i).first().waitFor();
+      await field.fill(PASSWORD);
+      await page.keyboard.press("Enter");
+      await file(right, "only-root.txt").waitFor();
+    });
+    await step("a server without SFTP shows its files too", async () => {
+      await change(right, /^Disconnect/);
+      await right.getByRole("button", { name: "This Mac" }).waitFor();
+      await a.engine("save_host", { host: { id: "", name: "old-box", description: "", notes: "", tags: [], workspaceId: null, pinned: false, profiles: [{ id: "p", name: "Direct", hostname: "127.0.0.1", port: 2211, username: "tester", auth: "key", keyId: (await a.engine("snapshot")).keys.find((k) => k.fileName === "id_ed25519").id, jumps: [], hasSavedPassword: false, users: [], advanced: { connectTimeoutSecs: 15, keepaliveSecs: 30, term: "xterm-256color", startupCommand: "", env: [] } }], defaultProfileId: "p", createdAt: 0, updatedAt: 0, lastConnectedAt: null, lastResult: null, configOrigin: null }, passwords: {} });
+      await page.evaluate(() => dispatchEvent(new Event("focus")));
+      await right.getByRole("button", { name: "old-box" }).click();
+      await trust(a);
+      await list(right).waitFor();
+      await goTo(right, dir);
+      await file(right, "index.html").waitFor();
+      await drag(file(right, "index.html"), list(left));
+      await file(left, "index.html").waitFor();
+    });
+    await step("deleting on this Mac goes to the Bin, and files from the Finder land where they are let go", async () => {
+      await change(left, "This Mac");
+      await file(left, "Documents").dblclick();
+      await file(left, "notes.txt").click();
+      await list(left).focus();
+      await page.keyboard.press("Meta+Backspace");
+      await page.getByText("Moved notes.txt to the Bin.").waitFor();
+      await file(left, "notes.txt").waitFor({ state: "detached" });
+      ok(a.has("Bin/notes.txt"), "in the Bin");
+      a.write("finder.txt", "finder\n");
+      await a.dropOn(file(right, "www"), join(a.home, "finder.txt"));
+      await copied("finder.txt", "In www on old-box");
+      same(docker("cat", `${dir}/www/finder.txt`), "finder\n", "in the folder under the pointer");
+    });
+    await step("private keys cannot be dragged to a server", async () => {
+      await goTo(left, join(a.home, ".ssh"));
+      const gone = a.button("Show", left);
+      if (await gone.count()) await gone.click();
+      await file(left, "id_ed25519").first().waitFor();
+      await drag(file(left, "id_ed25519").first(), list(right));
+      await page.getByText(/never sends private keys/).first().waitFor();
+      same(docker("sh", "-c", `find ${dir} -name 'id_*' | wc -l`).trim(), "0", "keys on the server");
+    });
+    await step("Files in the panel of a host opens it beside this Mac", async () => {
+      await a.nav("Hosts");
+      await a.name("vault").click();
+      await a.button("Files", page.locator(".panel")).click();
+      ok((await right.locator(".side-head").innerText()).includes("vault"), "on the right");
+      docker("sh", "-c", `rm -rf ${dir} /root/secret-plans /root/only-root.txt`);
+    });
+    return a;
+  },
+
   async files(step) {
     const a = await app(browser, base, "files", { size: { width: 1280, height: 800 } });
     const { page } = a;
@@ -765,7 +996,7 @@ const scenarios = {
       await file("big.log").waitFor();
     });
     await step("make a folder, rename, and go there in the terminal", async () => {
-      await a.button("Upload or make a folder", files).click();
+      await a.button("Upload, make a folder, and more", files).click();
       await page.getByRole("menuitem", { name: "New folder" }).click();
       await page.getByLabel("New folder name").fill("it's new");
       await page.keyboard.press("Enter");
@@ -785,11 +1016,11 @@ const scenarios = {
       a.write("fresh.txt", "fresh\n");
       a.write("pick-files", ["report.txt", "fresh.txt"].map((f) => join(a.home, f)).join("\n"));
       const upload = async () => {
-        await a.button("Upload or make a folder", files).click();
+        await a.button("Upload, make a folder, and more", files).click();
         await page.getByRole("menuitem", { name: /^Upload files/ }).click();
       };
       await upload();
-      await page.getByRole("heading", { name: "report.txt is already there" }).waitFor();
+      await page.getByRole("heading", { name: `report.txt is already in ${dir.slice(5)}` }).waitFor();
       await a.shot("files-conflict");
       await a.button("Keep both").click();
       await file("report (2).txt").waitFor();
@@ -799,18 +1030,19 @@ const scenarios = {
       a.write("pick-files", join(a.home, "report.txt"));
       await upload();
       await a.button("Replace").click();
-      await until(async () => (await page.getByText("Uploaded").count()) > 0, "uploaded");
+      await copied("report.txt", `In ${dir.slice(5)} on dgx-h100`);
       await inTerminal("cat report.txt; echo read-$((2+2))");
       await a.sees("mine\nread-4");
     });
     await step("files dropped on the window are uploaded to the folder on screen, and keys are refused", async () => {
       a.write("dropped.txt", "dropped\n");
-      await page.evaluate(() => window.emit("dragging", true));
-      await page.getByText("Drop to upload to").waitFor();
+      const b = await page.locator(".files-list").boundingBox();
+      await page.evaluate((at) => window.emit("dragging", at), { x: b.x + 90, y: b.y + b.height - 30 });
+      await page.getByText(`Copy to ${dir.slice(5)} on dgx-h100`).waitFor();
       await a.shot("files-drop");
       await a.drop(join(a.home, "dropped.txt"));
       await file("dropped.txt").waitFor();
-      same(await page.locator(".files-drop").count(), 0, "the target is gone");
+      same(await page.locator(".carried, .files-over").count(), 0, "the target is gone");
       await a.drop(join(a.home, ".ssh/id_ed25519"));
       await page.getByText("Patchbay never sends private keys anywhere").waitFor();
       same(await page.locator(".file", { hasText: "id_ed25519" }).count(), 0, "keys on the server");
@@ -819,7 +1051,7 @@ const scenarios = {
     await step("download, then show it in the Finder", async () => {
       await file("big.log").click();
       await a.button("Download", files).click();
-      await copied("big.log", "In your Downloads folder");
+      await copied("big.log", "In Downloads on this Mac");
       const want = Array.from({ length: 200000 }, (_, i) => i + 1).join("\n") + "\n";
       ok(a.file("Downloads/big.log") === want, "the same bytes");
       await a.button("Show in Finder", files).click();
@@ -1285,6 +1517,8 @@ const scenarios = {
       same(Number.parseFloat(await css("body", "fontSize")).toFixed(1), "15.4", "words");
       same(a.db().settings.terminal.fontSize, 13, "the terminal's size");
       await tab(a, "lab").click();
+      // The same command twice within 80 ms counts as one, because the menu bar sees the keys too.
+      await sleep(100);
       await page.keyboard.press("Meta+=");
       await until(() => a.db().settings.terminal.fontSize === 14, "the terminal grew");
       same(await root(), 17.6, "the interface did not");
@@ -1293,7 +1527,7 @@ const scenarios = {
       await page.getByText("120%", { exact: true }).waitFor();
       await page.keyboard.press("Meta+0");
       await until(async () => (await root()) === 16, "back to 100%");
-      same(a.db().settings.interfaceSize, 100, "saved size");
+      await until(() => a.db().settings.interfaceSize === 100, "saved size");
     });
     await step("nothing is cut off or pushed out at the largest size, or in the smallest window", async () => {
       const wide = [];

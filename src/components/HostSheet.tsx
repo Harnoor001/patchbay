@@ -12,7 +12,7 @@ import { ask } from "./Overlays";
 import { Button, Dialog, Field, IconButton, MenuButton, SecretInput, Segmented, Check, cx } from "./ui";
 
 const newProfile = (username: string, keyId: string | null): Profile => ({
-  id: uid(), name: "Direct", hostname: "", port: 22, username, auth: keyId ? "key" : "password", keyId, jumps: [], proxyCommand: "", hasSavedPassword: false,
+  id: uid(), name: "Direct", hostname: "", port: 22, username, auth: keyId ? "key" : "password", keyId, jumps: [], proxyCommand: "", hasSavedPassword: false, users: [],
   advanced: { connectTimeoutSecs: 15, keepaliveSecs: 30, term: "xterm-256color", startupCommand: "", env: [], tmux: false, forwardAgent: false, forwardX11: false },
 });
 

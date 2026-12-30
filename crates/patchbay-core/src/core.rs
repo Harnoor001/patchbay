@@ -23,15 +23,15 @@ use crate::external;
 use crate::keys::{self, KeyView};
 use crate::known_hosts::KnownHosts;
 use crate::model::*;
-use crate::secrets::{Secret, SecretStore, passphrase_account, password_account};
+use crate::secrets::{Secret, SecretStore, passphrase_account, password_account, profile_accounts, user_account};
 use crate::session::auth::{AuthContext, Gate, SavedFlags};
 use crate::session::connect::{self, Connection, Hop, Identity};
 use crate::session::files::{self, Files};
-use crate::session::prompt::{Prompts, Ui};
+use crate::session::prompt::{Answer, Prompts, Question, Ui};
 use crate::session::shell::{self, Backlog, Controls, End, Input, Start};
 use crate::session::reach::{self, Place, Way};
 use crate::session::telnet::{self, Telnet};
-use crate::session::{ConnectionInfo, Event, Sink, Stage, forward, install, local, serial, stats, x11};
+use crate::session::{ConnectionInfo, Event, Sink, Stage, forward, install, local, serial, stats, switch, x11};
 use crate::store::Store;
 use crate::validate;
 
@@ -68,6 +68,10 @@ pub trait Platform: Send + Sync {
     }
     fn pick_folder(&self) -> Later<Option<PathBuf>> {
         Box::pin(async { None })
+    }
+    /// Moves files to the Bin, from where the user can bring them back.
+    fn discard(&self, _paths: Vec<PathBuf>) -> Later<Result<()>> {
+        Box::pin(async { Err(AppError::not_found("Bin")) })
     }
     fn pick_backup(&self) -> Later<Option<PathBuf>> {
         Box::pin(async { None })
@@ -190,7 +194,10 @@ pub enum Purpose {
     },
     /// One command, without a terminal.
     Run { command: String },
+    /// The files of a server, or of this computer if no host is given.
     Files,
+    /// The files of a server the way another of its users sees them, such as root.
+    FilesAs { user: String, via: Via },
     Stats,
     Forward { id: String },
     /// Puts a key on the server, proves that it works, then uses it for this host.
@@ -421,8 +428,9 @@ impl Core {
         }
         self.check_references(&draft)?;
         for p in &mut draft.profiles {
-            p.has_saved_password =
-                old.as_ref().and_then(|o| o.profiles.iter().find(|x| x.id == p.id)).is_some_and(|x| x.has_saved_password);
+            let before = old.as_ref().and_then(|o| o.profiles.iter().find(|x| x.id == p.id));
+            p.has_saved_password = before.is_some_and(|x| x.has_saved_password);
+            p.users = before.map(|x| x.users.clone()).unwrap_or_default();
             let account = password_account(&draft.id, &p.id);
             match passwords.get(&p.id) {
                 Some(s) if s.is_empty() => {
@@ -437,8 +445,8 @@ impl Core {
             }
         }
         // Passwords of profiles that were removed should not linger.
-        for gone in old.iter().flat_map(|o| &o.profiles).filter(|p| p.has_saved_password && !seen.contains(&p.id)) {
-            let _ = self.secrets.delete(&password_account(&draft.id, &gone.id));
+        for account in old.iter().flat_map(|o| &o.profiles).filter(|p| !seen.contains(&p.id)).flat_map(|p| profile_accounts(&draft.id, p)) {
+            let _ = self.secrets.delete(&account);
         }
         self.store.write(|db| {
             match db.hosts.iter_mut().find(|h| h.id == draft.id) {
@@ -493,8 +501,8 @@ impl Core {
             }
             Ok(host)
         })?;
-        for p in removed.profiles.iter().filter(|p| p.has_saved_password) {
-            let _ = self.secrets.delete(&password_account(&removed.id, &p.id));
+        for account in removed.profiles.iter().flat_map(|p| profile_accounts(&removed.id, p)) {
+            let _ = self.secrets.delete(&account);
         }
         Ok(())
     }
@@ -513,6 +521,7 @@ impl Core {
                 p.id = new_id();
                 // Passwords are not copied. Each saved password belongs to one profile.
                 p.has_saved_password = false;
+                p.users.iter_mut().for_each(|u| u.has_saved_password = false);
             }
             h.default_profile_id = h.profiles[default].id.clone();
             (h.pinned, h.config_origin, h.last_connected_at, h.last_result) = (false, None, None, None);
@@ -815,6 +824,20 @@ impl Core {
 
     /// Starts connecting and returns at once. Everything after that is reported to `sink`.
     pub fn open_session(self: &Arc<Self>, req: OpenRequest, sink: Arc<dyn Sink>) -> Result<()> {
+        if matches!(req.purpose, Purpose::Files) && req.host_id.is_empty() {
+            let (controls, _) = self.register(&req.session_id, req.cols, req.rows)?;
+            let core = self.clone();
+            tokio::spawn(async move {
+                let ready = || sink.event(Event::Connected { info: ConnectionInfo { hops: 0, ..Default::default() } });
+                let end = files::run_here(&core.paths.home, &controls.files, &controls.cancel, &sink, ready).await;
+                sink.event(match end {
+                    Ok(_) => Event::Closed { exit_status: None, by_user: true },
+                    Err(error) => Event::Failed { error, was_connected: false },
+                });
+                core.sessions.lock().unwrap().remove(&req.session_id);
+            });
+            return Ok(());
+        }
         if matches!(req.purpose, Purpose::Local) {
             let (controls, input) = self.register(&req.session_id, req.cols, req.rows)?;
             let core = self.clone();
@@ -834,6 +857,7 @@ impl Core {
             Purpose::Container { id, .. } => drop(containers::shell(id)?),
             Purpose::Forward { id } => drop(self.forward(id)?),
             Purpose::Run { command } if command.trim().is_empty() => return Err(AppError::invalid("Enter a command to run.")),
+            Purpose::FilesAs { user, .. } => drop(validate::username(user)?),
             _ => {}
         }
         let (controls, input) = self.register(&req.session_id, req.cols, req.rows)?;
@@ -966,7 +990,7 @@ impl Core {
         ready: impl FnOnce(&ConnectionInfo),
     ) -> Result<End> {
         let ui = Ui::new(sink.clone(), self.prompts.clone(), controls.cancel.clone());
-        let wants_channel = !matches!(plan.purpose, Purpose::Forward { .. } | Purpose::Install { .. });
+        let wants_channel = !matches!(plan.purpose, Purpose::Forward { .. } | Purpose::Install { .. } | Purpose::FilesAs { .. });
         let (conn, channel) = tokio::select! {
             r = self.link(plan, wants_channel, &ui) => r?,
             () = controls.cancel.cancelled() => return Err(AppError::cancelled()),
@@ -986,7 +1010,22 @@ impl Core {
                 r = self.install(plan, &conn, key_id, replaces.as_deref(), &ui) => r.map(|()| End::Exited(Some(0))),
                 () = stop.cancelled() => Err(AppError::cancelled()),
             },
-            (Purpose::Files, Some(ch)) => files::run(&conn, ch, &controls.files, stop, sink, ready).await,
+            (Purpose::FilesAs { user, via }, _) => {
+                let mut passwords = Passwords { core: self, plan, ui: &ui, user, via: *via, fresh: true, asked: 0, keep: None };
+                let opened = tokio::select! {
+                    r = switch::open(&conn, *via, user, &mut passwords) => r,
+                    () = stop.cancelled() => Err(AppError::cancelled()),
+                };
+                match opened {
+                    Ok(sftp) => {
+                        let keep = passwords.keep.take();
+                        self.remember_user(plan, user, *via, keep, &ui);
+                        files::run_as(&conn, sftp, (&plan.host.id, format!("{} as {user}", plan.host.name)), &controls.files, stop, sink, ready).await
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            (Purpose::Files, Some(ch)) => files::run(&conn, ch, (&plan.host.id, &plan.host.name), &controls.files, stop, sink, ready).await,
             (Purpose::Stats, Some(ch)) => stats::run(&conn, ch, stop, sink, ready).await,
             (purpose, Some(ch)) => {
                 let advanced = &plan.profile.advanced;
@@ -1017,6 +1056,37 @@ impl Core {
         };
         release(conn).await;
         result
+    }
+
+    /// Keeps the name of another user, so that next time one click is enough.
+    fn remember_user(&self, plan: &Plan, user: &str, via: Via, password: Option<Secret>, ui: &Ui) {
+        let account = user_account(&plan.host.id, &plan.profile.id, user);
+        let kept = password.is_some_and(|p| match self.secrets.set(&account, &p) {
+            Ok(()) => true,
+            Err(e) => {
+                ui.sink.event(Event::Notice { message: format!("The password was not saved. {}", e.message) });
+                false
+            }
+        });
+        let _ = self.edit_host(&plan.host.id, |h| {
+            let Some(p) = h.profiles.iter_mut().find(|p| p.id == plan.profile.id) else { return Ok(()) };
+            match p.users.iter_mut().find(|u| u.name == user) {
+                Some(u) => (u.via, u.has_saved_password) = (via, u.has_saved_password || kept),
+                None => p.users.push(OtherUser { name: user.into(), via, has_saved_password: kept }),
+            }
+            Ok(())
+        });
+        self.platform.changed();
+    }
+
+    pub fn forget_user(&self, host_id: &str, profile_id: &str, user: &str) -> Result<()> {
+        self.edit_host(host_id, |h| {
+            if let Some(p) = h.profiles.iter_mut().find(|p| p.id == profile_id) {
+                p.users.retain(|u| u.name != user);
+            }
+            Ok(())
+        })?;
+        self.secrets.delete(&user_account(host_id, profile_id, user))
     }
 
     /// The way to a server that does not speak SSH, through its jump hosts if it has any.
@@ -1103,6 +1173,19 @@ impl Core {
         self.controls(session)
             .and_then(|c| c.files.lock().unwrap().clone())
             .ok_or_else(|| AppError::new(Code::ConnectionLost, "This file browser is no longer connected."))
+    }
+
+    /// Some folders on this computer hold passwords, or decide what programs do. The user agrees in
+    /// a system dialog before anything is read from there for a server, or changed there.
+    pub async fn agree_private(&self, paths: impl IntoIterator<Item = &str>, doing: Touch<'_>) -> Result<()> {
+        let Some(place) = paths.into_iter().find_map(|p| private_place(&self.paths.home, Path::new(p))) else { return Ok(()) };
+        let (title, message, yes) = match doing {
+            Touch::Send(to) => (format!("Send files from {place} to {to}?"), "This part of your computer often holds passwords and sign-ins. Private keys are left out in any case.", "Send"),
+            Touch::Receive(from) => (format!("Put files from {from} into {place}?"), "Programs on your computer read their settings here, so what arrives could change what they do.", "Copy"),
+            Touch::Change => (format!("Change files in {place}?"), "Programs on your computer keep their settings here, and may stop working without them.", "Change"),
+        };
+        let _one = self.asking.lock().await;
+        if self.platform.confirm(&title, message, yes).await { Ok(()) } else { Err(AppError::cancelled()) }
     }
 
     /// Goes through the whole sign-in, then hangs up. Nothing is saved except a trusted host key.
@@ -1413,6 +1496,82 @@ fn place<'a>(h: &'a Host, p: &'a Profile) -> Place<'a> {
         timeout: Duration::from_secs(p.advanced.connect_timeout_secs.into()),
         keepalive: (p.advanced.keepalive_secs > 0).then(|| Duration::from_secs(p.advanced.keepalive_secs.into())),
     }
+}
+
+/// Finds the password that `su` or `sudo` asks for: the saved one first, then the user is asked.
+struct Passwords<'a> {
+    core: &'a Arc<Core>,
+    plan: &'a Plan,
+    ui: &'a Ui,
+    user: &'a str,
+    via: Via,
+    /// The saved one has not been tried yet.
+    fresh: bool,
+    asked: usize,
+    /// To be saved if it turns out to be right.
+    keep: Option<Secret>,
+}
+
+impl switch::Passwords for Passwords<'_> {
+    async fn next(&mut self, trouble: Option<String>) -> Result<Secret> {
+        let (host, profile) = (&self.plan.host, &self.plan.profile);
+        let (account, saved, who) = match self.via {
+            Via::Su => (user_account(&host.id, &profile.id, self.user), profile.users.iter().any(|u| u.name == self.user && u.has_saved_password), self.user),
+            // sudo wants the password of the one who asks.
+            Via::Sudo => (password_account(&host.id, &profile.id), profile.has_saved_password, profile.username.as_str()),
+        };
+        let mut reason = trouble.map(|t| if self.asked == 0 { "The saved password was not accepted.".into() } else { t });
+        if std::mem::take(&mut self.fresh) && saved {
+            match self.core.saved_secret(&account).await {
+                Ok(Some(p)) => return Ok(p),
+                Ok(None) => {}
+                Err(e) => reason = Some(e.message),
+            }
+        }
+        if self.asked == 3 {
+            return Err(AppError::new(Code::AuthFailed, format!("{} did not accept the password for {who}.", host.name)));
+        }
+        self.asked += 1;
+        let reason = reason.or_else(|| Some(match self.via {
+            Via::Su => format!("To show the files of {}, su asks for that user\u{2019}s password.", self.user),
+            Via::Sudo => format!("To show the files of {}, sudo asks for your own password on this server.", self.user),
+        }));
+        // A login password is saved where it is used to sign in, not here.
+        let q = Question::Password { username: who.into(), host: host.name.clone(), reason, can_save: self.via == Via::Su };
+        match self.ui.ask(q).await? {
+            Answer::Secret { value, remember } => {
+                self.keep = (remember && self.via == Via::Su).then(|| value.clone());
+                Ok(value)
+            }
+            _ => Err(AppError::cancelled()),
+        }
+    }
+}
+
+/// What is about to happen to files in a private place on this computer.
+pub enum Touch<'a> {
+    Send(&'a str),
+    Receive(&'a str),
+    Change,
+}
+
+/// Whether a path is in a part of the home folder that is not for documents, and what to call it.
+fn private_place(home: &Path, path: &Path) -> Option<String> {
+    // The folder decides, with links worked out. The name itself may not be there yet.
+    let real = |p: &Path| p.canonicalize().ok();
+    let home = real(home)?;
+    let full = real(path).or_else(|| Some(real(path.parent()?)?.join(path.file_name()?)))?;
+    if home.starts_with(&full) {
+        return Some(if home == full { "your home folder".into() } else { full.display().to_string() });
+    }
+    let first = match full.strip_prefix(&home) {
+        // iCloud Drive and its like live in the Library, and hold documents.
+        Ok(rest) if rest.starts_with("Library/Mobile Documents") || rest.starts_with("Library/CloudStorage") => return None,
+        Ok(rest) => rest.components().next()?.as_os_str().to_string_lossy().into_owned(),
+        // Outside of it, only programs that start by themselves matter.
+        Err(_) => return full.starts_with("/Library").then(|| "/Library".into()),
+    };
+    (first.starts_with('.') || first == "Library").then(|| format!("~/{first}"))
 }
 
 /// Hangs up if nobody else is using the connection.

@@ -137,10 +137,19 @@ pub fn run() {
             }
             WindowEvent::DragDrop(e) => {
                 let app = window.app_handle();
+                // On a Mac the position is already in the page's own units.
+                let at = |p: &tauri::PhysicalPosition<f64>| {
+                    let scale = if cfg!(target_os = "macos") { 1.0 } else { window.scale_factor().unwrap_or(1.0) };
+                    serde_json::json!({ "x": p.x / scale, "y": p.y / scale })
+                };
                 let _ = match e {
-                    DragDropEvent::Enter { .. } => app.emit("dragging", true),
-                    DragDropEvent::Leave => app.emit("dragging", false),
-                    DragDropEvent::Drop { paths, .. } => app.emit("dropped", app.state::<Arc<Core>>().dropped(paths.clone())),
+                    DragDropEvent::Enter { position, .. } | DragDropEvent::Over { position } => app.emit("dragging", at(position)),
+                    DragDropEvent::Leave => app.emit("dragging", ()),
+                    DragDropEvent::Drop { paths, position } => {
+                        let mut dropped = app.state::<Arc<Core>>().dropped(paths.clone());
+                        dropped["at"] = at(position);
+                        app.emit("dropped", dropped)
+                    }
                     _ => Ok(()),
                 };
             }

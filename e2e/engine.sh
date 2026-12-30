@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs every engine test at once, against the throwaway server from sshd/up.sh. About 20 seconds
+# Runs every engine test at once, against the throwaway server from sshd/up.sh. About half a minute
 # once built. Set KEYCHAIN=1 to include the test that writes to the real login keychain.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -10,7 +10,7 @@ one() {
   (cd crates/patchbay-core && "$bin" "${@:2}") > "$OUT/$1" 2>&1 || touch "$OUT/failed"
 }
 one patchbay_core & one keys & one config_import &
-one features --include-ignored & one live --ignored & one plain --include-ignored &
+one features --include-ignored & one live --ignored & one plain --include-ignored & one copies --include-ignored &
 [ -z "${KEYCHAIN:-}" ] || one keychain --ignored &
 wait
 for f in "$OUT"/*; do

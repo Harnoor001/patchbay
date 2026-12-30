@@ -126,6 +126,13 @@ export async function app(browser, base, name, { home = scratch(), theme = "ligh
     engine: (name, args = {}) => page.evaluate(([n, a]) => window.engine(n, a), [name, args]),
     /** Files let go over the window. */
     drop: (...paths) => a.engine("test_drop", { paths }),
+    /** The same, over one element of the page. */
+    dropOn: async (el, ...paths) => {
+      const b = await el.boundingBox();
+      const at = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+      await page.evaluate((p) => window.emit("dragging", p), at);
+      await a.engine("test_drop", { paths, at });
+    },
     type: async (t) => {
       await page.keyboard.type(t);
       await page.keyboard.press("Enter");

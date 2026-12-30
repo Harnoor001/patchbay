@@ -53,6 +53,16 @@ impl Platform for Fake {
         let p = self.home.join("picked");
         Box::pin(async move { std::fs::create_dir_all(&p).ok().map(|()| p) })
     }
+    fn discard(&self, paths: Vec<PathBuf>) -> Later<Result<()>> {
+        let bin = self.home.join("Bin");
+        Box::pin(async move {
+            let _ = std::fs::create_dir_all(&bin);
+            for p in paths {
+                let _ = std::fs::rename(&p, bin.join(p.file_name().unwrap_or_default()));
+            }
+            Ok(())
+        })
+    }
     fn pick_backup(&self) -> Later<Option<PathBuf>> {
         let p = self.home.join("pick-backup");
         Box::pin(async move { std::fs::read_to_string(p).ok().map(|s| PathBuf::from(s.trim())) })
@@ -154,7 +164,9 @@ async fn handle(core: Arc<Core>, out: Out, name: String, args: Value) -> Result<
         // Stands in for a drop on the window, which a headless browser cannot make.
         "test_drop" => {
             let paths = args["paths"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(PathBuf::from)).collect();
-            let _ = out.send(Message::text(json!({ "emit": "dropped", "payload": core.dropped(paths) }).to_string()));
+            let mut dropped = core.dropped(paths);
+            dropped["at"] = args["at"].clone();
+            let _ = out.send(Message::text(json!({ "emit": "dropped", "payload": dropped }).to_string()));
             Ok(Value::Null)
         }
         "write_session" => {

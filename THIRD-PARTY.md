@@ -2,6 +2,8 @@
 
 The app includes these libraries' code, and the full text of every licence is in the app itself, at `Patchbay.app/Contents/Resources/licences.txt`. `scripts/licences.mjs` collects it.
 
+Libraries under the Mozilla Public License 2.0, such as `serialport`, are used unchanged. Their source is at [crates.io](https://crates.io), under the name and version listed there.
+
 No code was copied from other SSH managers.
 
 ## Fonts

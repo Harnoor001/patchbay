@@ -10,11 +10,13 @@ e2e/                   Test server and interface tests
 
 - **SSH is built in.** The engine speaks the protocol itself with `russh` and never starts `ssh`, except to open another terminal app, described below.
 - **One sign-in serves everything.** Terminals, files, ports, status and commands on the same host and profile share a connection. Each is a session with a purpose (`session/`), so stopping one leaves the others alone.
-- **Servers need nothing installed.** Files use SFTP. Status comes from one small `sh` loop that reads `/proc`, `df` and `nvidia-smi`, and ends as soon as Patchbay stops asking. Containers go through the server's own `docker` or `podman`.
-- **The interface has no powers.** It sends named requests (`rpc.rs`) and gets data back. File choices happen in system dialogs opened by the engine, so the interface can never name a path to read. Anything that runs on the Mac or unlocks a saved secret is agreed to in a system dialog as well.
+- **Files are lists that can be copied between.** `session/files.rs` copies from one list to another without knowing what is behind them. `session/disk.rs` is where they differ: this Mac, SFTP, or plain commands and the `scp` protocol for servers without SFTP (`session/scp.rs`). To see files as another user, `session/switch.rs` starts the server's own `sftp-server` through `su` or `sudo`. Two lists of one server copy with `cp`, so large files do not travel.
+- **Servers need nothing installed.** Files use SFTP or `scp`. Status comes from one small `sh` loop that reads `/proc`, `df` and `nvidia-smi`, and ends as soon as Patchbay stops asking. Containers go through the server's own `docker` or `podman`.
+- **The interface has no powers.** It sends named requests (`rpc.rs`) and gets data back. It can name paths only for the list of files on this Mac, where the engine refuses private keys and asks in a system dialog before it touches a private place. Every other choice of a file happens in a system dialog opened by the engine. Anything that runs on the Mac or unlocks a saved secret is agreed to in a system dialog as well.
 - **One data file**: `~/Library/Application Support/app.patchbay.desktop/patchbay.json`, readable only by you and replaced in one step so a crash cannot leave half a file.
 - **Output is metered.** The interface reports what it has drawn. If a server sends faster than that, the engine stops reading until the screen catches up.
 - **Tabs are groups of panes.** `src/lib/layout.ts` decides where each one goes, without knowing what is in it.
+- **Dragging is done with pointer events** (`src/lib/copies.ts`). The browser's own drag and drop is not available, because the window uses it for files from the Finder.
 - **Terminals live outside React** in `src/terminal/sessions.ts`, so switching pages never disturbs one.
 
 ## Opening another terminal

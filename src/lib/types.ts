@@ -18,6 +18,14 @@ export interface Advanced {
   forwardX11: boolean;
 }
 
+/** How one user of a server becomes another: with that user's password, or with one's own. */
+export type Via = "su" | "sudo";
+export interface OtherUser {
+  name: string;
+  via: Via;
+  hasSavedPassword: boolean;
+}
+
 export interface Profile {
   id: string;
   name: string;
@@ -30,6 +38,8 @@ export interface Profile {
   proxyCommand: string;
   advanced: Advanced;
   hasSavedPassword: boolean;
+  /** Users whose files have been opened from here. */
+  users: OtherUser[];
 }
 
 export interface Host {
@@ -247,11 +257,19 @@ export interface Listing {
 export interface Transfer {
   id: string;
   name: string;
+  /** It goes to a server. Otherwise it comes to this computer. */
   upload: boolean;
+  /** The names of the two places. Empty for this computer. */
+  from: string;
+  to: string;
+  /** The folder it goes into. */
+  dir: string;
   state: "counting" | "running" | "done" | "failed" | "cancelled";
   files: number;
   done: number;
   total: number;
+  /** Bytes in a second, lately. */
+  rate: number;
   note: string | null;
 }
 
@@ -292,6 +310,7 @@ export type Purpose =
   | { kind: "container"; id: string; logs: boolean }
   | { kind: "run"; command: string }
   | { kind: "files" }
+  | { kind: "filesAs"; user: string; via: Via }
   | { kind: "stats" }
   | { kind: "forward"; id: string }
   | { kind: "install"; keyId: string; replaces?: string };
@@ -337,4 +356,6 @@ export interface Dropped {
   names: string[];
   key?: ImportCandidate;
   error?: AppError;
+  /** Where on the page. */
+  at?: { x: number; y: number } | null;
 }

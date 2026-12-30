@@ -102,7 +102,17 @@ impl Platform for Desktop {
     }
 
     fn pick_folder(&self) -> Later<Option<PathBuf>> {
-        answer(|tx| self.dialog("Choose where to save").pick_folder(move |f| drop(tx.send(local(f)))))
+        answer(|tx| self.dialog("Choose a folder").pick_folder(move |f| drop(tx.send(local(f)))))
+    }
+
+    fn discard(&self, paths: Vec<PathBuf>) -> Later<Result<()>> {
+        Box::pin(async move {
+            let left = tokio::task::spawn_blocking(move || paths.into_iter().find(|p| !trash(p))).await.ok().flatten();
+            match left {
+                None => Ok(()),
+                Some(p) => Err(AppError::new(Code::Io, format!("\u{201c}{}\u{201d} could not be moved to the Bin.", p.file_name().unwrap_or_default().to_string_lossy()))),
+            }
+        })
     }
 
     fn pick_backup(&self) -> Later<Option<PathBuf>> {

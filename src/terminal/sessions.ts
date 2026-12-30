@@ -10,7 +10,7 @@ import { Terminal } from "@xterm/xterm";
 import { asError, ipc } from "../lib/ipc";
 import { type Layout, panes, resize, split, without } from "../lib/layout";
 import { Meter, placeOf, turn, waitAfter } from "../lib/link";
-import { type Group, type PaneKind, type Tab, attempt, get, set, toast, toastError, uid, useStore } from "../lib/store";
+import { type Group, type PaneKind, type SideName, type Tab, attempt, get, set, toast, toastError, uid, useStore } from "../lib/store";
 import { asksPassword } from "../lib/sudo";
 import { isReport } from "../lib/text";
 import type { Purpose, SessionEvent, TerminalSettings } from "../lib/types";
@@ -66,6 +66,7 @@ class Writer {
 
 function purposeOf(p: PaneKind): Purpose {
   if (p.kind === "container") return { kind: "container", id: p.id, logs: p.logs };
+  if (p.kind === "files" && p.as) return { kind: "filesAs", ...p.as };
   return { kind: p.kind === "server" ? "stats" : p.kind };
 }
 
@@ -105,7 +106,7 @@ export class Link {
       opened: auto && t.opened, again: auto && t.again ? { tries: t.again.tries, at: 0 } : null,
     }));
     const keyId = change.keyId ?? tab.keyId;
-    const local = tab.pane.kind === "local";
+    const local = !tab.hostId;
     if (!local) {
       const done = await turn(placeOf({ ...tab, keyId }));
       // The pane may have been closed, or stopped, while another one was signing in.
@@ -183,7 +184,7 @@ export class Link {
 
   disconnect() {
     clearTimeout(this.timer);
-    if (this.live && !this.signedIn && find(this.tabId)?.state === "connecting" && find(this.tabId)?.pane.kind !== "local") {
+    if (this.live && !this.signedIn && find(this.tabId)?.state === "connecting" && find(this.tabId)?.hostId) {
       // Still waiting for its turn, so the engine does not know about it yet.
       this.live = null;
       return patch(this.tabId, { state: "ended", byUser: true, error: { code: "cancelled", message: "Cancelled." }, again: null });
@@ -513,6 +514,7 @@ export interface NewPane {
   hostId?: string;
   profileId?: string;
   keyId?: string;
+  path?: string;
 }
 
 /** Terminals on one host each keep their own tmux session, and get the same one back. */
@@ -526,7 +528,7 @@ function freeSlot(hostId: string) {
 const newTab = (p: NewPane, group: string): Tab => ({
   id: uid(), group, pane: p.pane, hostId: p.hostId ?? "", profileId: p.profileId ?? "", keyId: p.keyId, slot: p.pane.kind === "shell" ? freeSlot(p.hostId ?? "") : 0,
   state: "connecting", stage: null, prompts: [], banner: null, info: null, error: null, opened: false, exitStatus: null, byUser: false, since: Date.now(), unread: false,
-  resting: false, again: null, asks: null,
+  resting: false, again: null, asks: null, path: p.path,
 });
 
 /** Opens a pane in a tab of its own, or next to another one. */
@@ -553,6 +555,46 @@ export function splitPane(dir: "row" | "column") {
   if (panes(group.layout).length >= MOST_PANES) return toast("This tab is full. Open another one instead.");
   const pane: PaneKind = tab.pane.kind === "server" ? { kind: "shell" } : tab.pane;
   openPane({ ...tab, pane }, { to: tab.id, dir });
+}
+
+// ---- the two sides of the Files page -------------------------------------------------------------
+
+export const sideOf = (t: Tab): SideName | null => (t.group === "left" || t.group === "right" ? t.group : null);
+export const onSide = (side: SideName, tabs = get().tabs) => tabs.find((t) => t.group === side);
+export const isCopying = (id: string) => !!get().transfers[id]?.some((t) => t.state === "running" || t.state === "counting");
+
+/** Shows a place on one side, or nothing. What was there is disconnected. */
+export function setSide(side: SideName, p: Omit<NewPane, "pane"> & { as?: { user: string; via: "su" | "sudo" } } | null) {
+  const old = onSide(side);
+  if (old) closeTab(old.id);
+  if (p) set((s) => ({ tabs: [...s.tabs, newTab({ ...p, pane: { kind: "files", as: p.as } }, side)] }));
+}
+
+/** The files of a host, with this computer beside them. */
+export function openFiles(hostId: string, o: { profileId?: string; path?: string } = {}) {
+  const host = get().snap?.hosts.find((h) => h.id === hostId);
+  if (!host) return;
+  const profileId = o.profileId ?? host.defaultProfileId;
+  const [left, right] = [onSide("left"), onSide("right")];
+  const there = [left, right].find((t) => t && t.hostId === hostId && t.profileId === profileId && t.pane.kind === "files" && !t.pane.as && !o.path);
+  set({ view: "files", palette: false });
+  if (there) return;
+  // Changing a side would cut off what is being copied.
+  if (right && [left, right].some((t) => t && isCopying(t.id))) return toast("Files are still being copied. When that is done, you can open another host here.");
+  if (!left) setSide("left", {});
+  const side = left?.hostId && right && !right.hostId ? "left" : "right";
+  setSide(side, { hostId, profileId, path: o.path });
+}
+
+/** The same list of files, seen as another user of the server, or as oneself again. */
+export function seeAs(id: string, as: { user: string; via: "su" | "sudo" } | null) {
+  const t = find(id);
+  if (!t) return;
+  const pane: NewPane = { pane: { kind: "files", as: as ?? undefined }, hostId: t.hostId, profileId: t.profileId, keyId: t.keyId };
+  const side = sideOf(t);
+  if (side) return setSide(side, { ...pane, as: as ?? undefined });
+  openPane(pane, { to: id, dir: "row" });
+  closeTab(id);
 }
 
 /** Shows files or status beside the current terminal, or puts them away again. */
@@ -608,13 +650,13 @@ export async function connectHost(hostId: string, o: ConnectOptions = {}) {
   openPane({ pane: { kind: "shell" }, hostId, profileId, keyId: o.keyId });
 }
 
-/** Files or status in a tab of their own, or the one that is already open. */
-export function openFor(hostId: string, kind: "files" | "server") {
+/** The status of a host in a tab of its own, or in the one that is already open. */
+export function openStatus(hostId: string) {
   const host = get().snap?.hosts.find((h) => h.id === hostId);
   if (!host) return;
-  const there = get().tabs.find((t) => t.pane.kind === kind && t.hostId === hostId && t.state !== "ended");
+  const there = get().tabs.find((t) => t.pane.kind === "server" && t.hostId === hostId && t.state !== "ended");
   if (there) return showTab(there.id);
-  openPane({ pane: { kind }, hostId, profileId: host.defaultProfileId });
+  openPane({ pane: { kind: "server" }, hostId, profileId: host.defaultProfileId });
 }
 
 export const openLocal = () => openPane({ pane: { kind: "local" } });
@@ -647,14 +689,16 @@ export function closeTab(id: string) {
   set((s) => {
     const gone = s.tabs.find((t) => t.id === id);
     const at = s.groups.findIndex((g) => g.id === gone?.group);
-    if (!gone || at < 0) return s;
+    if (!gone) return s;
     const tabs = s.tabs.filter((t) => t.id !== id);
+    const drop = <T>(r: Record<string, T>) => Object.fromEntries(Object.entries(r).filter(([k]) => k !== id));
+    // A side of the Files page is not in any tab.
+    if (at < 0) return { tabs, transfers: drop(s.transfers), stats: drop(s.stats) };
     const order = panes(s.groups[at].layout);
     const layout = without(s.groups[at].layout, id);
     const i = order.indexOf(id);
     const next = order[i + 1] ?? order[i - 1];
     const groups: Group[] = layout ? s.groups.map((g, n) => (n === at ? { ...g, layout, front: g.front === id ? next : g.front, typeInAll: g.typeInAll && order.length > 2 } : g)) : s.groups.filter((_, n) => n !== at);
-    const drop = <T>(r: Record<string, T>) => Object.fromEntries(Object.entries(r).filter(([k]) => k !== id));
     return {
       tabs, groups, transfers: drop(s.transfers), stats: drop(s.stats),
       activeTab: s.activeTab !== id ? s.activeTab : layout ? next : (groups[Math.min(at, groups.length - 1)]?.front ?? null),

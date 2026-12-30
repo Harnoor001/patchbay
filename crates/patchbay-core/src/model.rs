@@ -128,6 +128,27 @@ impl Default for Line {
     }
 }
 
+/// How one user of a server becomes another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Via {
+    /// With the other user’s password.
+    #[default]
+    Su,
+    /// With one’s own.
+    Sudo,
+}
+
+/// Another user of the server, whose files have been opened from here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OtherUser {
+    pub name: String,
+    pub via: Via,
+    #[serde(default)]
+    pub has_saved_password: bool,
+}
+
 /// One way of reaching a host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -157,6 +178,8 @@ pub struct Profile {
     pub line: Line,
     #[serde(default)]
     pub has_saved_password: bool,
+    #[serde(default)]
+    pub users: Vec<OtherUser>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

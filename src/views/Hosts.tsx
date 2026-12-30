@@ -12,7 +12,7 @@ import { ipc } from "../lib/ipc";
 import { advice } from "../lib/keyAdvice";
 import { attempt, choose, liveHosts, refresh, set, tidy, useStore } from "../lib/store";
 import type { AuthMethod, Host, Key, Probe, Workspace } from "../lib/types";
-import { connectHost, openFor, tailOf } from "../terminal/sessions";
+import { connectHost, openFiles, openStatus, tailOf } from "../terminal/sessions";
 import { keyType } from "./Keys";
 
 const SHAPE: Record<Status, CursorState> = { connected: "live", connecting: "busy", failed: "failed", idle: "idle", never: "idle" };
@@ -175,8 +175,8 @@ function Details({ h, status, onOpen }: { h: Host; status: Status; onOpen: () =>
     <>
       <Acts>
         <Button tone="primary" onClick={onOpen}>{on ? "Show" : "Connect"}</Button>
-        <Button onClick={() => openFor(h.id, "files")}>Files</Button>
-        <Button onClick={() => openFor(h.id, "server")}>Status</Button>
+        <Button onClick={() => openFiles(h.id)}>Files</Button>
+        <Button onClick={() => openStatus(h.id)}>Status</Button>
         <MenuButton className="btn btn-plain" label={`More for ${h.name}`} right items={() => hostMenu(h)}>More</MenuButton>
       </Acts>
       {failed && (

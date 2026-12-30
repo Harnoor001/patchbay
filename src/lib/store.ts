@@ -1,19 +1,25 @@
 import { create } from "zustand";
 import { asError, ipc } from "./ipc";
 import type { Layout } from "./layout";
-import type { AppError, ConfigStatus, ConnectionInfo, ForwardStatus, Host, ImportCandidate, Probe, Question, Settings, Snapshot, Stage, Stats, Transfer, Workspace } from "./types";
+import type { AppError, ConfigStatus, ConnectionInfo, ForwardStatus, Host, ImportCandidate, Probe, Question, Settings, Snapshot, Stage, Stats, Transfer, Via, Workspace } from "./types";
 
-export type View = "hosts" | "keys" | "sessions" | "ports" | "commands" | "settings";
+export type View = "hosts" | "files" | "keys" | "sessions" | "ports" | "commands" | "settings";
 
 /** What a pane shows. The first three are terminals. */
-export type PaneKind = { kind: "shell" } | { kind: "local" } | { kind: "container"; id: string; name: string; logs: boolean } | { kind: "files" } | { kind: "server" };
+export type PaneKind = { kind: "shell" } | { kind: "local" } | { kind: "container"; id: string; name: string; logs: boolean } | { kind: "files"; as?: { user: string; via: Via } } | { kind: "server" };
+
+/** What to do about names that are already taken. */
+export type OnConflict = "ask" | "replace" | "keepBoth" | "skip";
+
+/** The two sides of the Files page. Each is a pane whose `group` is its side. */
+export type SideName = "left" | "right";
 
 /** One pane, and its connection. Panes that share a tab have the same `group`. */
 export interface Tab {
   id: string;
   group: string;
   pane: PaneKind;
-  /** Empty for a terminal on this computer. */
+  /** Empty for this computer. */
   hostId: string;
   profileId: string;
   /** Set when this connection uses a different key from the profile's own. */
@@ -37,6 +43,8 @@ export interface Tab {
   resting: boolean;
   /** Reconnecting by itself: how many tries so far, and when the next one is. Zero means now. */
   again: { tries: number; at: number } | null;
+  /** The folder a list of files shows, or is to begin with. */
+  path?: string;
   /** The cell where a program waits for the account's password, while Patchbay offers to enter it. */
   asks: { col: number; row: number; refused: boolean } | null;
 }
@@ -104,8 +112,14 @@ interface State {
   /** By purpose: `port:<id>`, `run:<run>:<host>` or `key:<host>`. */
   tasks: Record<string, Task>;
   runs: Run[];
-  /** Files are being dragged over the window. */
-  dragging: boolean;
+  /** Files being dragged: from one list to another, or from the Finder, which has no `from`. */
+  carrying: { from: string | null; names: string[]; x: number; y: number } | null;
+  /** The list they would land in, and the folder in it if they are over one. */
+  over: { tabId: string; folder: string | null } | null;
+  /** Some of what is being copied is already there. `go` carries on with the answer. */
+  clash: { names: string[]; folder: string; go: (how: OnConflict) => void } | null;
+  /** The list whose files someone wants to see as another user. */
+  switching: string | null;
   sheet: SheetState | null;
   palette: boolean;
   /** The theme in use, after "match system" is worked out. */
@@ -144,7 +158,10 @@ export const useStore = create<State>(() => ({
   stats: {},
   tasks: {},
   runs: [],
-  dragging: false,
+  carrying: null,
+  over: null,
+  clash: null,
+  switching: null,
   sheet: null,
   palette: false,
   look: "light",

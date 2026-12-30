@@ -2,7 +2,7 @@ import { ipc } from "../lib/ipc";
 import { hostsUsing } from "../lib/hosts";
 import { attempt, get, refresh, set, toast } from "../lib/store";
 import type { Host, Key } from "../lib/types";
-import { connectHost, openFor } from "../terminal/sessions";
+import { connectHost, openFiles, openStatus } from "../terminal/sessions";
 import { Cursor } from "./Cursor";
 import { ask } from "./Overlays";
 import type { MenuItem } from "./ui";
@@ -86,8 +86,8 @@ export function hostMenu(h: Host): MenuItem[] {
   }
   items.push({ label: "New session here", icon: "terminal", run: () => void connectHost(h.id, { app: "builtin", another: true }) });
   items.push(
-    { label: "Files", icon: "folder", run: () => openFor(h.id, "files") },
-    { label: "Server status", icon: "gauge", run: () => openFor(h.id, "server") },
+    { label: "Files", icon: "folder", run: () => openFiles(h.id) },
+    { label: "Server status", icon: "gauge", run: () => openStatus(h.id) },
     { label: "Run a command\u2026", icon: "commands", run: () => set({ runSheet: { name: "", command: "", hostIds: [h.id] } }) },
     { label: "New port\u2026", icon: "ports", run: () => set({ portSheet: { hostId: h.id } }) },
     "line",

@@ -6,6 +6,14 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends openssh
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends inetutils-telnetd openbsd-inetd vsftpd xrdp openssl && rm -rf /var/lib/apt/lists/*
 RUN mkdir -p /run/sshd /keys && useradd -m -s /bin/bash -G sudo tester && echo 'tester:correct horse' | chpasswd \
  && useradd -m -s /bin/bash locked && echo 'locked:nobody-knows' | chpasswd
+# For files as another user: root has a password, `picky` may use sudo but only in a terminal, and
+# `router` lives on a small box that has no SFTP, no scp and no stat.
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends busybox && rm -rf /var/lib/apt/lists/*
+RUN echo 'root:over the top' | chpasswd && useradd -m -s /bin/bash -G sudo picky && echo 'picky:hard to please' | chpasswd \
+ && echo 'Defaults:picky requiretty' > /etc/sudoers.d/picky && chmod 440 /etc/sudoers.d/picky \
+ && mkdir /opt/router && for a in sh ls cat readlink mkdir mv rm rmdir touch chmod wc find cp ln; do ln -s /bin/busybox /opt/router/$a; done \
+ && printf '#!/bin/busybox sh\nexport PATH=/opt/router\nexec /bin/busybox sh "$@"\n' > /usr/local/bin/routersh && chmod 755 /usr/local/bin/routersh \
+ && useradd -m -s /usr/local/bin/routersh router && echo 'router:small box' | chpasswd
 COPY fake-docker /usr/local/bin/docker
 COPY fake-nvidia-smi /usr/local/bin/nvidia-smi
 RUN chmod 755 /usr/local/bin/docker /usr/local/bin/nvidia-smi

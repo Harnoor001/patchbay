@@ -4,5 +4,15 @@
 <dict>
   <key>NSLocalNetworkUsageDescription</key>
   <string>Patchbay connects to the SSH servers you add, including those on your own network.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>Patchbay shows the files of this folder in its Files page, so that you can copy them to and from your servers.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Patchbay shows the files of this folder in its Files page, so that you can copy them to and from your servers.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>Patchbay shows the files of this folder in its Files page, so that you can copy them to and from your servers.</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>Patchbay shows the files of this disk in its Files page, so that you can copy them to and from your servers.</string>
+  <key>NSNetworkVolumesUsageDescription</key>
+  <string>Patchbay shows the files of this disk in its Files page, so that you can copy them to and from your servers.</string>
 </dict>
 </plist>

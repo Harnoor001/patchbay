@@ -36,6 +36,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         .item(
             &SubmenuBuilder::new(app, "View")
                 .item(&item("hosts", "Hosts", None)?)
+                .item(&item("copy", "Files", None)?)
                 .item(&item("keys", "SSH Keys", None)?)
                 .item(&item("ports", "Ports", None)?)
                 .item(&item("commands", "Commands", None)?)
@@ -59,7 +60,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
                 .item(&item("previous-pane", "Previous Pane", Some("Cmd+["))?)
                 .item(&item("type-in-all", "Type in All Panes", Some("Cmd+Alt+I"))?)
                 .separator()
-                .item(&item("files", "Files", Some("Cmd+Shift+F"))?)
+                .item(&item("files", "Files Beside the Terminal", Some("Cmd+Shift+F"))?)
                 .item(&item("server", "Server Status", Some("Cmd+Shift+I"))?)
                 .separator()
                 .item(&item("next-tab", "Next Session", Some("Cmd+Shift+]"))?)

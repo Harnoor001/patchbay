@@ -37,6 +37,10 @@ impl Platform for Fake {
     }
     fn can_prove_owner(&self) -> bool { true }
     fn prove_owner(&self, reason: &str) -> Later<bool> { self.confirm("owner", reason, "") }
+    fn discard(&self, paths: Vec<PathBuf>) -> Later<Result<()>> {
+        self.asked.lock().unwrap().push(format!("bin {paths:?}"));
+        Box::pin(async { Ok(()) })
+    }
     fn edit_text(&self, path: &Path) -> Result<()> {
         *OPENED.lock().unwrap() = Some(path.to_path_buf());
         Ok(())
@@ -133,6 +137,7 @@ impl Lab {
             advanced: Advanced { connect_timeout_secs: 8, ..Default::default() },
             proxy_command: String::new(),
             has_saved_password: false,
+            users: vec![],
         }
     }
 

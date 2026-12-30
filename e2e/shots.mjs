@@ -1,5 +1,5 @@
 // Pictures of every screen, in both themes, with believable data.
-import { writeFileSync, readFileSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { app, build, cleanup, launch, scratch, serve, sleep } from "./harness.mjs";
 
@@ -100,6 +100,35 @@ await Promise.all(
       await shot("server");
       await a.button("Status", foot).click();
     }
+    // Copying between this Mac and a server.
+    const here = join(a.home, "Documents/thesis/figures");
+    mkdirSync(join(here, "drafts"), { recursive: true });
+    for (const [f, n] of [["accuracy.pdf", 184_000], ["loss-curves.pdf", 96_000], ["overview.svg", 41_000], ["samples.png", 2_300_000], ["table-1.csv", 3_100]]) writeFileSync(join(here, f), Buffer.alloc(n));
+    await a.nav("Files");
+    const [left, right] = [page.locator(".side").nth(0), page.locator(".side").nth(1)];
+    const row = (side, n) => side.locator(".file", { hasText: n });
+    await row(left, "Documents").waitFor();
+    await shot("copying-start");
+    for (const n of ["Documents", "thesis", "figures"]) await row(left, n).dblclick();
+    await right.getByRole("button", { name: "Cloud Development Machine" }).click();
+    await row(right, "thesis").dblclick();
+    await row(right, "figures").waitFor();
+    await row(left, "accuracy.pdf").click();
+    await row(left, "samples.png").click({ modifiers: ["Shift"] });
+    const [from, to] = [await row(left, "loss-curves").boundingBox(), await row(right, "figures").boundingBox()];
+    await page.mouse.move(from.x + 60, from.y + 14);
+    await page.mouse.down();
+    await page.mouse.move(to.x + 150, to.y + 16, { steps: 8 });
+    await shot("copying");
+    await page.setViewportSize({ width: 820, height: 560 });
+    await page.mouse.move(560, 230, { steps: 2 });
+    await shot("copying-small");
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    await page.setViewportSize({ width: 1200, height: 780 });
+    await right.locator(".side-head button").click();
+    await shot("copying-menu");
+    await page.keyboard.press("Escape");
     await page.evaluate(async () => {
       const { engine } = window;
       const { hosts } = await engine("snapshot");

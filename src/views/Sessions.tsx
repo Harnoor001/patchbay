@@ -11,29 +11,29 @@ import { type Divider, panes, place } from "../lib/layout";
 import { type Group, type Tab, get, set, useStore } from "../lib/store";
 import type { Host, Snapshot } from "../lib/types";
 import {
-  closeTab, connectHost, eachSession, focusPane, isTerminal, link, openLocal, resizePanes, session, showTab, splitPane, terminalTheme, togglePane, typeInAll,
+  closeTab, connectHost, eachSession, focusPane, isTerminal, link, openLocal, resizePanes, session, showTab, sideOf, splitPane, terminalTheme, togglePane, typeInAll,
 } from "../terminal/sessions";
 import { terminalColours } from "../terminal/themes";
 import { Files } from "./Files";
 import { Server } from "./Server";
 
-function look(t: Tab, snap: Snapshot) {
+export function look(t: Tab, snap: Snapshot) {
   const host = snap.hosts.find((h) => h.id === t.hostId);
   const profile = host?.profiles.find((p) => p.id === t.profileId) ?? (host && defaultProfile(host));
   const keyId = t.keyId ?? (profile?.auth === "key" ? profile.keyId : null);
-  const place = t.pane.kind === "local" ? "This Mac" : (host?.name ?? "Deleted host");
+  const place = t.hostId ? (host?.name ?? "Deleted host") : "This Mac";
   return { host, profile, key: snap.keys.find((k) => k.id === keyId), place };
 }
 
 /** What a pane shows, when that is not simply a shell on the host. */
 function paneNote(t: Tab): string {
-  if (t.pane.kind === "files") return "Files";
+  if (t.pane.kind === "files") return t.pane.as ? `Files as ${t.pane.as.user}` : "Files";
   if (t.pane.kind === "server") return "Server";
   if (t.pane.kind === "container") return t.pane.logs ? `Log of ${t.pane.name}` : t.pane.name;
   return "";
 }
 
-const shape = (t: Tab): CursorState => (t.state === "connected" ? "live" : t.state === "connecting" || t.again ? "busy" : t.error ? "failed" : "idle");
+export const shape = (t: Tab): CursorState => (t.state === "connected" ? "live" : t.state === "connecting" || t.again ? "busy" : t.error ? "failed" : "idle");
 
 /** Closing a live terminal ends whatever is running in it, so that is confirmed first. */
 export function requestClose(ids: string[]) {
@@ -98,7 +98,7 @@ export function Sessions({ visible }: { visible: boolean }) {
   return (
     <div className="sessions" hidden={!visible}>
       <div ref={stage} className="stage" style={{ "--term-bg": terminalColours(terminal.palette, terminalTheme(terminal)).background } as CSSProperties}>
-        {tabs.map((t) => {
+        {tabs.filter((t) => !sideOf(t)).map((t) => {
           const box = placed?.boxes[t.id];
           return (
             <Pane
@@ -206,7 +206,6 @@ function Pane({ tab, on, mine, all, many, style }: PaneProps) {
   const snap = useStore((s) => s.snap)!;
   const { key, place } = look(tab, snap);
   const note = paneNote(tab);
-  const kept = tab.opened && !tab.prompts.length;
   return (
     <section
       className={cx("pane", !on && "pane-off", many && mine && "pane-mine", all && "pane-all")}
@@ -229,11 +228,18 @@ function Pane({ tab, on, mine, all, many, style }: PaneProps) {
       )}
       <div className="pane-body">
         {isTerminal(tab) ? <Term tab={tab} on={on} mine={mine} /> : tab.pane.kind === "files" ? <Files tab={tab} on={on} mine={mine} /> : <Server tab={tab} on={on} />}
-        {tab.state === "connecting" && (kept ? <Again tab={tab} /> : <Progress tab={tab} />)}
-        {tab.state === "ended" && !tab.resting && (kept ? <EndedStrip tab={tab} mine={mine} /> : <Failed tab={tab} mine={mine} />)}
+        <Link tab={tab} mine={mine} />
       </div>
     </section>
   );
+}
+
+/** What there is to say about the connection of a pane, over the pane itself. */
+export function Link({ tab, mine }: { tab: Tab; mine: boolean }) {
+  const kept = tab.opened && !tab.prompts.length;
+  if (tab.state === "connecting") return kept ? <Again tab={tab} /> : <Progress tab={tab} />;
+  if (tab.state === "ended" && !tab.resting) return kept ? <EndedStrip tab={tab} mine={mine} /> : <Failed tab={tab} mine={mine} />;
+  return null;
 }
 
 function Term({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean }) {
@@ -350,7 +356,7 @@ const hopNames = (tab: Tab, snap: Snapshot): string[] => {
 function Progress({ tab }: { tab: Tab }) {
   const snap = useStore((s) => s.snap)!;
   const { key, profile } = look(tab, snap);
-  if (tab.pane.kind === "local") return null;
+  if (!tab.hostId) return null;
   return (
     <div className="cover">
       <div className="cover-in">
@@ -391,7 +397,7 @@ function useClock(on: boolean) {
 
 function useFocusOnce(on: boolean) {
   const ref = useRef<HTMLButtonElement>(null);
-  const showing = useStore((s) => s.view === "sessions");
+  const showing = useStore((s) => s.view === "sessions" || s.view === "files");
   useEffect(() => {
     if (on && showing && !document.querySelector("dialog[open]")) ref.current?.focus();
   }, [on, showing]);

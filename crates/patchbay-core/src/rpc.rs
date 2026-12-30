@@ -10,13 +10,13 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::containers;
-use crate::core::{Core, unlock_error};
+use crate::core::{Core, Touch, unlock_error};
 use crate::error::{AppError, Code, Result};
 use crate::files;
 use crate::keys;
 use crate::model::*;
 use crate::secrets::{Secret, passphrase_account};
-use crate::session::files::OnConflict;
+use crate::session::files::{OnConflict, full_path, join, local_name};
 use crate::session::prompt::Answer;
 use crate::updates;
 use crate::validate;
@@ -189,6 +189,26 @@ struct Paths {
     /// Ask where to put them, instead of the Downloads folder.
     #[serde(default)]
     choose: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ForgetUser {
+    host_id: String,
+    profile_id: String,
+    user: String,
+}
+
+/// From one list of files into a folder of another.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Copy {
+    id: String,
+    paths: Vec<String>,
+    to: String,
+    dir: String,
+    #[serde(default)]
+    on_conflict: OnConflict,
 }
 
 #[derive(Deserialize)]
@@ -538,6 +558,11 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
             core.enter_password(&r.id, r.typed.map(crate::core::secret)).await?;
             Ok(Value::Null)
         }
+        "forget_user" => {
+            let r: ForgetUser = args(a)?;
+            core.forget_user(&r.host_id, &r.profile_id, &r.user)?;
+            Ok(Value::Null)
+        }
         "keep_password" => {
             let r: KeepPassword = args(a)?;
             core.keep_password(&r.id, r.keep)?;
@@ -580,12 +605,56 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
         }
         "files_rename" => {
             let r: Rename = args(a)?;
-            core.session_files(&r.id)?.rename(&r.dir, &r.from, &r.name).await?;
+            let files = core.session_files(&r.id)?;
+            if files.side.is_here() {
+                let (from, to) = (join(full_path(&r.dir)?, &r.from), join(&r.dir, &r.name));
+                core.agree_private([from.as_str(), to.as_str()], Touch::Change).await?;
+            }
+            files.rename(&r.dir, &r.from, &r.name).await?;
             Ok(Value::Null)
         }
         "files_delete" => {
             let r: Paths = args(a)?;
-            out(core.session_files(&r.id)?.delete(&r.paths).await?)
+            let files = core.session_files(&r.id)?;
+            if files.side.is_here() {
+                for p in &r.paths {
+                    full_path(p)?;
+                }
+                core.agree_private(r.paths.iter().map(String::as_str), Touch::Change).await?;
+                let n = r.paths.len();
+                core.platform.discard(r.paths.into_iter().map(Into::into).collect()).await?;
+                return out(n);
+            }
+            out(files.delete(&r.paths).await?)
+        }
+        "files_copy" => {
+            let r: Copy = args(a)?;
+            let (from, to) = (core.session_files(&r.id)?, core.session_files(&r.to)?);
+            if r.on_conflict == OnConflict::Ask {
+                let taken = to.conflicts(r.paths.iter().map(String::as_str), &r.dir).await?;
+                if !taken.is_empty() {
+                    return out(json!({ "conflicts": taken }));
+                }
+            }
+            if from.side.is_here() && !to.side.is_here() {
+                core.agree_private(r.paths.iter().map(String::as_str), Touch::Send(&to.side.name)).await?;
+            }
+            if to.side.is_here() {
+                // The names count as well: `.zshrc` in the home folder is as private as a folder there.
+                let there: Vec<String> = r.paths.iter().map(|p| join(&r.dir, &local_name(p.rsplit('/').next().unwrap_or_default()))).collect();
+                let who = if from.side.is_here() { "another folder" } else { &from.side.name };
+                core.agree_private(there.iter().map(String::as_str), Touch::Receive(who)).await?;
+            }
+            out(json!({ "transfer": from.copy_to(&to, r.paths, r.dir, r.on_conflict)? }))
+        }
+        "files_choose_folder" => out(core.platform.pick_folder().await.map(|p| p.display().to_string())),
+        "files_show" => {
+            let r: At = args(a)?;
+            if !core.session_files(&r.id)?.side.is_here() {
+                return Err(AppError::invalid("Only files on this computer can be shown in the Finder."));
+            }
+            core.platform.reveal(Path::new(full_path(&r.path.unwrap_or_default())?))?;
+            Ok(Value::Null)
         }
         "files_download" => {
             let r: Paths = args(a)?;
@@ -596,7 +665,7 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
             } else {
                 core.paths.home.join("Downloads")
             };
-            out(files.download(r.paths, into)?)
+            out(files.download(r.paths, &into)?)
         }
         "files_upload" => {
             let r: Upload = args(a)?;
@@ -613,13 +682,14 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
             };
             let paths = core.chosen.lock().unwrap().get(&token).cloned().ok_or_else(|| AppError::invalid("Choose the files again."))?;
             if r.on_conflict == OnConflict::Ask {
-                let taken = files.conflicts(&paths, &r.dir).await?;
+                let names: Vec<&str> = paths.iter().filter_map(|p| p.to_str()).collect();
+                let taken = files.conflicts(names, &r.dir).await?;
                 if !taken.is_empty() {
                     return out(json!({ "token": token, "conflicts": taken }));
                 }
             }
             core.chosen.lock().unwrap().remove(&token);
-            out(json!({ "transfer": files.upload(paths, r.dir, r.on_conflict)? }))
+            out(json!({ "transfer": files.upload(&paths, r.dir, r.on_conflict)? }))
         }
         "files_cancel" => {
             let r: OfTransfer = args(a)?;
