@@ -15,6 +15,7 @@ export interface Advanced {
   /** Keep the shell alive on the server between connections. */
   tmux: boolean;
   forwardAgent: boolean;
+  forwardX11: boolean;
 }
 
 export interface Profile {

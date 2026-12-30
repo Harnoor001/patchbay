@@ -28,7 +28,7 @@ serve() { # port hostkeys extra-options...
 }
 A="a/ed25519 a/ecdsa a/rsa"
 echo "Authorised test users only." > /etc/ssh/banner
-serve 2201 "$A" PasswordAuthentication=yes KbdInteractiveAuthentication=no Banner=/etc/ssh/banner
+serve 2201 "$A" PasswordAuthentication=yes KbdInteractiveAuthentication=no Banner=/etc/ssh/banner X11Forwarding=yes
 serve 2202 "$A" PasswordAuthentication=no KbdInteractiveAuthentication=yes PubkeyAuthentication=no
 serve 2203 "$A" PasswordAuthentication=yes KbdInteractiveAuthentication=no AuthenticationMethods=publickey,password
 serve 2204 "b/ed25519 b/rsa" PasswordAuthentication=yes KbdInteractiveAuthentication=no
@@ -38,6 +38,10 @@ for c in good:2207 other:2208 stale:2209; do
   k=/etc/ssh/${c%:*}/ed25519-cert.pub
   serve ${c#*:} "${c%:*}/ed25519" HostCertificate=$k TrustedUserCAKeys=/etc/ssh/ca.pub PasswordAuthentication=yes KbdInteractiveAuthentication=no
 done
+# A screen: an X server on 6087, published for X11 tests, and VNC on the inside with a password.
+xauth -q -f /etc/ssh/screen add :87 . 0123456789abcdef0123456789abcdef
+echo screen87 | vncpasswd -f > /etc/ssh/vnc && chmod 600 /etc/ssh/vnc
+Xvnc :87 -listen tcp -auth /etc/ssh/screen -geometry 640x480 -depth 24 -localhost -rfbport 5987 -SecurityTypes VncAuth -PasswordFile /etc/ssh/vnc -AlwaysShared >/dev/null 2>&1 &
 # A small web page on the inside, for port forwards.
 mkdir -p /srv/web && echo "hello from the inside" > /srv/web/index.html
 (cd /srv/web && exec python3 -m http.server 8099 --bind 127.0.0.1 >/dev/null 2>&1) &

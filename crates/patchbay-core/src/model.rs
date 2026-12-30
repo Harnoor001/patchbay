@@ -47,6 +47,8 @@ pub struct Advanced {
     pub tmux: bool,
     /// Let the server ask this computer's agent to sign.
     pub forward_agent: bool,
+    /// Show windows of programs that run on the server.
+    pub forward_x11: bool,
 }
 
 impl Default for Advanced {
@@ -59,6 +61,7 @@ impl Default for Advanced {
             env: Vec::new(),
             tmux: false,
             forward_agent: false,
+            forward_x11: false,
         }
     }
 }

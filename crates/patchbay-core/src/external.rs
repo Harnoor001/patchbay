@@ -77,6 +77,10 @@ pub fn config(hops: &[Hop], advanced: &Advanced, known_hosts: &Path) -> Result<S
             if advanced.forward_agent {
                 set("ForwardAgent", "yes");
             }
+            if advanced.forward_x11 {
+                set("ForwardX11", "yes");
+                set("ForwardX11Trusted", "yes");
+            }
             let run: Vec<&str> = advanced.startup_command.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
             if advanced.tmux {
                 // Attaching must not run the startup command again, so tmux only gets the shell.

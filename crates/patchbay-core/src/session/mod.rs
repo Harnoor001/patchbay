@@ -13,6 +13,7 @@ pub mod local;
 pub mod prompt;
 pub mod shell;
 pub mod stats;
+pub mod x11;
 
 use bytes::Bytes;
 use serde::Serialize;

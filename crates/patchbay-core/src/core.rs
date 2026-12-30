@@ -29,7 +29,7 @@ use crate::session::connect::{self, Connection, Hop, Identity};
 use crate::session::files::{self, Files};
 use crate::session::prompt::{Prompts, Ui};
 use crate::session::shell::{self, Backlog, Controls, End, Input, Start};
-use crate::session::{ConnectionInfo, Event, Sink, Stage, forward, install, local, stats};
+use crate::session::{ConnectionInfo, Event, Sink, Stage, forward, install, local, stats, x11};
 use crate::store::Store;
 use crate::validate;
 
@@ -103,6 +103,10 @@ pub trait Platform: Send + Sync {
     /// Puts a newer version in place and starts it. Comes back only if that did not work.
     fn update(&self, _version: String) -> Later<Result<()>> {
         Box::pin(async { Err(AppError::not_found("installed app")) })
+    }
+    /// Where programs on a server can show their windows.
+    fn display(&self) -> Option<x11::Display> {
+        x11::Display::from_env()
     }
     /// Other terminal apps on this computer that can open a connection.
     fn terminals(&self) -> Vec<TerminalApp> {
@@ -974,6 +978,12 @@ impl Core {
                 if advanced.forward_agent && matches!(purpose, Purpose::Shell) {
                     if let Some(socket) = &self.agent.socket {
                         conn.offer_agent(socket.clone());
+                    }
+                }
+                if advanced.forward_x11 && matches!(purpose, Purpose::Shell) {
+                    match self.platform.display() {
+                        Some(d) => conn.offer_display(d),
+                        None => sink.event(Event::Notice { message: "Windows from this server need XQuartz, which is free from xquartz.org. Install it, then log out of your Mac and back in.".into() }),
                     }
                 }
                 let start = match purpose {

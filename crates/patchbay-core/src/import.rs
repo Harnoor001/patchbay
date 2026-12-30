@@ -132,6 +132,7 @@ impl Core {
                 }
                 p.proxy_command = e.proxy_command.clone().unwrap_or_default();
                 p.advanced.forward_agent = e.forward_agent;
+                p.advanced.forward_x11 = e.forward_x11;
                 p.advanced.env = e.env.iter().map(|(name, value)| EnvVar { name: name.clone(), value: value.clone() }).collect();
                 h.updated_at = now_ms();
                 let host_id = h.id.clone();

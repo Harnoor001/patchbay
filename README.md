@@ -19,7 +19,7 @@ Everything stays on your Mac. There is no account, sync or analytics.
 - Name, address, username, port, tags, notes, workspaces and pinning
 - Instant search, and filters for tag, sign-in method and status
 - Several profiles for one server, such as direct, through a bastion, or as another user
-- Jump hosts, proxy commands, startup commands, environment variables and agent forwarding
+- Jump hosts, proxy commands, startup commands, environment variables, agent forwarding, and X11 forwarding with [XQuartz](https://www.xquartz.org)
 - Test a connection before saving it
 - Paste a whole `ssh user@host -p 2222 -J bastion` command and the form fills itself in
 
@@ -136,7 +136,7 @@ The tests make their own throwaway keys in `e2e/.run`, which git ignores. They n
 
 ## Not supported yet
 
-X11 forwarding, remote desktops (RDP, VNC), FTP, Telnet and serial ports. Config entries that use an unsupported option are imported with a note saying what was left out. Files can be dropped in from the Finder but not dragged out to it. Only macOS has been built and tested.
+Remote desktops (RDP, VNC), FTP, Telnet and serial ports. Config entries that use an unsupported option are imported with a note saying what was left out. Files can be dropped in from the Finder but not dragged out to it. Only macOS has been built and tested.
 
 ## Licence
 

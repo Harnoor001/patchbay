@@ -102,6 +102,9 @@ impl Platform for Fake {
         let done = self.note("updated-to", &version);
         Box::pin(async move { done })
     }
+    fn display(&self) -> Option<patchbay_core::session::x11::Display> {
+        None
+    }
     fn terminals(&self) -> Vec<TerminalApp> {
         [("com.googlecode.iterm2", "iTerm"), ("com.apple.Terminal", "Terminal")].map(|(id, name)| TerminalApp { id: id.into(), name: name.into() }).into()
     }

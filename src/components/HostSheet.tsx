@@ -13,7 +13,7 @@ import { Button, Dialog, Field, IconButton, MenuButton, SecretInput, Segmented, 
 
 const newProfile = (username: string, keyId: string | null): Profile => ({
   id: uid(), name: "Direct", hostname: "", port: 22, username, auth: keyId ? "key" : "password", keyId, jumps: [], proxyCommand: "", hasSavedPassword: false,
-  advanced: { connectTimeoutSecs: 15, keepaliveSecs: 30, term: "xterm-256color", startupCommand: "", env: [], tmux: false, forwardAgent: false },
+  advanced: { connectTimeoutSecs: 15, keepaliveSecs: 30, term: "xterm-256color", startupCommand: "", env: [], tmux: false, forwardAgent: false, forwardX11: false },
 });
 
 type Test = { state: "running"; id: string; stage: string; prompt: { id: string; question: Question } | null } | { state: "ok"; info: ConnectionInfo } | { state: "failed"; error: AppError };
@@ -245,6 +245,10 @@ function Form({ original, startOn }: { original: Host | null; startOn?: string }
                   <Check checked={p.advanced.forwardAgent} onChange={(forwardAgent) => editAdvanced({ forwardAgent })}>
                     Lend my SSH agent to this server
                     <small>Lets you go on to other servers from there. Anyone in charge of this server could use your keys while you are connected, so switch it on only where you trust them.</small>
+                  </Check>
+                  <Check checked={p.advanced.forwardX11} onChange={(forwardX11) => editAdvanced({ forwardX11 })}>
+                    Show windows of programs on this server
+                    <small>Plots, editors and other X11 programs open here, with the free XQuartz app. A program on the server can also see and use your other XQuartz windows while you are connected.</small>
                   </Check>
                 </div>
                 {!p.jumps.length && (
