@@ -9,7 +9,7 @@ import { isReport, memory, plainText, quote, size } from "./text";
 import type { Host, Profile } from "./types";
 
 const profile = (p: Partial<Profile>): Profile => ({
-  id: "p", name: "Direct", hostname: "h", port: 22, username: "u", auth: "key", keyId: null, jumps: [], proxyCommand: "", hasSavedPassword: false, users: [],
+  id: "p", name: "Direct", hostname: "h", port: 22, username: "u", auth: "key", keyId: null, jumps: [], proxyCommand: "", hasSavedPassword: false, hasSavedSudo: false, lastAddress: null, users: [],
   advanced: { connectTimeoutSecs: 15, keepaliveSecs: 30, term: "xterm", startupCommand: "", env: [], tmux: false, forwardAgent: false, forwardX11: false }, ...p,
 });
 const host = (h: Partial<Host>): Host => ({

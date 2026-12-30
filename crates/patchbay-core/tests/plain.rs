@@ -157,7 +157,8 @@ async fn a_serial_port_is_a_terminal() {
     drop(pair);
     let e = s.failed().await;
     assert!(e.code == Code::ConnectionLost && e.message.contains("unplugged"), "{e:?}");
-    let e = l.open(&h, silent).failed().await;
+    // Not the same name again: the system may have given it to another program by now.
+    let e = l.open(&l.host(port("/dev/cu.patchbay-is-not-there")), silent).failed().await;
     assert_eq!(e.code, Code::Unreachable, "{e:?}");
     // No other file can be opened this way.
     for bad in ["/etc/passwd", "/dev/disk0", "/dev/cu./../disk0", "/dev/random", ""] {

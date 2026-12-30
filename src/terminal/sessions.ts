@@ -66,6 +66,7 @@ class Writer {
 
 function purposeOf(p: PaneKind): Purpose {
   if (p.kind === "container") return { kind: "container", id: p.id, logs: p.logs };
+  if (p.kind === "database") return { kind: "database", id: p.id };
   if (p.kind === "files" && p.as) return { kind: "filesAs", ...p.as };
   return { kind: p.kind === "server" ? "stats" : p.kind };
 }
@@ -657,6 +658,20 @@ export function openStatus(hostId: string) {
   const there = get().tabs.find((t) => t.pane.kind === "server" && t.hostId === hostId && t.state !== "ended");
   if (there) return showTab(there.id);
   openPane({ pane: { kind: "server" }, hostId, profileId: host.defaultProfileId });
+}
+
+/** Connects to the server, runs the database's own client there and signs in. */
+export function openDatabase(id: string, o: { another?: boolean } = {}) {
+  const { snap, tabs } = get();
+  const d = snap?.databases.find((x) => x.id === id);
+  const host = snap?.hosts.find((h) => h.id === d?.hostId);
+  if (!d || !host) return;
+  const same = tabs.filter((t) => t.pane.kind === "database" && t.pane.id === id);
+  const open = same.find((t) => t.state !== "ended" || t.again);
+  if (open && !o.another) return showTab(open.id);
+  // One that has ended is in the way, unless there is something to read in it.
+  same.filter((t) => t.state === "ended" && (!t.opened || t.error)).forEach((t) => closeTab(t.id));
+  openPane({ pane: { kind: "database", id, name: d.name }, hostId: host.id, profileId: host.defaultProfileId });
 }
 
 export const openLocal = () => openPane({ pane: { kind: "local" } });

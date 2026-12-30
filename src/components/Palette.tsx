@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { KINDS } from "../lib/databases";
 import { address, byUse, filterHosts, NO_FILTERS, rank } from "../lib/hosts";
 import { ipc } from "../lib/ipc";
 import { attempt, go, saveSettings, set, toast, useStore } from "../lib/store";
 import { portKey, switchPort } from "../lib/tasks";
-import { closeTab, connectHost, isTerminal, openFiles, openLocal, openStatus, session, showTab } from "../terminal/sessions";
+import { closeTab, connectHost, isTerminal, openDatabase, openFiles, openLocal, openStatus, session, showTab } from "../terminal/sessions";
 import { Icon, type IconName } from "./Icon";
 import { Cursor } from "./Cursor";
 import { cx } from "./ui";
@@ -76,6 +77,10 @@ function Inner() {
       if (terminal) command(`Type ${c.name}`, "enter", () => (go("sessions"), session(terminal.id).insert(c.command)), "Type");
       command(`Run ${c.name} on hosts`, "commands", () => set({ runSheet: { name: c.name, command: c.command } }), "Choose");
     }
+    for (const d of snap.databases) {
+      const host = snap.hosts.find((h) => h.id === d.hostId)?.name;
+      command(`${d.name}, ${KINDS[d.kind].label} on ${host}`, "database", () => openDatabase(d.id), "Open");
+    }
     for (const f of snap.forwards) {
       const t = tasks[portKey(f.id)];
       const on = !!t && (t.state !== "ended" || !!t.again);
@@ -85,6 +90,7 @@ function Inner() {
     command("Terminal on this Mac", "laptop", () => void openLocal(), "Open");
     command("Ports", "ports", () => go("ports"));
     command("Commands", "commands", () => go("commands"));
+    command("New database", "database", () => set({ databaseSheet: {} }), "Open");
     command("New port", "ports", () => set({ portSheet: {} }), "Open");
     command("Run a command on several hosts", "commands", () => set({ runSheet: { name: "", command: "" } }), "Choose");
     command("Hosts", "hosts", () => go("hosts"));

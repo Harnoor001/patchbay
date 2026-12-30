@@ -12,7 +12,7 @@ use common::*;
 use patchbay_core::agent::Agent;
 use patchbay_core::core::{OpenRequest, Purpose};
 use patchbay_core::model::*;
-use patchbay_core::secrets::{password_account, secret_for_tests as secret};
+use patchbay_core::secrets::{database_account, password_account, sudo_account, secret_for_tests as secret};
 use patchbay_core::session::Event;
 use patchbay_core::session::files::{Kind, OnConflict, State, Transfer};
 use patchbay_core::session::prompt::{Answer, Question};
@@ -602,14 +602,20 @@ async fn a_terminal_on_this_computer() {
     let open = || l.request(OpenRequest { purpose: Purpose::Local, cols: 91, rows: 27, ..Default::default() }, true, silent);
     assert_eq!(open().failed().await.code, Code::NotAllowed);
     l.os.yes.store(true, Ordering::Relaxed);
+    // A shell with many plugins drops what is typed before it has started.
+    let ready = async |s: &Live| {
+        s.connected().await;
+        let since = std::time::Instant::now();
+        s.until("the shell", |_, t| (t.contains("[?2004h") || (!t.is_empty() && since.elapsed() > Duration::from_secs(4))).then_some(())).await;
+    };
     let s = open();
-    s.connected().await;
+    ready(&s).await;
     s.type_in("stty size; echo \"$TERM in $PWD\"; exec sh -c 'echo local-$((9*9)); exit 6'\n").await;
     s.sees("27 91").await;
     s.sees("local-81").await;
     assert_eq!(s.closed().await, (Some(6), false));
     let s = open();
-    s.connected().await;
+    ready(&s).await;
     s.type_in("echo pid-$$-\n").await;
     let pid = s.until("pid", |_, t| t.split("pid-").skip(1).filter_map(|x| x.split_once('-')).map(|x| x.0.to_string()).find(|x| x.parse::<u32>().is_ok())).await;
     l.core.close_session(&s.id);
@@ -629,13 +635,17 @@ async fn a_backup_moves_to_another_computer() {
     a.core.save_host(inner.clone(), [(inner.profiles[0].id.clone(), secret("hunter2 hunter2"))].into()).unwrap();
     rpc::call(&a.core, "save_forward", json!({ "hostId": gate.id, "listenPort": 8080, "targetPort": 80 })).await.unwrap();
     rpc::call(&a.core, "save_command", json!({ "name": "", "command": "uptime" })).await.unwrap();
+    let sudo = [(gate.profiles[0].id.clone(), secret("root of all"))].into();
+    a.core.save_host_with(gate.clone(), Default::default(), sudo).unwrap();
+    let shop = SavedDatabase { host_id: gate.id.clone(), kind: DbKind::Postgres, username: "app".into(), database: "shop".into(), ..Default::default() };
+    let shop = a.core.save_database(shop, Some(secret("pg secret"))).unwrap();
     let file: PathBuf = a.core.paths.home.join("b.patchbay");
     *a.os.save_to.lock().unwrap() = Some(file.clone());
     a.os.yes.store(true, Ordering::Relaxed);
     assert!(a.core.make_backup(secret("short"), true).await.is_err());
     a.core.make_backup(secret("a long passphrase"), true).await.unwrap().unwrap();
     let bytes = std::fs::read(&file).unwrap();
-    for word in ["hunter2", "tester", "PRIVATE", "uptime"] {
+    for word in ["hunter2", "tester", "PRIVATE", "uptime", "root of all", "pg secret"] {
         assert!(!bytes.windows(word.len()).any(|w| w == word.as_bytes()), "{word} is readable");
     }
 
@@ -643,7 +653,7 @@ async fn a_backup_moves_to_another_computer() {
     let b = lab();
     assert!(b.core.restore_backup(&file, secret("a wrong passphrase")).await.is_err());
     let done = b.core.restore_backup(&file, secret("a long passphrase")).await.unwrap();
-    assert_eq!((done.hosts, done.kept, done.commands, done.passwords), (2, 0, 1, 1), "{done:?}");
+    assert_eq!((done.hosts, done.kept, done.commands, done.passwords), (2, 0, 1, 3), "{done:?}");
     assert_eq!(done.missing_keys, Vec::<String>::new());
     let db = b.core.store.read(|db| (db.hosts.clone(), db.forwards.len(), db.keys.len()));
     assert_eq!((db.1, db.2), (1, a.core.store.read(|db| db.keys.len())), "keys are matched, not doubled");
@@ -651,13 +661,19 @@ async fn a_backup_moves_to_another_computer() {
     assert_eq!(g.profiles[0].key_id, b.key("locked_ed25519"));
     let saved = b.core.secrets.get(&password_account(&inner.id, &inner.profiles[0].id)).unwrap();
     assert_eq!(saved.unwrap().as_str(), "hunter2 hunter2");
+    let at = |account: String| b.core.secrets.get(&account).unwrap().map(|s| s.to_string());
+    assert!(g.profiles[0].has_saved_sudo && at(sudo_account(&gate.id, &g.profiles[0].id)).as_deref() == Some("root of all"));
+    assert_eq!(b.core.store.read(|db| db.databases.clone()), std::slice::from_ref(&shop));
+    assert_eq!(at(database_account(&shop.id)).as_deref(), Some("pg secret"));
     // Twice changes nothing.
     let done = b.core.restore_backup(&file, secret("a long passphrase")).await.unwrap();
     assert_eq!((done.hosts, done.kept, done.commands), (0, 2, 0));
+    assert_eq!(b.core.store.read(|db| db.databases.len()), 1);
     // Without the passwords, there are none in it.
     a.core.make_backup(secret("a long passphrase"), false).await.unwrap();
     let c = lab();
     let done = c.core.restore_backup(&file, secret("a long passphrase")).await.unwrap();
-    assert!(done.passwords == 0 && c.core.store.read(|db| !db.hosts.iter().any(|h| h.profiles[0].has_saved_password)));
+    assert!(done.passwords == 0 && c.core.store.read(|db| !db.hosts.iter().any(|h| h.profiles[0].has_saved_password || h.profiles[0].has_saved_sudo)));
+    assert!(c.core.store.read(|db| db.databases.len() == 1 && !db.databases[0].has_saved_password));
     assert!(Path::new(&file).exists());
 }

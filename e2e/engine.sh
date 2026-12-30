@@ -1,5 +1,6 @@
 #!/bin/bash
-# Runs every engine test at once, against the throwaway server from sshd/up.sh. About half a minute
+# Runs every engine test at once, against the throwaway servers from sshd/up.sh and
+# databases/up.sh. The test for Cassandra is left out if that one is not running. About half a minute
 # once built. Set KEYCHAIN=1 to include the test that writes to the real login keychain.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -11,6 +12,7 @@ one() {
 }
 one patchbay_core & one keys & one config_import &
 one features --include-ignored & one live --ignored & one plain --include-ignored & one copies --include-ignored &
+one databases --include-ignored $(docker ps -q --filter name=patchbay-test-cassandra | grep -q . || echo --skip cassandra) &
 [ -z "${KEYCHAIN:-}" ] || one keychain --ignored &
 wait
 for f in "$OUT"/*; do

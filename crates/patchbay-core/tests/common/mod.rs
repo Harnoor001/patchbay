@@ -137,6 +137,8 @@ impl Lab {
             advanced: Advanced { connect_timeout_secs: 8, ..Default::default() },
             proxy_command: String::new(),
             has_saved_password: false,
+            has_saved_sudo: false,
+            last_address: None,
             users: vec![],
         }
     }

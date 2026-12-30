@@ -41,6 +41,17 @@ struct SaveHost {
     host: Host,
     #[serde(default)]
     passwords: HashMap<String, Secret>,
+    /// For sudo, where it wants another password than the one for signing in.
+    #[serde(default)]
+    sudo: HashMap<String, Secret>,
+}
+
+#[derive(Deserialize)]
+struct SaveDatabase {
+    database: SavedDatabase,
+    /// An empty one forgets what is saved.
+    #[serde(default)]
+    password: Option<Secret>,
 }
 
 #[derive(Deserialize)]
@@ -317,7 +328,7 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
         // ---- hosts ----
         "save_host" => {
             let r: SaveHost = args(a)?;
-            out(core.save_host(r.host, r.passwords)?)
+            out(core.save_host_with(r.host, r.passwords, r.sudo)?)
         }
         "patch_host" => {
             let r: PatchHost = args(a)?;
@@ -743,6 +754,21 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
                 db.forwards.retain(|f| f.id != id);
                 Ok(Value::Null)
             })
+        }
+        "save_database" => {
+            let r: SaveDatabase = args(a)?;
+            out(core.save_database(r.database, r.password)?)
+        }
+        "delete_database" => {
+            core.delete_database(&args::<Id>(a)?.id)?;
+            Ok(Value::Null)
+        }
+        // These two ask for Touch ID or the login password every time.
+        "show_password" => out(core.reveal(&args(a)?).await?.as_str()),
+        "copy_password" => {
+            let password = core.reveal(&args(a)?).await?;
+            core.platform.copy_secret(&password)?;
+            Ok(Value::Null)
         }
         "save_command" => {
             let mut c: SavedCommand = args(a)?;

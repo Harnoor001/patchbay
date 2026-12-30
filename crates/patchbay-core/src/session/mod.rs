@@ -51,6 +51,8 @@ pub struct ConnectionInfo {
     /// For example "key lab_dgx" or "password".
     pub signed_in_with: String,
     pub hops: usize,
+    /// The IP address its name led to. Not known when another machine is in between.
+    pub address: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -6,6 +6,7 @@ pub mod agent;
 pub mod backup;
 pub mod containers;
 pub mod core;
+pub mod databases;
 pub mod error;
 pub mod external;
 pub mod files;

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { Databases, Secret } from "../components/Databases";
 import type { CursorState } from "../components/Cursor";
 import { Icon } from "../components/Icon";
 import { ask } from "../components/Overlays";
@@ -193,12 +194,19 @@ function Details({ h, status, onOpen }: { h: Host; status: Status; onOpen: () =>
           {p.jumps.length > 0 && <small>Through {list(p.jumps.map((j) => (j.kind === "host" ? (hosts.find((x) => x.id === j.hostId)?.name ?? "a deleted host") : j.hostname)))}</small>}
           {p.proxyCommand && <small>Through a proxy command</small>}
         </Fact>
+        {p.lastAddress && p.lastAddress !== p.hostname && <Fact name="IP"><code>{p.lastAddress}</code></Fact>}
         <Fact name={p.auth === "key" ? "Key" : "Sign-in"}>
           <MenuButton className={cx("fact-btn", missing && "bad")} label={`Sign-in for ${h.name}`} items={() => keyMenu(h)}>
             {name} <Icon name="down" size={13} />
           </MenuButton>
           {key && <small>{keyType(key)}, {tidy(key.privatePath ?? key.publicPath) || "in the SSH agent"}</small>}
           {missing && key && <small className="bad">The private key is not on this Mac.</small>}
+        </Fact>
+        <Fact name="Password">
+          {p.hasSavedPassword ? <Secret what={{ of: "login", hostId: h.id, profileId: p.id }} name={`password of ${h.name}`} /> : <Add h={h} />}
+        </Fact>
+        <Fact name="Sudo">
+          {p.hasSavedSudo ? <Secret what={{ of: "sudo", hostId: h.id, profileId: p.id }} name={`sudo password of ${h.name}`} /> : p.hasSavedPassword ? "Same password" : <Add h={h} />}
         </Fact>
         {h.profiles.length > 1 && (
           <Fact name="Profile">
@@ -213,6 +221,7 @@ function Details({ h, status, onOpen }: { h: Host; status: Status; onOpen: () =>
         {h.tags.length > 0 && <Fact name="Tags">{h.tags.join(", ")}</Fact>}
         {h.notes && <Fact name="Notes"><span className="server-text">{h.notes}</span></Fact>}
       </Facts>
+      <Databases h={h} />
       {status === "connected" && <Peek hostId={h.id} name={h.name} onOpen={onOpen} />}
       {past.length > 0 && (
         <section>
@@ -230,6 +239,8 @@ function Details({ h, status, onOpen }: { h: Host; status: Status; onOpen: () =>
     </>
   );
 }
+
+const Add = ({ h }: { h: Host }) => <button type="button" className="fact-btn" onClick={() => set({ sheet: { host: h, passwords: true } })}>Not saved</button>;
 
 function Since({ at }: { at: number }) {
   const [, tick] = useState(0);

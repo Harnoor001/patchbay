@@ -178,6 +178,12 @@ pub struct Profile {
     pub line: Line,
     #[serde(default)]
     pub has_saved_password: bool,
+    /// A password for sudo that is not the one for signing in.
+    #[serde(default)]
+    pub has_saved_sudo: bool,
+    /// The IP address its name led to the last time.
+    #[serde(default)]
+    pub last_address: Option<String>,
     #[serde(default)]
     pub users: Vec<OtherUser>,
 }
@@ -281,6 +287,53 @@ pub struct Forward {
     /// Read from ~/.ssh/config, so a later import may replace it.
     #[serde(default)]
     pub from_config: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DbKind {
+    /// MariaDB too.
+    #[default]
+    Mysql,
+    Postgres,
+    Mongodb,
+    Cassandra,
+    Redis,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DbSignIn {
+    #[default]
+    Password,
+    /// As a user of the server, such as root or postgres, through sudo.
+    System,
+    None,
+}
+
+/// A database that a server can open.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SavedDatabase {
+    pub id: String,
+    pub host_id: String,
+    pub name: String,
+    pub kind: DbKind,
+    /// As seen from the server, so usually localhost.
+    pub host: String,
+    /// 0 stands for the usual one.
+    pub port: u16,
+    pub username: String,
+    pub database: String,
+    /// MongoDB: where the user was made.
+    pub auth_database: String,
+    pub tls: bool,
+    pub sign_in: DbSignIn,
+    /// The user of the server for `DbSignIn::System`.
+    pub run_as: String,
+    /// The Docker or Podman container it runs in, if it does.
+    pub container: String,
+    pub has_saved_password: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -436,6 +489,7 @@ pub struct Database {
     pub first_import_done: bool,
     pub forwards: Vec<Forward>,
     pub commands: Vec<SavedCommand>,
+    pub databases: Vec<SavedDatabase>,
     /// `ProxyCommand` programs the user has agreed to run on this computer.
     pub approved_programs: Vec<String>,
     pub open_tabs: Vec<OpenTab>,
@@ -454,6 +508,7 @@ impl Default for Database {
             first_import_done: false,
             forwards: vec![],
             commands: vec![],
+            databases: vec![],
             approved_programs: vec![],
             open_tabs: vec![],
         }

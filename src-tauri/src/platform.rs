@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use patchbay_core::core::{Core, Later, Platform, TerminalApp};
 use patchbay_core::error::{AppError, Code, Result};
@@ -12,6 +13,7 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, FilePath};
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::oneshot;
+use zeroize::Zeroizing;
 
 use crate::failed;
 
@@ -164,6 +166,23 @@ impl Platform for Desktop {
         self.0.clipboard().write_text(text).map_err(|_| failed("Copying"))
     }
 
+    fn copy_secret(&self, text: &str) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            let (app, text) = (self.0.clone(), Zeroizing::new(text.to_owned()));
+            let on_main = move || {
+                let copy = mac::copy_secret(&text);
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    let _ = app.run_on_main_thread(move || mac::forget_copy(copy));
+                });
+            };
+            self.0.run_on_main_thread(on_main).map_err(|_| failed("Copying"))
+        }
+        #[cfg(not(target_os = "macos"))]
+        self.copy_text(text)
+    }
+
     fn read_text(&self) -> Result<String> {
         // An empty clipboard, or one with a picture on it, is simply nothing to paste.
         Ok(self.0.clipboard().read_text().unwrap_or_default())
@@ -262,7 +281,7 @@ mod mac {
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, Bool};
     use objc2::{AnyThread, MainThreadMarker};
-    use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSModalResponse, NSSharingServicePicker, NSView, NSWindow, NSWorkspace};
+    use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSModalResponse, NSPasteboard, NSPasteboardTypeString, NSSharingServicePicker, NSView, NSWindow, NSWorkspace};
     use objc2_foundation::{NSArray, NSError, NSFileManager, NSPoint, NSRect, NSRectEdge, NSSize, NSString, NSURL};
     use objc2_local_authentication::{LAContext, LAPolicy};
     use tauri::WebviewWindow;
@@ -275,6 +294,27 @@ mod mac {
 
     pub fn installed(bundle_id: &str) -> bool {
         NSWorkspace::sharedWorkspace().URLForApplicationWithBundleIdentifier(&NSString::from_str(bundle_id)).is_some()
+    }
+
+    /// Copies a password. The two marks ask clipboard histories to leave it out (nspasteboard.org).
+    /// Returns the number of this copy.
+    pub fn copy_secret(text: &str) -> isize {
+        let board = NSPasteboard::generalPasteboard();
+        board.clearContents();
+        // SAFETY: a constant that AppKit exports.
+        board.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
+        for mark in ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType"] {
+            board.setString_forType(&NSString::from_str(""), &NSString::from_str(mark));
+        }
+        board.changeCount()
+    }
+
+    /// Empties the clipboard, unless something else has been copied since.
+    pub fn forget_copy(copy: isize) {
+        let board = NSPasteboard::generalPasteboard();
+        if board.changeCount() == copy {
+            board.clearContents();
+        }
     }
 
     /// A sheet on the window. Return does nothing, because it may be on its way to a terminal.

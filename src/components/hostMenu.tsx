@@ -2,7 +2,7 @@ import { ipc } from "../lib/ipc";
 import { hostsUsing } from "../lib/hosts";
 import { attempt, get, refresh, set, toast } from "../lib/store";
 import type { Host, Key } from "../lib/types";
-import { connectHost, openFiles, openStatus } from "../terminal/sessions";
+import { connectHost, openDatabase, openFiles, openStatus } from "../terminal/sessions";
 import { Cursor } from "./Cursor";
 import { ask } from "./Overlays";
 import type { MenuItem } from "./ui";
@@ -57,7 +57,7 @@ export function deleteHost(h: Host) {
     title: `Delete ${h.name}?`,
     body: (
       <>
-        <p>This removes the host, its {h.profiles.length > 1 ? `${h.profiles.length} profiles` : "profile"}, notes and any saved password from Patchbay.</p>
+        <p>This removes the host, its {h.profiles.length > 1 ? `${h.profiles.length} profiles` : "profile"}, notes, databases and saved passwords from Patchbay.</p>
         <p>The server itself, your key files and ~/.ssh/config are not changed.</p>
       </>
     ),
@@ -90,6 +90,9 @@ export function hostMenu(h: Host): MenuItem[] {
     { label: "Server status", icon: "gauge", run: () => openStatus(h.id) },
     { label: "Run a command\u2026", icon: "commands", run: () => set({ runSheet: { name: "", command: "", hostIds: [h.id] } }) },
     { label: "New port\u2026", icon: "ports", run: () => set({ portSheet: { hostId: h.id } }) },
+    "line",
+    ...snap!.databases.filter((d) => d.hostId === h.id).map((d): MenuItem => ({ label: `Open ${d.name}`, icon: "database", run: () => openDatabase(d.id) })),
+    { label: "New database\u2026", icon: "database", run: () => set({ databaseSheet: { hostId: h.id } }) },
     "line",
   );
   for (const t of terminals.filter((t) => t.id !== settings.openIn)) {

@@ -1,0 +1,15 @@
+name: patchbay-databases
+services:
+  server:
+    build: .
+    container_name: patchbay-test-databases
+    init: true
+    volumes: ["../.run/keys:/keys:ro"]
+    ports: ["127.0.0.1:2401:2401"]
+  # Takes a gigabyte and a minute to start, so only with `--profile cassandra`.
+  ring:
+    image: cassandra:4.1
+    container_name: patchbay-test-cassandra
+    profiles: [cassandra]
+    environment: { MAX_HEAP_SIZE: 512M, HEAP_NEWSIZE: 100M, JVM_EXTRA_OPTS: "-Dcassandra.skip_wait_for_gossip_to_settle=0 -Dcassandra.initial_token=0" }
+    command: ["bash", "-c", "sed -i 's/^authenticator:.*/authenticator: PasswordAuthenticator/' /etc/cassandra/cassandra.yaml; exec docker-entrypoint.sh cassandra -f"]

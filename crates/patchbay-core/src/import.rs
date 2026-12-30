@@ -173,6 +173,8 @@ fn new_host(e: &ConfigEntry) -> Host {
         advanced: Advanced::default(),
         line: Line::default(),
         has_saved_password: false,
+        has_saved_sudo: false,
+        last_address: None,
         users: vec![],
     };
     Host {

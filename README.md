@@ -25,6 +25,14 @@ Everything stays on your Mac. There is no account, sync or analytics.
 - Test a connection before saving it
 - Paste a whole `ssh user@host -p 2222 -J bastion` command and the form fills itself in
 
+- See what each server has in one place: its IP address, key, saved password, sudo password and databases
+
+**Databases**
+- Open MySQL, MariaDB, PostgreSQL, MongoDB, Cassandra or Redis on a server with one click. Patchbay connects, starts the client that is installed there and signs in
+- With a username and password, or as a user of the server such as `root` or `postgres` through `sudo`
+- Inside a Docker or Podman container, or on another machine that only the server can reach
+- Or open its port on your Mac, for the database app you like
+
 **SSH keys**
 - Finds the keys in `~/.ssh` and shows type, fingerprint and every server each one opens
 - Points out missing halves, mismatched pairs and files other accounts can read
@@ -60,7 +68,7 @@ Everything stays on your Mac. There is no account, sync or analytics.
 - See processor, memory, disk and GPU use as it changes, and open a shell in a Docker or Podman container
 
 **Protection**
-- Touch ID before a saved password is used
+- Touch ID before a saved password is used, if you like, and always before one is shown or copied
 - Encrypted backups, which never contain private keys
 - Trust a certificate authority once, and every server it vouches for is known
 
@@ -160,12 +168,14 @@ npm run app                       # run it with live reload
 npm test                          # parsing, search, layout, formatting
 
 e2e/sshd/up.sh                    # throwaway SSH server in Docker, local only
-e2e/engine.sh                     # every engine test, most of them against that server
+e2e/databases/up.sh cassandra     # another one with real databases on it, about 2 GB
+e2e/engine.sh                     # every engine test, most of them against those servers
 cargo build -p patchbay-bridge
 npx playwright-core install webkit
 npm run test:ui                   # the real interface against that server, headless
 npm run test:app                  # a session inside the real app window
 docker compose -f e2e/sshd/compose.yml down
+docker compose -f e2e/databases/compose.yml --profile cassandra down
 ```
 
 The tests make their own throwaway keys in `e2e/.run`, which git ignores. They never touch `~/.ssh`.

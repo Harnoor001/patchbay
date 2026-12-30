@@ -5,8 +5,8 @@ import type { AppError, ConfigStatus, ConnectionInfo, ForwardStatus, Host, Impor
 
 export type View = "hosts" | "files" | "keys" | "sessions" | "ports" | "commands" | "settings";
 
-/** What a pane shows. The first three are terminals. */
-export type PaneKind = { kind: "shell" } | { kind: "local" } | { kind: "container"; id: string; name: string; logs: boolean } | { kind: "files"; as?: { user: string; via: Via } } | { kind: "server" };
+/** What a pane shows. All but files and server are terminals. */
+export type PaneKind = { kind: "shell" } | { kind: "local" } | { kind: "container"; id: string; name: string; logs: boolean } | { kind: "database"; id: string; name: string } | { kind: "files"; as?: { user: string; via: Via } } | { kind: "server" };
 
 /** What to do about names that are already taken. */
 export type OnConflict = "ask" | "replace" | "keepBoth" | "skip";
@@ -96,6 +96,8 @@ export interface SheetState {
   host: Host | null;
   /** Start on this profile. */
   profileId?: string;
+  /** Show the part with the passwords. */
+  passwords?: boolean;
 }
 
 interface State {
@@ -140,6 +142,8 @@ interface State {
   replacing: string | null;
   /** A port being added or changed. */
   portSheet: { id?: string; hostId?: string } | null;
+  /** A database being added or changed. */
+  databaseSheet: { id?: string; hostId?: string } | null;
   commandSheet: { id?: string; command?: string } | null;
   /** Choosing where to run a command. */
   runSheet: { name: string; command: string; hostIds?: string[] } | null;
@@ -176,6 +180,7 @@ export const useStore = create<State>(() => ({
   installing: null,
   replacing: null,
   portSheet: null,
+  databaseSheet: null,
   commandSheet: null,
   runSheet: null,
   toasts: [],

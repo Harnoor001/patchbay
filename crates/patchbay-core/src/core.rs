@@ -18,12 +18,13 @@ use zeroize::Zeroizing;
 
 use crate::agent::Agent;
 use crate::containers;
+use crate::databases;
 use crate::error::{AppError, Code, Result};
 use crate::external;
 use crate::keys::{self, KeyView};
 use crate::known_hosts::KnownHosts;
 use crate::model::*;
-use crate::secrets::{Secret, SecretStore, passphrase_account, password_account, profile_accounts, user_account};
+use crate::secrets::{Secret, SecretStore, database_account, passphrase_account, password_account, profile_accounts, sudo_account, user_account};
 use crate::session::auth::{AuthContext, Gate, SavedFlags};
 use crate::session::connect::{self, Connection, Hop, Identity};
 use crate::session::files::{self, Files};
@@ -92,6 +93,10 @@ pub trait Platform: Send + Sync {
         Err(AppError::not_found("text editor"))
     }
     fn copy_text(&self, text: &str) -> Result<()>;
+    /// The same for a password: clipboard histories are asked to skip it, and it is gone after a minute.
+    fn copy_secret(&self, text: &str) -> Result<()> {
+        self.copy_text(text)
+    }
     fn read_text(&self) -> Result<String>;
     /// Opens the share sheet. `at` is where the button is, in window coordinates.
     fn share_text(&self, text: &str, at: (f64, f64)) -> Result<()>;
@@ -148,6 +153,8 @@ pub struct Core {
     /// Held while a system dialog is open, so the same question is never asked twice at once.
     asking: tokio::sync::Mutex<()>,
     owner_seen: Mutex<Option<Instant>>,
+    /// Saved passwords that were turned down, so the user is asked instead the next time.
+    turned_down: Mutex<HashSet<String>>,
 }
 
 /// How long one Touch ID check counts for.
@@ -169,6 +176,7 @@ pub struct Snapshot {
     pub terminals: Vec<TerminalApp>,
     pub forwards: Vec<Forward>,
     pub commands: Vec<SavedCommand>,
+    pub databases: Vec<SavedDatabase>,
     pub approved_programs: Vec<String>,
     pub open_tabs: Vec<OpenTab>,
     pub ssh_dir: String,
@@ -199,6 +207,8 @@ pub enum Purpose {
     /// The files of a server the way another of its users sees them, such as root.
     FilesAs { user: String, via: Via },
     Stats,
+    /// A saved database, in its own client on the server.
+    Database { id: String },
     Forward { id: String },
     /// Puts a key on the server, proves that it works, then uses it for this host.
     Install {
@@ -328,6 +338,7 @@ impl Core {
             links: Mutex::default(),
             asking: tokio::sync::Mutex::default(),
             owner_seen: Mutex::default(),
+            turned_down: Mutex::default(),
         });
         files::tidy_edits(&core.edit_dir());
         // A crash or power cut leaves entries that never ended. Close them.
@@ -360,6 +371,7 @@ impl Core {
             terminals: self.platform.terminals(),
             forwards: db.forwards.clone(),
             commands: db.commands.clone(),
+            databases: db.databases.clone(),
             approved_programs: db.approved_programs.clone(),
             open_tabs: db.open_tabs.clone(),
             ssh_dir: self.paths.ssh_dir.display().to_string(),
@@ -396,7 +408,12 @@ impl Core {
 
     /// Creates or updates a host. `passwords` maps a profile id to a password to save, or to an
     /// empty string to forget the saved one.
-    pub fn save_host(&self, mut draft: Host, passwords: HashMap<String, Secret>) -> Result<Host> {
+    pub fn save_host(&self, draft: Host, passwords: HashMap<String, Secret>) -> Result<Host> {
+        self.save_host_with(draft, passwords, HashMap::new())
+    }
+
+    /// The passwords are by profile. An empty one forgets what is saved.
+    pub fn save_host_with(&self, mut draft: Host, passwords: HashMap<String, Secret>, sudo: HashMap<String, Secret>) -> Result<Host> {
         validate::host(&mut draft)?;
         let mut seen = HashSet::new();
         for p in &mut draft.profiles {
@@ -431,17 +448,23 @@ impl Core {
             let before = old.as_ref().and_then(|o| o.profiles.iter().find(|x| x.id == p.id));
             p.has_saved_password = before.is_some_and(|x| x.has_saved_password);
             p.users = before.map(|x| x.users.clone()).unwrap_or_default();
-            let account = password_account(&draft.id, &p.id);
-            match passwords.get(&p.id) {
-                Some(s) if s.is_empty() => {
-                    self.secrets.delete(&account)?;
-                    p.has_saved_password = false;
+            p.has_saved_sudo = before.is_some_and(|x| x.has_saved_sudo);
+            p.last_address = before.filter(|x| x.hostname == p.hostname).and_then(|x| x.last_address.clone());
+            for (given, account, saved) in [
+                (passwords.get(&p.id), password_account(&draft.id, &p.id), &mut p.has_saved_password),
+                (sudo.get(&p.id), sudo_account(&draft.id, &p.id), &mut p.has_saved_sudo),
+            ] {
+                match given {
+                    Some(s) if s.is_empty() => {
+                        self.secrets.delete(&account)?;
+                        *saved = false;
+                    }
+                    Some(s) => {
+                        self.secrets.set(&account, s)?;
+                        *saved = true;
+                    }
+                    None => {}
                 }
-                Some(s) => {
-                    self.secrets.set(&account, s)?;
-                    p.has_saved_password = true;
-                }
-                None => {}
             }
         }
         // Passwords of profiles that were removed should not linger.
@@ -494,14 +517,16 @@ impl Core {
             db.history.retain(|e| e.host_id != id);
             db.forwards.retain(|f| f.host_id != id);
             db.open_tabs.retain(|t| t.host_id != id);
+            let gone: Vec<String> = db.databases.extract_if(.., |d| d.host_id == id).map(|d| database_account(&d.id)).collect();
             let host = db.hosts.remove(i);
             if let Some(o) = &host.config_origin {
                 // Otherwise the next look at the config file would bring it straight back.
                 db.ignored_aliases.push(o.alias.clone());
             }
-            Ok(host)
+            Ok((host, gone))
         })?;
-        for account in removed.profiles.iter().flat_map(|p| profile_accounts(&removed.id, p)) {
+        let (removed, databases) = removed;
+        for account in removed.profiles.iter().flat_map(|p| profile_accounts(&removed.id, p)).chain(databases) {
             let _ = self.secrets.delete(&account);
         }
         Ok(())
@@ -520,7 +545,7 @@ impl Core {
             for p in &mut h.profiles {
                 p.id = new_id();
                 // Passwords are not copied. Each saved password belongs to one profile.
-                p.has_saved_password = false;
+                (p.has_saved_password, p.has_saved_sudo) = (false, false);
                 p.users.iter_mut().for_each(|u| u.has_saved_password = false);
             }
             h.default_profile_id = h.profiles[default].id.clone();
@@ -856,6 +881,7 @@ impl Core {
         match &req.purpose {
             Purpose::Container { id, .. } => drop(containers::shell(id)?),
             Purpose::Forward { id } => drop(self.forward(id)?),
+            Purpose::Database { id } => drop(self.database(id)?),
             Purpose::Run { command } if command.trim().is_empty() => return Err(AppError::invalid("Enter a command to run.")),
             Purpose::FilesAs { user, .. } => drop(validate::username(user)?),
             _ => {}
@@ -909,6 +935,7 @@ impl Core {
             if let Some(e) = &entry {
                 self.record_start(e);
             }
+            self.remember_address(&plan.host.id, &plan.profile, info);
             sink.event(Event::Connected { info: info.clone() });
         };
         let result = if plan.profile.protocol == Protocol::Ssh {
@@ -1027,6 +1054,7 @@ impl Core {
             }
             (Purpose::Files, Some(ch)) => files::run(&conn, ch, (&plan.host.id, &plan.host.name), &controls.files, stop, sink, ready).await,
             (Purpose::Stats, Some(ch)) => stats::run(&conn, ch, stop, sink, ready).await,
+            (Purpose::Database { id }, Some(ch)) => self.open_database(plan, id, (&conn, ch), controls, input, &ui, ready).await,
             (purpose, Some(ch)) => {
                 let advanced = &plan.profile.advanced;
                 if advanced.forward_agent && matches!(purpose, Purpose::Shell)
@@ -1056,6 +1084,192 @@ impl Core {
         };
         release(conn).await;
         result
+    }
+
+    fn database(&self, id: &str) -> Result<SavedDatabase> {
+        self.store.read(|db| db.databases.iter().find(|d| d.id == id).cloned()).ok_or_else(|| AppError::not_found("database"))
+    }
+
+    /// Runs the client of a database on the server and signs in to it.
+    #[allow(clippy::too_many_arguments)]
+    async fn open_database(
+        self: &Arc<Self>,
+        plan: &Plan,
+        id: &str,
+        (conn, channel): (&Arc<Connection>, Channel<Msg>),
+        controls: &Arc<Controls>,
+        input: mpsc::Receiver<Input>,
+        ui: &Ui,
+        ready: impl FnOnce(),
+    ) -> Result<End> {
+        let d = self.database(id)?;
+        let (host, profile) = (&plan.host, &plan.profile);
+        let account = database_account(&d.id);
+        let mut keep = false;
+        let work = async {
+            let sudo = match d.sign_in {
+                // In a container the user is chosen by Docker, and nobody asks.
+                DbSignIn::System if d.container.is_empty() && (profile.has_saved_sudo || profile.has_saved_password) => self.saved_secret(&self.sudo_secret(&host.id, profile)).await?,
+                _ => None,
+            };
+            if d.sign_in != DbSignIn::Password {
+                return Ok((sudo, None));
+            }
+            let refused = self.turned_down.lock().unwrap().contains(&account);
+            if d.has_saved_password && !refused && let Some(p) = self.saved_secret(&account).await? {
+                return Ok((sudo, Some(p)));
+            }
+            let reason = if refused { "The last password was not accepted.".to_string() } else { format!("{} asks for this password.", d.kind.name()) };
+            let who = if d.username.is_empty() { d.name.clone() } else { d.username.clone() };
+            let q = Question::Password { username: who, host: format!("{} on {}", d.name, host.name), reason: Some(reason), can_save: true };
+            match ui.ask(q).await? {
+                Answer::Secret { value, remember } => {
+                    keep = remember;
+                    Ok((sudo, Some(value)))
+                }
+                _ => Err(AppError::cancelled()),
+            }
+        };
+        let (sudo, password) = tokio::select! {
+            r = work => r?,
+            () = controls.cancel.cancelled() => return Err(AppError::cancelled()),
+        };
+        let unproven = password.clone();
+        let answering = databases::Answering::new(ui.sink.clone(), controls.input.clone(), d.kind, sudo, password);
+        let proven = || {
+            answering.settled();
+            self.turned_down.lock().unwrap().remove(&account);
+            if let (true, Some(p)) = (keep, &unproven) {
+                match self.secrets.set(&account, p) {
+                    Ok(()) => {
+                        let _ = self.store.write(|db| {
+                            db.databases.iter_mut().filter(|x| x.id == d.id).for_each(|x| x.has_saved_password = true);
+                            Ok(())
+                        });
+                        self.platform.changed();
+                    }
+                    Err(e) => ui.sink.event(Event::Notice { message: format!("The password was not saved. {}", e.message) }),
+                }
+            }
+        };
+        let sink: Arc<dyn Sink> = answering.clone();
+        // A password is right once the client says that it is ready, and not before.
+        let settle = async {
+            answering.given.notified().await;
+            for _ in 0..300 {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                if answering.refused() {
+                    // Some leave at this, and that is told as a failure. Others stay, as Redis does.
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    answering.settled();
+                    self.turned_down.lock().unwrap().insert(account.clone());
+                    ui.sink.event(Event::Notice { message: format!("{} did not accept the password. Close this tab and open the database again to enter another one.", d.kind.name()) });
+                    break;
+                }
+                if answering.is_ready() {
+                    proven();
+                    break;
+                }
+            }
+            std::future::pending::<()>().await
+        };
+        let plain = Advanced::default();
+        let end = tokio::select! {
+            end = shell::run(conn, channel, Start::Terminal(databases::open(&d)), &plain, controls, input, &sink, ready) => end?,
+            () = settle => unreachable!("it never finishes"),
+        };
+        if answering.refused() {
+            self.turned_down.lock().unwrap().insert(account);
+            let who = if d.username.is_empty() { String::new() } else { format!(" for {}", d.username) };
+            return Err(AppError::new(Code::AuthFailed, format!("{} did not accept the password{who}.", d.kind.name())).hint("Reconnect to enter another one."));
+        }
+        if let End::Exited(status) = end {
+            if let Some(e) = databases::missing(&d, &host.name, status) {
+                return Err(e);
+            }
+            if answering.was_given() && status == Some(0) {
+                proven();
+            }
+        }
+        Ok(end)
+    }
+
+    /// The account of the password that sudo asks for: its own if there is one, or the login’s.
+    fn sudo_secret(&self, host_id: &str, p: &Profile) -> String {
+        if p.has_saved_sudo { sudo_account(host_id, &p.id) } else { password_account(host_id, &p.id) }
+    }
+
+    fn remember_address(&self, host_id: &str, profile: &Profile, info: &ConnectionInfo) {
+        let Some(address) = info.address.as_ref().filter(|a| profile.last_address.as_ref() != Some(a)) else { return };
+        let _ = self.store.write(|db| {
+            let all = db.hosts.iter_mut().filter(|h| h.id == host_id).flat_map(|h| &mut h.profiles);
+            all.filter(|p| p.id == profile.id && p.hostname == profile.hostname).for_each(|p| p.last_address = Some(address.clone()));
+            Ok(())
+        });
+        self.platform.changed();
+    }
+
+    pub fn save_database(&self, mut d: SavedDatabase, password: Option<Secret>) -> Result<SavedDatabase> {
+        databases::check(&mut d)?;
+        let old = self.store.read(|db| db.databases.iter().find(|x| x.id == d.id).cloned());
+        if !self.store.read(|db| db.hosts.iter().any(|h| h.id == d.host_id)) {
+            return Err(AppError::not_found("host"));
+        }
+        if old.is_none() {
+            d.id = new_id();
+        }
+        d.has_saved_password = old.is_some_and(|o| o.has_saved_password);
+        let account = database_account(&d.id);
+        // A password that is not used any more should not linger.
+        match password.filter(|_| d.sign_in == DbSignIn::Password).or_else(|| (d.sign_in != DbSignIn::Password).then(|| secret(String::new()))) {
+            Some(p) if p.is_empty() => {
+                self.secrets.delete(&account)?;
+                d.has_saved_password = false;
+            }
+            Some(p) => {
+                self.secrets.set(&account, &p)?;
+                d.has_saved_password = true;
+                self.turned_down.lock().unwrap().remove(&account);
+            }
+            None => {}
+        }
+        self.store.write(|db| {
+            match db.databases.iter_mut().find(|x| x.id == d.id) {
+                Some(x) => *x = d.clone(),
+                None => db.databases.push(d.clone()),
+            }
+            Ok(d)
+        })
+    }
+
+    pub fn delete_database(&self, id: &str) -> Result<()> {
+        self.store.write(|db| {
+            db.databases.retain(|d| d.id != id);
+            Ok(())
+        })?;
+        self.secrets.delete(&database_account(id))
+    }
+
+    /// A saved password, to look at or to paste elsewhere. The owner has to prove who they are
+    /// each time, whatever the settings say.
+    pub async fn reveal(&self, what: &SecretOf) -> Result<Secret> {
+        let (account, of) = self.store.read(|db| {
+            let host = |id: &str| db.hosts.iter().find(|h| h.id == id).ok_or_else(|| AppError::not_found("host"));
+            Ok::<_, AppError>(match what {
+                SecretOf::Login { host_id, profile_id } => (password_account(host_id, profile_id), host(host_id)?.name.clone()),
+                SecretOf::Sudo { host_id, profile_id } => (sudo_account(host_id, profile_id), format!("sudo on {}", host(host_id)?.name)),
+                SecretOf::User { host_id, profile_id, user } => (user_account(host_id, profile_id, user), format!("{user} on {}", host(host_id)?.name)),
+                SecretOf::Database { id } => {
+                    let d = db.databases.iter().find(|d| d.id == *id).ok_or_else(|| AppError::not_found("database"))?;
+                    (database_account(id), format!("{} on {}", d.name, host(&d.host_id)?.name))
+                }
+            })
+        })?;
+        let _one = self.asking.lock().await;
+        if !self.platform.prove_owner(&format!("show the password of {of}")).await {
+            return Err(AppError::new(Code::NotAllowed, "You were not recognised, so the password stayed hidden."));
+        }
+        self.secrets.get(&account)?.ok_or_else(|| AppError::not_found("saved password"))
     }
 
     /// Keeps the name of another user, so that next time one click is enough.
@@ -1273,7 +1487,10 @@ impl Core {
                 *c.unproven.lock().unwrap() = Some(p.clone());
                 p
             }
-            None => self.saved_secret(&password_account(&host, &profile)).await?.ok_or_else(|| AppError::not_found("saved password"))?,
+            None => {
+                let own = self.store.read(|db| db.hosts.iter().find(|h| h.id == host).and_then(|h| h.profile(Some(&profile))).map(|p| self.sudo_secret(&host, p)));
+                self.saved_secret(&own.unwrap_or_default()).await?.ok_or_else(|| AppError::not_found("saved password"))?
+            }
         };
         let line = [password.as_bytes(), b"\r"].concat();
         c.input.send(Input::Secret(line.into())).await.map_err(|_| AppError::not_found("session"))
@@ -1284,8 +1501,19 @@ impl Core {
         let Some(c) = self.controls(id) else { return Ok(()) };
         let (password, account) = (c.unproven.lock().unwrap().take(), c.account.lock().unwrap().clone());
         if let (true, Some(p), Some((host, profile))) = (keep, password, account) {
-            self.secrets.set(&password_account(&host, &profile), &p)?;
-            Flags(Arc::downgrade(self)).password_saved(&host, &profile);
+            // The one for signing in stays as it is if sudo wants another.
+            let apart = self.store.read(|db| db.hosts.iter().find(|h| h.id == host).and_then(|h| h.profile(Some(&profile))).is_some_and(|x| x.has_saved_sudo || (x.has_saved_password && x.auth == AuthMethod::Password)));
+            if !apart {
+                self.secrets.set(&password_account(&host, &profile), &p)?;
+                Flags(Arc::downgrade(self)).password_saved(&host, &profile);
+                return Ok(());
+            }
+            self.secrets.set(&sudo_account(&host, &profile), &p)?;
+            self.edit_host(&host, |h| {
+                h.profiles.iter_mut().filter(|x| x.id == profile).for_each(|x| x.has_saved_sudo = true);
+                Ok(())
+            })?;
+            self.platform.changed();
         }
         Ok(())
     }
@@ -1518,7 +1746,7 @@ impl switch::Passwords for Passwords<'_> {
         let (account, saved, who) = match self.via {
             Via::Su => (user_account(&host.id, &profile.id, self.user), profile.users.iter().any(|u| u.name == self.user && u.has_saved_password), self.user),
             // sudo wants the password of the one who asks.
-            Via::Sudo => (password_account(&host.id, &profile.id), profile.has_saved_password, profile.username.as_str()),
+            Via::Sudo => (self.core.sudo_secret(&host.id, profile), profile.has_saved_sudo || profile.has_saved_password, profile.username.as_str()),
         };
         let mut reason = trouble.map(|t| if self.asked == 0 { "The saved password was not accepted.".into() } else { t });
         if std::mem::take(&mut self.fresh) && saved {
@@ -1546,6 +1774,16 @@ impl switch::Passwords for Passwords<'_> {
             _ => Err(AppError::cancelled()),
         }
     }
+}
+
+/// Which saved password.
+#[derive(Deserialize)]
+#[serde(tag = "of", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum SecretOf {
+    Login { host_id: String, profile_id: String },
+    Sudo { host_id: String, profile_id: String },
+    User { host_id: String, profile_id: String, user: String },
+    Database { id: String },
 }
 
 /// What is about to happen to files in a private place on this computer.

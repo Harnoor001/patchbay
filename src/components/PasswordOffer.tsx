@@ -13,7 +13,7 @@ export function PasswordOffer({ tab, mine }: { tab: Tab; mine: boolean }) {
   const [value, setValue] = useState("");
   const box = useRef<HTMLDivElement>(null);
   const s = session(tab.id);
-  const saved = !!profile?.hasSavedPassword && !asks?.refused;
+  const saved = !!(profile?.hasSavedSudo || profile?.hasSavedPassword) && !asks?.refused;
 
   // The terminal's own measurements say where the cursor is.
   useLayoutEffect(() => {

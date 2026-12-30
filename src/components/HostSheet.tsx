@@ -12,7 +12,7 @@ import { ask } from "./Overlays";
 import { Button, Dialog, Field, IconButton, MenuButton, SecretInput, Segmented, Check, cx } from "./ui";
 
 const newProfile = (username: string, keyId: string | null): Profile => ({
-  id: uid(), name: "Direct", hostname: "", port: 22, username, auth: keyId ? "key" : "password", keyId, jumps: [], proxyCommand: "", hasSavedPassword: false, users: [],
+  id: uid(), name: "Direct", hostname: "", port: 22, username, auth: keyId ? "key" : "password", keyId, jumps: [], proxyCommand: "", hasSavedPassword: false, hasSavedSudo: false, lastAddress: null, users: [],
   advanced: { connectTimeoutSecs: 15, keepaliveSecs: 30, term: "xterm-256color", startupCommand: "", env: [], tmux: false, forwardAgent: false, forwardX11: false },
 });
 
@@ -20,10 +20,10 @@ type Test = { state: "running"; id: string; stage: string; prompt: { id: string;
 
 export function HostSheet() {
   const sheet = useStore((s) => s.sheet);
-  return sheet ? <Form key={sheet.host?.id ?? "new"} original={sheet.host} startOn={sheet.profileId} /> : null;
+  return sheet ? <Form key={sheet.host?.id ?? "new"} original={sheet.host} startOn={sheet.profileId} passwordsFirst={sheet.passwords} /> : null;
 }
 
-function Form({ original, startOn }: { original: Host | null; startOn?: string }) {
+function Form({ original, startOn, passwordsFirst }: { original: Host | null; startOn?: string; passwordsFirst?: boolean }) {
   const snap = useStore((s) => s.snap)!;
   const keys = snap.keys.filter((k) => !k.hidden);
   const [host, setHost] = useState<Host>(() => {
@@ -36,16 +36,17 @@ function Form({ original, startOn }: { original: Host | null; startOn?: string }
   });
   const [on, setOn] = useState(startOn ?? host.defaultProfileId);
   const [passwords, setPasswords] = useState<Record<string, string>>({});
+  const [sudo, setSudo] = useState<Record<string, string>>({});
   const [tag, setTag] = useState("");
   const [error, setError] = useState<AppError | null>(null);
   const [busy, setBusy] = useState(false);
   const [test, setTest] = useState<Test | null>(null);
   // Settings that change how it connects should not be out of sight.
-  const [more, setMore] = useState(() => !!original?.profiles.some((x) => x.proxyCommand));
+  const [more, setMore] = useState(() => !!passwordsFirst || !!original?.profiles.some((x) => x.proxyCommand));
   const before = useRef(JSON.stringify(host));
   const p = host.profiles.find((x) => x.id === on) ?? host.profiles[0];
   const suggestions = useMemo(() => allTags(snap.hosts).filter((t) => !host.tags.includes(t)), [snap.hosts, host.tags]);
-  const dirty = JSON.stringify(host) !== before.current || Object.keys(passwords).length > 0;
+  const dirty = JSON.stringify(host) !== before.current || Object.keys(passwords).length > 0 || Object.keys(sudo).length > 0;
 
   const edit = (c: Partial<Host>) => setHost((h) => ({ ...h, ...c }));
   const editProfile = (c: Partial<Profile>) => {
@@ -91,7 +92,7 @@ function Form({ original, startOn }: { original: Host | null; startOn?: string }
     setError(null);
     try {
       const draft = { ...host, name: host.name.trim() || p.hostname, tags: tag.trim() ? [...host.tags, tag.trim()] : host.tags };
-      const saved = await ipc.call<Host>("save_host", { host: draft, passwords });
+      const saved = await ipc.call<Host>("save_host", { host: draft, passwords, sudo });
       await refresh();
       stop();
       set({ sheet: null });
@@ -124,7 +125,7 @@ function Form({ original, startOn }: { original: Host | null; startOn?: string }
   };
 
   const addProfile = (from: Profile) => {
-    const n = { ...structuredClone(from), id: uid(), name: `Profile ${host.profiles.length + 1}`, hasSavedPassword: false };
+    const n = { ...structuredClone(from), id: uid(), name: `Profile ${host.profiles.length + 1}`, hasSavedPassword: false, hasSavedSudo: false, users: [] };
     edit({ profiles: [...host.profiles, n] });
     setOn(n.id);
     setTest(null);
@@ -134,11 +135,26 @@ function Form({ original, startOn }: { original: Host | null; startOn?: string }
   const others = snap.hosts.filter((h) => h.id !== host.id);
   const addressReady = p.hostname.trim() && p.username.trim() && (p.auth !== "key" || p.keyId);
 
+  const forget = <T extends Record<string, string>>(o: T, v: string) => {
+    const n = { ...o, [p.id]: v };
+    if (!v) delete n[p.id];
+    return n;
+  };
+  const sudoField = (
+    <Field label="Password for sudo" hint={sudo[p.id] ? "Will be saved in Keychain." : p.hasSavedSudo ? "Saved in Keychain. Type a new one to replace it." : "Only if sudo wants another one than the password above."} wide>
+      {(id, d) => (
+        <div className="row nowrap">
+          <SecretInput id={id} describedBy={d} value={sudo[p.id] ?? ""} placeholder={p.hasSavedSudo && sudo[p.id] === undefined ? "Saved" : "Same as the password"} onChange={(v) => setSudo((o) => forget(o, v))} />
+          {p.hasSavedSudo && <Button onClick={() => { setSudo((o) => ({ ...o, [p.id]: "" })); editProfile({ hasSavedSudo: false }); }}>Forget</Button>}
+        </div>
+      )}
+    </Field>
+  );
   const passwordField = (
     <Field label="Password" hint={passwords[p.id] ? "Will be saved in Keychain." : p.hasSavedPassword ? "A password is saved in Keychain. Type a new one to replace it." : p.auth === "password" ? "Leave empty to be asked each time." : "Optional. One click enters it where sudo asks. Also used to sign in if the key is not accepted."} wide>
       {(id, d) => (
         <div className="row nowrap">
-          <SecretInput id={id} describedBy={d} value={passwords[p.id] ?? ""} placeholder={p.hasSavedPassword && passwords[p.id] === undefined ? "Saved" : ""} onChange={(v) => { setTest(null); setPasswords((o) => { const n = { ...o, [p.id]: v }; if (!v) delete n[p.id]; return n; }); }} />
+          <SecretInput id={id} describedBy={d} value={passwords[p.id] ?? ""} placeholder={p.hasSavedPassword && passwords[p.id] === undefined ? "Saved" : ""} onChange={(v) => { setTest(null); setPasswords((o) => forget(o, v)); }} />
           {p.hasSavedPassword && (
             <Button onClick={() => { setPasswords((o) => ({ ...o, [p.id]: "" })); editProfile({ hasSavedPassword: false }); }}>Forget</Button>
           )}
@@ -238,6 +254,7 @@ function Form({ original, startOn }: { original: Host | null; startOn?: string }
             {more && (
               <>
                 {p.auth !== "password" && passwordField}
+                {sudoField}
                 <Field label="Run after connecting" hint="Typed into the shell for you, for example: cd /data && ls" wide>{(id, d) => <input id={id} aria-describedby={d} className="input mono" value={p.advanced.startupCommand} spellCheck={false} onChange={(e) => editAdvanced({ startupCommand: e.target.value })} />}</Field>
                 <Field label="Give up connecting after (seconds)">{(id) => <input id={id} type="number" min={3} max={120} className="input" value={p.advanced.connectTimeoutSecs} onChange={(e) => editAdvanced({ connectTimeoutSecs: Number(e.target.value) })} />}</Field>
                 <Field label="Keep-alive every (seconds)" hint="0 turns it off">{(id, d) => <input id={id} aria-describedby={d} type="number" min={0} max={3600} className="input" value={p.advanced.keepaliveSecs} onChange={(e) => editAdvanced({ keepaliveSecs: Number(e.target.value) })} />}</Field>

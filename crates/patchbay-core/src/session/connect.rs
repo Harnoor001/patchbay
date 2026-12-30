@@ -637,6 +637,7 @@ pub async fn connect(hops: &[Hop], known: &KnownHosts, ui: &Ui, ctx: &AuthContex
         let mut chain: Vec<Handle<Client>> = vec![];
         let mut last = None;
         let mut proxy = None;
+        let mut address = None;
         for (i, hop) in hops.iter().enumerate() {
             let stage = |stage| {
                 ui.sink.event(Event::Stage { stage, hop: i + 1, hops: hops.len(), label: hop.label.clone() });
@@ -674,6 +675,7 @@ pub async fn connect(hops: &[Hop], known: &KnownHosts, ui: &Ui, ctx: &AuthContex
                 }
                 (None, None) => {
                     let tcp = open_tcp(&hop.hostname, hop.port, hop.timeout, stage).await.map_err(placed)?;
+                    address = tcp.peer_addr().ok().map(|a| a.ip().to_canonical().to_string());
                     stage(Stage::Verifying);
                     handshake(hop, tcp, known, ui).await.map_err(placed)?
                 }
@@ -705,6 +707,7 @@ pub async fn connect(hops: &[Hop], known: &KnownHosts, ui: &Ui, ctx: &AuthContex
         let shared = last.ok_or_else(|| AppError::new(Code::Internal, "There is nothing to connect to."))?;
         let mut info = shared.info.lock().unwrap().clone();
         info.hops = hops.len();
+        info.address = address.filter(|_| hops.len() == 1);
         Ok(Connection { chain, info, identity: Identity::default(), shared, _proxy: proxy })
     };
     tokio::select! {

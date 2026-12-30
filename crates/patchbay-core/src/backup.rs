@@ -17,7 +17,8 @@ use crate::error::{AppError, Code, Result};
 use crate::files;
 use crate::keys;
 use crate::model::*;
-use crate::secrets::{Secret, passphrase_account, password_account, profile_accounts, user_account};
+use crate::secrets::{Secret, database_account, passphrase_account, password_account, profile_accounts, sudo_account, user_account};
+use crate::databases;
 use crate::validate;
 
 const MAGIC: &[u8; 18] = b"PATCHBAY-BACKUP-1\n";
@@ -35,6 +36,7 @@ struct Contents {
     settings: Settings,
     forwards: Vec<Forward>,
     commands: Vec<SavedCommand>,
+    databases: Vec<SavedDatabase>,
     /// Keychain account to secret. Empty unless passwords were included.
     secrets: HashMap<String, Secret>,
 }
@@ -108,11 +110,14 @@ impl Core {
             settings: db.settings.clone(),
             forwards: db.forwards.clone(),
             commands: db.commands.clone(),
+            databases: db.databases.clone(),
             secrets: HashMap::new(),
         });
         if with_passwords {
             let hosts = c.hosts.iter().flat_map(|h| h.profiles.iter().flat_map(|p| profile_accounts(&h.id, p)));
-            let accounts: Vec<String> = hosts.chain(c.keys.iter().filter(|k| k.has_saved_passphrase).map(|k| passphrase_account(&k.id))).collect();
+            let accounts: Vec<String> = hosts.chain(c.keys.iter().filter(|k| k.has_saved_passphrase).map(|k| passphrase_account(&k.id)))
+                .chain(c.databases.iter().filter(|d| d.has_saved_password).map(|d| database_account(&d.id)))
+                .collect();
             for a in accounts {
                 if let Some(s) = self.secrets.get(&a)? {
                     c.secrets.insert(a, s);
@@ -219,6 +224,10 @@ impl Core {
                     let saved = c.secrets.remove(&account);
                     p.has_saved_password = saved.is_some();
                     to_save.extend(saved.map(|s| (account, s)));
+                    let account = sudo_account(&h.id, &p.id);
+                    let saved = c.secrets.remove(&account);
+                    p.has_saved_sudo = saved.is_some();
+                    to_save.extend(saved.map(|s| (account, s)));
                     for u in &mut p.users {
                         let account = user_account(&h.id, &p.id, &u.name);
                         let saved = c.secrets.remove(&account);
@@ -243,6 +252,18 @@ impl Core {
                 let same = |x: &Forward| x.id == f.id || (&x.host_id, x.kind, x.listen_port) == (&f.host_id, f.kind, f.listen_port);
                 if valid && !db.forwards.iter().any(same) {
                     db.forwards.push(f);
+                }
+            }
+            for mut d in c.databases.drain(..) {
+                let Some(host_id) = here(&d.host_id).filter(|id| db.hosts.iter().any(|h| h.id == *id)) else { continue };
+                d.host_id = host_id;
+                let account = database_account(&d.id);
+                let saved = c.secrets.remove(&account);
+                d.has_saved_password = saved.is_some();
+                let place = |x: &SavedDatabase| (x.host_id.clone(), x.kind, x.container.clone(), x.host.clone(), x.port, x.username.clone(), x.database.clone());
+                if databases::check(&mut d).is_ok() && !db.databases.iter().any(|x| x.id == d.id || place(x) == place(&d)) {
+                    to_save.extend(saved.map(|s| (account, s)));
+                    db.databases.push(d);
                 }
             }
             for mut s in c.commands.drain(..) {

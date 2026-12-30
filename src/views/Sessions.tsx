@@ -29,6 +29,7 @@ export function look(t: Tab, snap: Snapshot) {
 function paneNote(t: Tab): string {
   if (t.pane.kind === "files") return t.pane.as ? `Files as ${t.pane.as.user}` : "Files";
   if (t.pane.kind === "server") return "Server";
+  if (t.pane.kind === "database") return t.pane.name;
   if (t.pane.kind === "container") return t.pane.logs ? `Log of ${t.pane.name}` : t.pane.name;
   return "";
 }
@@ -418,7 +419,7 @@ function EndedStrip({ tab, mine }: { tab: Tab; mine: boolean }) {
       </div>
     );
   }
-  const what = tab.pane.kind === "container" && tab.pane.logs ? "The log" : "The shell";
+  const what = tab.pane.kind === "container" && tab.pane.logs ? "The log" : tab.pane.kind === "database" ? tab.pane.name : "The shell";
   return (
     <div className="ended" role="status">
       <div className="grow">

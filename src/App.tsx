@@ -1,4 +1,5 @@
 import { Component, type ReactNode, useEffect, useLayoutEffect } from "react";
+import { DatabaseSheet } from "./components/Databases";
 import { HostSheet } from "./components/HostSheet";
 import { Cursor } from "./components/Cursor";
 import { KeyDialogs } from "./components/KeyDialogs";
@@ -245,6 +246,7 @@ export function App() {
       </main>
       <HostSheet />
       <PortSheet />
+      <DatabaseSheet />
       <CommandSheet />
       <RunSheet />
       <KeyDialogs />

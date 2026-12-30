@@ -156,6 +156,17 @@ main { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
 .facts dd > small { display: block; }
 .whole { white-space: nowrap; }
 .facts dd .row { gap: 0 12px; }
+.facts dd:has(> .secret-acts) { display: flex; flex-wrap: wrap; gap: 0 14px; }
+.secret-acts { gap: 0 14px; }
+.secret-acts .link, .add-database { font-weight: 450; color: var(--quiet); }
+.secret-acts .link:hover, .add-database:hover { color: var(--ink); }
+.shown { overflow-wrap: anywhere; }
+.add-database { justify-self: start; }
+.databases { margin: 0 0 6px; }
+.databases li { display: flex; align-items: center; gap: 4px; }
+.database { flex: 1; display: grid; min-width: 0; border-radius: 5px; padding: 3px 0; text-align: left; }
+.database strong { font-size: 19px; line-height: 1.4; font-weight: 520; letter-spacing: -0.015em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.database:hover strong { text-decoration: underline; text-decoration-thickness: 1px; text-decoration-color: var(--line-strong); text-underline-offset: 4px; }
 .fact-btn { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; border-radius: 4px; font-weight: 500; text-align: left; }
 .fact-btn > svg { flex: none; color: var(--quiet); }
 .fact-btn:hover > svg { color: var(--ink); }

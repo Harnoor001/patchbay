@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync, copyFileSync, chmodSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { CONFIG, PASSPHRASE, PASSWORD, app, apps, build, cleanup, launch, ok, root, same, scratch, serve, shots, sleep, until } from "./harness.mjs";
 
@@ -11,6 +12,13 @@ const base = `http://127.0.0.1:${server.address().port}`;
 const browser = await launch();
 const results = [];
 
+/** The first thing a server says on a port of this computer. */
+const greeting = (port) =>
+  new Promise((done) => {
+    const c = connect(port, "127.0.0.1");
+    const end = (said) => (c.destroy(), done(said));
+    c.setTimeout(1500, () => end("")).on("error", () => end("")).once("data", (d) => end(d.toString("latin1")));
+  });
 const trust = (a) => a.button("Trust and connect").click();
 /** Chooses a host, and presses the button that says Connect, or Show when it is connected. */
 const openHost = async (a, name) => {
@@ -1418,6 +1426,120 @@ const scenarios = {
       await page.getByRole("dialog").getByRole("button", { name: "Forget" }).click();
       await page.getByRole("dialog").getByRole("button", { name: "Save", exact: true }).click();
       await until(() => !profile("dgx-h100").hasSavedPassword, "forgotten");
+    });
+    return a;
+  },
+
+  async databases(step) {
+    const a = await app(browser, base, "databases", { home: scratch({ config: `Host store\n  HostName localhost\n  Port 2401\n  User tester\n  IdentityFile ~/.ssh/id_ed25519\n` }) });
+    const { page } = a;
+    const panel = page.locator(".panel");
+    const sheet = page.getByRole("dialog");
+    const terminal = (text) => until(async () => (await page.evaluate(() => window.terminalText())).includes(text), `"${text}" in the terminal`);
+    await a.nav("Hosts");
+    await step("a password for sudo is kept apart, and the IP address is known after a visit", async () => {
+      await panel.getByRole("button", { name: "Not saved" }).first().click();
+      await sheet.getByLabel("Password for sudo").fill(PASSWORD);
+      await a.button("Save", sheet).click();
+      await sheet.waitFor({ state: "detached" });
+      await panel.getByText("Sudo", { exact: true }).waitFor();
+      const p = a.db().hosts[0].profiles[0];
+      same([p.hasSavedPassword, p.hasSavedSudo], [false, true], "which are saved");
+      await openHost(a, "store");
+      await trust(a);
+      await a.state("Connected");
+      await a.type("sudo -k; sudo id -un");
+      await a.button(/^Enter saved password/).click();
+      await terminal("root");
+      await a.nav("Hosts");
+      await panel.getByText("127.0.0.1", { exact: true }).or(panel.getByText("::1", { exact: true })).waitFor();
+    });
+    await step("a database opens and signs in with one click", async () => {
+      await a.button("Add a database", panel).click();
+      await sheet.getByLabel("Username", { exact: true }).fill("app");
+      await sheet.getByLabel("Password", { exact: true }).fill("my secret");
+      await sheet.getByLabel("Database", { exact: true }).fill("shop");
+      await sheet.getByText("Connects to store, runs mysql there and enters the password for you.").waitFor();
+      await a.shot("database-new");
+      await a.button("Save and open", sheet).click();
+      await terminal("mysql>");
+      await page.keyboard.type("show tables;\n");
+      await terminal("mysql_things");
+      await tab(a, "shop").waitFor();
+      await a.shot("database-open");
+      ok(!(await page.evaluate(() => window.terminalText())).includes("my secret"), "the password is on the screen");
+      await a.nav("Hosts");
+      await a.button("Open shop", panel).click();
+      same(await page.getByRole("tab", { name: /shop/ }).count(), 1, "tabs for the same database");
+      await a.nav("Hosts");
+      await a.shot("database-details");
+    });
+    await step("a system user opens it through sudo, without a password of its own", async () => {
+      await a.button("Add another", panel).click();
+      await sheet.getByText("PostgreSQL").click();
+      await sheet.getByText("As a system user").click();
+      same(await sheet.getByLabel("User of the server").inputValue(), "postgres", "the usual user");
+      await sheet.getByLabel("Name", { exact: true }).fill("Orders");
+      await a.button("Save and open", sheet).click();
+      await terminal("postgres=#");
+    });
+    await step("a wrong password is said plainly and asked for again", async () => {
+      await a.nav("Hosts");
+      await a.button("Add another", panel).click();
+      await sheet.getByText("MongoDB").click();
+      await sheet.getByLabel("Username", { exact: true }).fill("app");
+      await sheet.getByLabel("Password", { exact: true }).fill("from last year");
+      await sheet.getByLabel("Database", { exact: true }).fill("shop");
+      await sheet.getByLabel("Name", { exact: true }).fill("Events");
+      await a.button("Save and open", sheet).click();
+      await page.getByText("MongoDB did not accept the password for app.").waitFor({ timeout: 15000 });
+      await a.shot("database-refused");
+      await page.locator(".ended").getByRole("button", { name: /Reconnect/ }).click();
+      await page.getByLabel(/^Password/).fill("mongo secret");
+      await page.keyboard.press("Enter");
+      await terminal("shop>");
+    });
+    await step("passwords are shown and copied only after the owner says so, each time", async () => {
+      await a.nav("Hosts");
+      const asked = (what) => {
+        same(a.file("asked").trim(), `Touch ID\nshow the password of ${what}`, "what the system asked");
+        execFileSync("rm", [join(a.home, "asked")]);
+      };
+      a.write("say-no", "");
+      await a.button("Show the sudo password of store", panel).click();
+      await page.getByText("You were not recognised, so the password stayed hidden.").waitFor();
+      same(await panel.getByText(PASSWORD).count(), 0, "shown anyway");
+      execFileSync("rm", [join(a.home, "say-no")]);
+      asked("sudo on store");
+      await a.button("Show the sudo password of store", panel).click();
+      await panel.getByText(PASSWORD).waitFor();
+      asked("sudo on store");
+      await a.button("Hide the sudo password of store", panel).click();
+      await panel.getByText(PASSWORD).waitFor({ state: "detached" });
+      await a.button("Options for shop", panel).click();
+      await page.getByRole("menuitem", { name: "Copy password" }).click();
+      await until(() => a.has("clipboard") && a.file("clipboard").includes("my secret"), "the copy");
+      asked("shop on store");
+      await a.engine("copy_text", { text: "something else" });
+      execFileSync("sh", ["-c", `echo cleared > "${join(a.home, "clipboard")}"`]);
+    });
+    await step("its port opens on this Mac without getting in the way of a local one", async () => {
+      await a.button("Options for shop", panel).click();
+      await page.getByRole("menuitem", { name: /Use it from this Mac/ }).click();
+      await page.getByText("localhost:13306 on this Mac leads to port 3306 on store.").waitFor();
+      await until(async () => (await greeting(13306)).includes("8.0"), "MySQL to answer on this Mac");
+      await a.button("Close port").click();
+    });
+    await step("deleting one forgets its password and nothing else", async () => {
+      await a.nav("Hosts");
+      await a.button("Options for Orders", panel).click();
+      await page.getByRole("menuitem", { name: /^Delete/ }).click();
+      await a.button("Delete entry", sheet).click();
+      await until(() => a.db().databases.length === 2, "two left");
+      await page.keyboard.press("Meta+k");
+      await page.getByRole("combobox").or(page.locator("dialog[open] input")).first().fill("events");
+      await page.getByText("Events, MongoDB on store").waitFor();
+      await page.keyboard.press("Escape");
     });
     return a;
   },

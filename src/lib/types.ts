@@ -38,6 +38,10 @@ export interface Profile {
   proxyCommand: string;
   advanced: Advanced;
   hasSavedPassword: boolean;
+  /** A password for sudo that is not the one above. */
+  hasSavedSudo: boolean;
+  /** The IP address its name led to the last time. */
+  lastAddress: string | null;
   /** Users whose files have been opened from here. */
   users: OtherUser[];
 }
@@ -133,6 +137,35 @@ export interface Forward {
   fromConfig: boolean;
 }
 
+export type DbKind = "mysql" | "postgres" | "mongodb" | "cassandra" | "redis";
+/** With a password of its own, as a user of the server through sudo, or with nothing. */
+export type DbSignIn = "password" | "system" | "none";
+
+/** A database that a server can open with the client installed there. */
+export interface SavedDatabase {
+  id: string;
+  hostId: string;
+  name: string;
+  kind: DbKind;
+  /** As seen from the server. */
+  host: string;
+  port: number;
+  username: string;
+  database: string;
+  authDatabase: string;
+  tls: boolean;
+  signIn: DbSignIn;
+  runAs: string;
+  container: string;
+  hasSavedPassword: boolean;
+}
+
+/** Which saved password to show or copy. */
+export type SecretOf =
+  | { of: "login" | "sudo"; hostId: string; profileId: string }
+  | { of: "user"; hostId: string; profileId: string; user: string }
+  | { of: "database"; id: string };
+
 export interface SavedCommand {
   id: string;
   name: string;
@@ -168,6 +201,7 @@ export interface Snapshot {
   canUpdate: boolean;
   forwards: Forward[];
   commands: SavedCommand[];
+  databases: SavedDatabase[];
   approvedPrograms: string[];
   openTabs: OpenTab[];
   terminals: { id: string; name: string }[];
@@ -233,6 +267,8 @@ export interface ConnectionInfo {
   vouchedBy: string | null;
   signedInWith: string;
   hops: number;
+  /** The IP address, if no other machine is in between. */
+  address: string | null;
 }
 
 export interface FileEntry {
@@ -312,6 +348,7 @@ export type Purpose =
   | { kind: "files" }
   | { kind: "filesAs"; user: string; via: Via }
   | { kind: "stats" }
+  | { kind: "database"; id: string }
   | { kind: "forward"; id: string }
   | { kind: "install"; keyId: string; replaces?: string };
 

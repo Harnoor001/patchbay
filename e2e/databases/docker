@@ -1,0 +1,8 @@
+#!/bin/bash
+# Stands in for Docker: "exec" runs the command right here, if the container is the one called `store`.
+[ "$1" = exec ] || exit 1
+shift; who=
+while [[ $1 == -* ]]; do case $1 in -e) export "${2?}" 2>/dev/null; shift 2 ;; -u) who=$2; shift 2 ;; *) shift ;; esac; done
+[ "$1" = store ] || { echo "Error response from daemon: No such container: $1" >&2; exit 1; }
+shift; echo "in the container as ${who:-its own user}"
+exec "$@"
