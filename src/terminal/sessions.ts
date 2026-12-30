@@ -8,7 +8,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import { asError, ipc } from "../lib/ipc";
-import { isSsh } from "../lib/hosts";
+import { hasFiles, isFtp, isSsh } from "../lib/hosts";
 import { type Layout, panes, resize, split, without } from "../lib/layout";
 import { Meter, placeOf, turn, waitAfter } from "../lib/link";
 import { type Group, type PaneKind, type SideName, type Tab, attempt, choose, get, set, toast, toastError, uid, useStore } from "../lib/store";
@@ -708,6 +708,7 @@ export function openFiles(hostId: string, o: { profileId?: string; path?: string
   const host = get().snap?.hosts.find((h) => h.id === hostId);
   if (!host) return;
   const profileId = o.profileId ?? host.defaultProfileId;
+  if (!hasFiles(host.profiles.find((p) => p.id === profileId))) return toast("Files need SSH or FTP. This connection has neither.");
   const [left, right] = [onSide("left"), onSide("right")];
   const there = [left, right].find((t) => t && t.hostId === hostId && t.profileId === profileId && t.pane.kind === "files" && !t.pane.as && !o.path);
   set({ view: "files", palette: false });
@@ -767,6 +768,8 @@ export async function connectHost(hostId: string, o: ConnectOptions = {}) {
   if (!snap || !host) return;
   const profileId = o.profileId ?? host.defaultProfileId;
   const profile = host.profiles.find((p) => p.id === profileId);
+  // There is nothing to type into, only files.
+  if (isFtp(profile)) return openFiles(hostId, { profileId });
   const app = o.app ?? snap.settings.openIn;
   // Other terminals are handed an ssh command.
   if (app !== "builtin" && isSsh(profile)) {

@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AUTH_LABEL, PROTOCOL_LABEL, USUAL_PORT, address, allTags, isSsh, portName } from "../lib/hosts";
+import { AUTH_LABEL, ENCRYPTION_LABEL, PROTOCOL_LABEL, USUAL_PORTS, address, allTags, isFtp, isSsh, portName, usualPort } from "../lib/hosts";
 import { asError, ipc } from "../lib/ipc";
 import { parsePasted } from "../lib/sshCommand";
 import { refresh, set, toast, uid, useStore } from "../lib/store";
-import type { AppError, AuthMethod, ConnectionInfo, Host, Jump, Line, Profile, Protocol, Question, SerialPort, SessionEvent } from "../lib/types";
+import type { AppError, AuthMethod, ConnectionInfo, Encryption, Host, Jump, Line, Profile, Protocol, Question, SerialPort, SessionEvent } from "../lib/types";
 import { connectHost } from "../terminal/sessions";
-import { PromptCard, STAGES } from "./Connecting";
+import { PromptCard, stageSays } from "./Connecting";
 import { Icon } from "./Icon";
 import { Cursor } from "./Cursor";
 import { ask } from "./Overlays";
@@ -15,6 +15,7 @@ const newProfile = (username: string, keyId: string | null): Profile => ({
   id: uid(), name: "Direct", protocol: "ssh", hostname: "", port: 22, username, auth: keyId ? "key" : "password", keyId, jumps: [], proxyCommand: "", hasSavedPassword: false, hasSavedSudo: false, lastAddress: null, users: [],
   advanced: { connectTimeoutSecs: 15, keepaliveSecs: 30, term: "xterm-256color", startupCommand: "", env: [], tmux: false, forwardAgent: false, forwardX11: false },
   line: { speed: 115_200, dataBits: 8, parity: "none", stopBits: 1, flow: "none" },
+  encryption: "tls",
 });
 
 type Test = { state: "running"; id: string; stage: string; prompt: { id: string; question: Question } | null } | { state: "ok"; info: ConnectionInfo } | { state: "failed"; error: AppError };
@@ -66,9 +67,11 @@ function Form({ original, startOn, passwordsFirst }: { original: Host | null; st
     editProfile({
       protocol,
       ...(other && { hostname: aside.current[slot(protocol)] ?? "" }),
-      ...(protocol !== "serial" && [0, 22, 23].includes(p.port) && { port: USUAL_PORT[protocol] }),
+      ...(protocol !== "serial" && USUAL_PORTS.includes(p.port) && { port: usualPort({ protocol, encryption: p.encryption }) }),
     });
   };
+  const encrypt = (encryption: Encryption) =>
+    editProfile({ encryption, ...(USUAL_PORTS.includes(p.port) && { port: usualPort({ protocol: p.protocol, encryption }) }) });
 
   const stop = () => {
     if (test?.state === "running") void ipc.call("close_session", { id: test.id }).catch(() => {});
@@ -87,10 +90,15 @@ function Form({ original, startOn, passwordsFirst }: { original: Host | null; st
     if (!x) return editProfile({ hostname: text });
     // Only a whole command says which of the two is meant.
     const protocol = x.protocol ?? (/^ssh(\s|:)/.test(text.trim()) ? "ssh" : p.protocol);
-    const port = x.port === 22 && protocol === "telnet" && !text.includes(":22") ? 23 : (x.port ?? (protocol !== p.protocol ? USUAL_PORT[protocol] : undefined));
+    const encryption = x.encryption ?? p.encryption;
+    const usual = usualPort({ protocol, encryption });
+    // Without a port in it, `ada@example.edu` is taken for SSH.
+    const port = x.port === 22 && protocol !== "ssh" && !text.includes(":22") ? usual : (x.port ?? (protocol !== p.protocol ? usual : undefined));
+    if (x.password) setPasswords((o) => ({ ...o, [p.id]: x.password! }));
     const key = x.identityFile && keys.find((k) => k.privatePath?.endsWith(`/${x.identityFile!.split("/").at(-1)}`));
     editProfile({
       protocol,
+      encryption,
       hostname: x.hostname ?? "",
       ...(x.username && { username: x.username }),
       ...(port && { port }),
@@ -125,10 +133,10 @@ function Form({ original, startOn, passwordsFirst }: { original: Host | null; st
   const runTest = async () => {
     const id = uid();
     setError(null);
-    setTest({ state: "running", id, stage: STAGES.resolving, prompt: null });
+    setTest({ state: "running", id, stage: stageSays("resolving", false), prompt: null });
     const mine = (f: (t: Extract<Test, { state: "running" }>) => Test) => setTest((t) => (t?.state === "running" && t.id === id ? f(t) : t));
     const onEvent = (e: SessionEvent) => {
-      if (e.type === "stage") mine((t) => ({ ...t, stage: e.hops > 1 ? `${STAGES[e.stage]}, ${e.label}` : STAGES[e.stage] }));
+      if (e.type === "stage") mine((t) => ({ ...t, stage: `${stageSays(e.stage, isFtp(p))}${e.hops > 1 ? `, ${e.label}` : ""}` }));
       if (e.type === "prompt") mine((t) => ({ ...t, prompt: e }));
       if (e.type === "promptClosed") mine((t) => ({ ...t, prompt: null }));
     };
@@ -152,6 +160,8 @@ function Form({ original, startOn, passwordsFirst }: { original: Host | null; st
   const key = keys.find((k) => k.id === p.keyId);
   const others = snap.hosts.filter((h) => h.id !== host.id && h.profiles.some(isSsh));
   const ssh = isSsh(p);
+  const ftp = isFtp(p);
+  const guest = ftp && !p.username.trim();
   const addressReady = p.hostname.trim() && (!ssh || (p.username.trim() && (p.auth !== "key" || p.keyId)));
 
   const forget = <T extends Record<string, string>>(o: T, v: string) => {
@@ -170,7 +180,7 @@ function Form({ original, startOn, passwordsFirst }: { original: Host | null; st
     </Field>
   );
   const passwordField = (
-    <Field label="Password" hint={passwords[p.id] ? "Will be saved in Keychain." : p.hasSavedPassword ? "A password is saved in Keychain. Type a new one to replace it." : !ssh ? `Optional. One click enters it where the ${p.protocol === "serial" ? "equipment" : "server"} asks.` : p.auth === "password" ? "Leave empty to be asked each time." : "Optional. One click enters it where sudo asks. Also used to sign in if the key is not accepted."} wide>
+    <Field label="Password" hint={passwords[p.id] ? "Will be saved in Keychain." : p.hasSavedPassword ? "A password is saved in Keychain. Type a new one to replace it." : ftp ? "Leave empty to be asked each time." : !ssh ? `Optional. One click enters it where the ${p.protocol === "serial" ? "equipment" : "server"} asks.` : p.auth === "password" ? "Leave empty to be asked each time." : "Optional. One click enters it where sudo asks. Also used to sign in if the key is not accepted."} wide>
       {(id, d) => (
         <div className="row nowrap">
           <SecretInput id={id} describedBy={d} value={passwords[p.id] ?? ""} placeholder={p.hasSavedPassword && passwords[p.id] === undefined ? "Saved" : ""} onChange={(v) => { setTest(null); setPasswords((o) => forget(o, v)); }} />
@@ -237,6 +247,12 @@ function Form({ original, startOn, passwordsFirst }: { original: Host | null; st
               {() => <Segmented label="Connect with" value={p.protocol} onChange={speak} options={(Object.keys(PROTOCOL_LABEL) as Protocol[]).map((x) => ({ value: x, label: PROTOCOL_LABEL[x] }))} />}
             </Field>
             {p.protocol === "telnet" && <p className="field-wide aside">Nothing is encrypted with Telnet. Anyone on the way can read what you type, passwords too. Use it on a network you trust, or through a jump host.</p>}
+            {ftp && (
+              <Field label="Encryption" hint={p.encryption === "tls" ? "The server is asked to encrypt before anything else is sent. If it cannot, Patchbay does not go on." : p.encryption === "fromTheStart" ? "For older servers that expect it at once, mostly on port 990." : undefined} wide>
+                {() => <Segmented label="Encryption" value={p.encryption} onChange={encrypt} options={(Object.keys(ENCRYPTION_LABEL) as Encryption[]).map((x) => ({ value: x, label: ENCRYPTION_LABEL[x] }))} />}
+              </Field>
+            )}
+            {ftp && p.encryption === "off" && <p className="field-wide aside">Anyone on the way can read your files and your password. Use it on a network you trust, or through a jump host.</p>}
             {p.protocol === "serial" && (
               <>
                 <PortPicker value={p.hostname} onChange={(hostname) => editProfile({ hostname })} />
@@ -258,7 +274,7 @@ function Form({ original, startOn, passwordsFirst }: { original: Host | null; st
                 {(id) => <input id={id} className="input mono" inputMode="numeric" value={p.port || ""} onChange={(e) => editProfile({ port: Math.min(65535, Number(e.target.value.replace(/\D/g, "")) || 0) })} />}
               </Field>
             </div>}
-            {p.protocol !== "serial" && <Field label="Username" hint={ssh ? undefined : "Optional. Some servers ask for it anyway."} wide>{(id, d) => <input id={id} aria-describedby={d} className="input mono" value={p.username} placeholder={ssh ? snap.localUser : ""} spellCheck={false} autoCapitalize="off" autoCorrect="off" onChange={(e) => editProfile({ username: e.target.value })} />}</Field>}
+            {p.protocol !== "serial" && <Field label="Username" hint={ssh ? undefined : ftp ? "Leave empty to sign in as a guest, where the server allows it." : "Optional. Some servers ask for it anyway."} wide>{(id, d) => <input id={id} aria-describedby={d} className="input mono" value={p.username} placeholder={ssh ? snap.localUser : ""} spellCheck={false} autoCapitalize="off" autoCorrect="off" onChange={(e) => editProfile({ username: e.target.value })} />}</Field>}
             {ssh && <Field label="Sign in with" wide>
               {() => <Segmented label="Sign in with" value={p.auth} onChange={(auth: AuthMethod) => editProfile({ auth, keyId: auth === "key" ? (p.keyId ?? keys[0]?.id ?? null) : p.keyId })} options={(Object.keys(AUTH_LABEL) as AuthMethod[]).map((a) => ({ value: a, label: AUTH_LABEL[a] }))} />}
             </Field>}
@@ -276,7 +292,7 @@ function Form({ original, startOn, passwordsFirst }: { original: Host | null; st
               </Field>
             )}
             {ssh && p.auth === "agent" && <p className="field-wide muted">{snap.agentRunning ? "Offers the keys your SSH agent is holding, such as those from a password manager." : "No SSH agent is running right now."}</p>}
-            {(!ssh || p.auth === "password") && passwordField}
+            {(ssh ? p.auth === "password" : !guest) && passwordField}
             {p.protocol !== "serial" && (!ssh || !p.proxyCommand) && <Jumps p={p} others={others} onChange={(jumps) => editProfile({ jumps })} />}
             {ssh && <div className="field-wide checks">
               <Check checked={p.advanced.tmux} onChange={(tmux) => editAdvanced({ tmux })}>
@@ -288,10 +304,10 @@ function Form({ original, startOn, passwordsFirst }: { original: Host | null; st
               <button type="button" className="disclosure" aria-expanded={more} onClick={() => setMore(!more)}><Icon name={more ? "down" : "right"} size={14} /> Advanced</button>
             </div>
             {more && p.protocol === "serial" && <LineFields line={p.line} onChange={editLine} />}
-            {more && p.protocol === "telnet" && (
+            {more && (ftp || p.protocol === "telnet") && (
               <>
                 <Field label="Give up connecting after (seconds)" wide>{(id) => <input id={id} type="number" min={3} max={120} className="input" value={p.advanced.connectTimeoutSecs} onChange={(e) => editAdvanced({ connectTimeoutSecs: Number(e.target.value) })} />}</Field>
-                <Field label="Terminal type" wide>{(id) => <input id={id} className="input mono" value={p.advanced.term} spellCheck={false} onChange={(e) => editAdvanced({ term: e.target.value })} />}</Field>
+                {!ftp && <Field label="Terminal type" wide>{(id) => <input id={id} className="input mono" value={p.advanced.term} spellCheck={false} onChange={(e) => editAdvanced({ term: e.target.value })} />}</Field>}
               </>
             )}
             {more && ssh && (
@@ -332,7 +348,7 @@ function Form({ original, startOn, passwordsFirst }: { original: Host | null; st
               </>
             )}
           </div>
-          {test && <TestResult test={test} protocol={p.protocol} onStop={stop} />}
+          {test && <TestResult test={test} p={p} onStop={stop} />}
         </fieldset>
 
         {error && <div className="failure field-wide" role="alert"><h3>{error.message}</h3>{error.hint && <p>{error.hint}</p>}</div>}
@@ -475,7 +491,7 @@ function Jumps({ p, others, onChange }: { p: Profile; others: Host[]; onChange: 
   );
 }
 
-function TestResult({ test, protocol, onStop }: { test: Test; protocol: Protocol; onStop: () => void }) {
+function TestResult({ test, p, onStop }: { test: Test; p: Profile; onStop: () => void }) {
   const keys = useStore((s) => s.snap!.keys);
   if (test.state === "running") {
     return test.prompt ? (
@@ -485,10 +501,12 @@ function TestResult({ test, protocol, onStop }: { test: Test; protocol: Protocol
     );
   }
   if (test.state === "failed") return <div className="failure" role="alert"><h3>{test.error.message}</h3>{test.error.hint && <p>{test.error.hint}</p>}</div>;
+  const guest = isFtp(p) && !p.username.trim();
+  const says = guest ? "It works. Signed in as a guest." : isSsh(p) || isFtp(p) ? `It works. Signed in with ${test.info.signedInWith}.` : p.protocol === "telnet" ? "It answers." : "The port can be opened.";
   return (
     <div className={cx("test", "test-ok")} role="status">
       <Icon name="check" />
-      <div className="grow"><strong>{protocol === "ssh" ? <>It works. Signed in with {test.info.signedInWith}.</> : protocol === "telnet" ? "It answers." : "The port can be opened."}</strong><small>{test.info.serverVersion.replace(/^SSH-2.0-/, "")}</small></div>
+      <div className="grow"><strong>{says}</strong><small>{isFtp(p) ? test.info.cipher || "Not encrypted" : test.info.serverVersion.replace(/^SSH-2.0-/, "")}</small></div>
     </div>
   );
 }

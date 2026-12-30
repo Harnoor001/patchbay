@@ -24,7 +24,7 @@ Everything stays on your Mac. There is no account, sync or analytics.
 - Jump hosts, proxy commands, startup commands, environment variables, agent forwarding, and X11 forwarding with [XQuartz](https://www.xquartz.org)
 - Test a connection before saving it
 - Telnet and serial ports too, for switches, boards and older machines, with the same tabs and saved passwords. Patchbay says so wherever nothing is encrypted
-- Paste a whole `ssh user@host -p 2222 -J bastion` command and the form fills itself in
+- Paste a whole `ssh user@host -p 2222 -J bastion` command, or a link such as `ftps://user@host`, and the form fills itself in
 - See what each server has in one place: its IP address, key, saved password, sudo password and databases
 
 **Databases**
@@ -65,6 +65,7 @@ Everything stays on your Mac. There is no account, sync or analytics.
 - When a name is taken, replace the file, keep both, or skip it
 - Drop files in from the Finder, rename, delete, or edit one in your own editor
 - Uses SFTP, and SCP on servers that have no SFTP
+- FTP servers too, encrypted with TLS unless you choose otherwise, and through jump hosts if needed
 - Or keep a server's files open beside its terminal
 
 **Ports and commands**
@@ -165,7 +166,7 @@ The first build takes several minutes. To sign with your own certificate, pass i
 
 - Private keys are read only to sign in. Nothing in the app can return their contents to the interface.
 - Passwords and passphrases are saved only in the macOS Keychain, and only when you ask.
-- Servers are checked against `~/.ssh/known_hosts`. If a server's key changes, the connection stops with a clear warning.
+- Servers are checked against `~/.ssh/known_hosts`. If a server's key changes, the connection stops with a clear warning. The certificate of an FTP server is checked by macOS, or shown to you before your password is sent.
 - The app keeps no log.
 
 Details are in [docs/security.md](docs/security.md). Please report security problems privately through GitHub's security advisories, not in a public issue.
@@ -194,7 +195,7 @@ The tests make their own throwaway keys in `e2e/.run`, which git ignores. They n
 
 ## Not supported yet
 
-Remote desktops (RDP, VNC) and FTP. Config entries that use an unsupported option are imported with a note saying what was left out. Files can be dropped in from the Finder but not dragged out to it. Only macOS has been built and tested.
+Remote desktops (RDP, VNC). FTP works in passive mode only. Config entries that use an unsupported option are imported with a note saying what was left out. Files can be dropped in from the Finder but not dragged out to it. Only macOS has been built and tested.
 
 ## Licence
 

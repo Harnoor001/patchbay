@@ -2,7 +2,7 @@ import { callIt, inOrder, mine, seenOn } from "./access";
 import { asksPassword } from "./sudo";
 import { describe, expect, it } from "vitest";
 import { ago, duration, list } from "./format";
-import { NO_FILTERS, address, byUse, filterHosts, lineCode, rank, speaksSsh, statusOf } from "./hosts";
+import { address, byUse, filterHosts, hasFiles, isOpen, lineCode, NO_FILTERS, rank, speaksSsh, statusOf } from "./hosts";
 import { parseDestination, parsePasted } from "./sshCommand";
 import { advice } from "./keyAdvice";
 import { type Layout, panes, place, resize, split, without } from "./layout";
@@ -14,7 +14,7 @@ import type { Access, Holder, Host, Key, Profile, Stats } from "./types";
 const profile = (p: Partial<Profile>): Profile => ({
   id: "p", name: "Direct", protocol: "ssh", hostname: "h", port: 22, username: "u", auth: "key", keyId: null, jumps: [], proxyCommand: "", hasSavedPassword: false, hasSavedSudo: false, lastAddress: null, users: [],
   advanced: { connectTimeoutSecs: 15, keepaliveSecs: 30, term: "xterm", startupCommand: "", env: [], tmux: false, forwardAgent: false, forwardX11: false },
-  line: { speed: 115_200, dataBits: 8, parity: "none", stopBits: 1, flow: "none" }, ...p,
+  line: { speed: 115_200, dataBits: 8, parity: "none", stopBits: 1, flow: "none" }, encryption: "tls", ...p,
 });
 const host = (h: Partial<Host>): Host => ({
   id: h.name ?? "x", name: "x", description: "", notes: "", tags: [], workspaceId: null, pinned: false, profiles: [profile({})],
@@ -39,6 +39,14 @@ describe("pasted addresses", () => {
     expect(parsePasted("telnet -l ada 10.0.0.9 2323")).toEqual({ protocol: "telnet", hostname: "10.0.0.9", port: 2323, username: "ada" });
     expect(parsePasted("telnet://switch:22/")).toEqual({ protocol: "telnet", hostname: "switch", port: 22, username: undefined });
     for (const s of ["telnet", "telnet ", "telnet switch x", "telnet.example.edu"]) expect(parsePasted(s)).toBeNull();
+  });
+  it("reads links to files", () => {
+    expect(parsePasted("ftp://files.example.edu/pub/a b.txt")).toEqual({ protocol: "ftp", hostname: "files.example.edu", port: 21, username: undefined });
+    expect(parsePasted("ftps://ada@files.example.edu")).toEqual({ protocol: "ftp", encryption: "fromTheStart", hostname: "files.example.edu", port: 990, username: "ada" });
+    expect(parsePasted("FTP://ada%40lab:p%3Aq:r@[::1]:22/")).toEqual({ protocol: "ftp", hostname: "::1", port: 22, username: "ada@lab", password: "p:q:r" });
+    expect(parsePasted("ftp://ada:100%@files")?.password).toBe("100%");
+    expect(parsePasted("sftp://ada@files:2222/home")).toEqual({ protocol: "ssh", hostname: "files", port: 2222, username: "ada" });
+    for (const s of ["ftp://", "ftp:///pub", "sftps://x", "ftp.example.edu"]) expect(parsePasted(s)).toBeNull();
   });
   it("handles IPv6 and rubbish", () => {
     expect(parseDestination("[::1]:22")).toEqual({ hostname: "::1", port: 22, username: null });
@@ -70,6 +78,13 @@ describe("hosts", () => {
     expect(all.map(speaksSsh)).toEqual([true, false, false]);
     const found = (f: object) => filterHosts(all, { ...NO_FILTERS, ...f }, [], [], {}).map((h) => h.name);
     expect([found({ text: "telnet" }), found({ text: "serial" }), found({ auth: "password" })]).toEqual([["b"], ["c"], []]);
+  });
+  it("knows what FTP can do", () => {
+    const ftp = profile({ protocol: "ftp", hostname: "files", port: 21, username: "", auth: "password" });
+    const start = { ...ftp, encryption: "fromTheStart" as const, port: 990 };
+    expect([ftp, start, { ...ftp, port: 990 }, { ...start, port: 21 }].map(address)).toEqual(["files", "files", "files:990", "files:21"]);
+    expect([ftp, profile({}), profile({ protocol: "telnet" }), undefined].map(hasFiles)).toEqual([true, true, false, false]);
+    expect([ftp, start, { ...ftp, encryption: "off" as const }, profile({ encryption: "off" }), profile({ protocol: "telnet" })].map(isOpen)).toEqual([false, false, true, false, true]);
   });
   it("knows a host's status", () => {
     expect(statusOf(hosts[1], {})).toBe("failed");

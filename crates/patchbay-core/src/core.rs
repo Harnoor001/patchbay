@@ -29,10 +29,12 @@ use crate::session::access::{self, Access};
 use crate::session::auth::{AuthContext, Gate, SavedFlags};
 use crate::session::connect::{self, Connection, Hop, Identity};
 use crate::session::files::{self, Files};
+use crate::session::ftp::{self, Site};
 use crate::session::prompt::{Answer, Prompts, Question, Ui};
 use crate::session::shell::{self, Backlog, Controls, End, Input, Start};
 use crate::session::reach::{self, Place, Way};
 use crate::session::telnet::{self, Telnet};
+use crate::session::tls::Vouched;
 use crate::session::{ConnectionInfo, Event, Sink, Stage, forward, install, local, serial, stats, switch, x11};
 use crate::store::Store;
 use crate::validate;
@@ -204,6 +206,7 @@ pub struct Snapshot {
     pub databases: Vec<SavedDatabase>,
     pub access: Vec<Access>,
     pub approved_programs: Vec<String>,
+    pub certificates: Vec<Certificate>,
     pub open_tabs: Vec<OpenTab>,
     pub ssh_dir: String,
     pub local_user: String,
@@ -332,6 +335,26 @@ impl SavedFlags for Flags {
     }
 }
 
+/// Certificates that the user has said yes to.
+struct Certificates(Weak<Core>);
+
+impl Vouched for Certificates {
+    fn known(&self, host: &str, port: u16) -> Option<String> {
+        self.0.upgrade()?.store.read(|db| db.certificates.iter().find(|c| c.is_for(host, port)).map(|c| c.fingerprint.clone()))
+    }
+
+    fn trust(&self, host: &str, port: u16, fingerprint: &str) -> Result<()> {
+        let Some(core) = self.0.upgrade() else { return Ok(()) };
+        core.store.write(|db| {
+            db.certificates.retain(|c| !c.is_for(host, port));
+            db.certificates.push(Certificate { hostname: host.into(), port, fingerprint: fingerprint.into() });
+            Ok(())
+        })?;
+        core.platform.changed();
+        Ok(())
+    }
+}
+
 struct Owner(Weak<Core>);
 
 impl Gate for Owner {
@@ -413,6 +436,7 @@ impl Core {
             databases: db.databases.clone(),
             access: db.access.clone(),
             approved_programs: db.approved_programs.clone(),
+            certificates: db.certificates.clone(),
             open_tabs: db.open_tabs.clone(),
             ssh_dir: self.paths.ssh_dir.display().to_string(),
             local_user: whoami::username(),
@@ -916,8 +940,11 @@ impl Core {
         let (host, profile) = self.choose(&req.host_id, req.profile_id.as_deref(), req.key_id)?;
         let hops = self.route(&host, &profile, None)?;
         // Mistakes that can be seen now are reported now.
-        if !matches!(req.purpose, Purpose::Shell) {
-            only_ssh(&profile, "This")?;
+        match (&req.purpose, profile.protocol) {
+            (Purpose::Files, Protocol::Ftp) => {}
+            (Purpose::Shell, Protocol::Ftp) => return Err(AppError::invalid("FTP has no terminal, only files.")),
+            (Purpose::Shell, _) => {}
+            _ => only_ssh(&profile, "This")?,
         }
         match &req.purpose {
             Purpose::Container { id, .. } => drop(containers::shell(id)?),
@@ -958,8 +985,8 @@ impl Core {
     }
 
     async fn run_session(self: &Arc<Self>, plan: Plan, controls: Arc<Controls>, input: mpsc::Receiver<Input>, sink: Arc<dyn Sink>) {
-        // Only terminals count as visits to a host.
-        let entry = matches!(plan.purpose, Purpose::Shell).then(|| HistoryEntry {
+        // Only terminals count as visits to a host, and files where there is nothing else.
+        let entry = (matches!(plan.purpose, Purpose::Shell) || plan.profile.protocol == Protocol::Ftp).then(|| HistoryEntry {
             id: new_id(),
             host_id: plan.host.id.clone(),
             profile_id: plan.profile.id.clone(),
@@ -1354,7 +1381,31 @@ impl Core {
         Way::open(hops, &self.known, ui, &self.auth_context()).await
     }
 
-    /// A terminal over something other than SSH.
+    /// Signs in to a server that has only FTP, and says where the home folder is.
+    async fn sign_in(self: &Arc<Self>, (host, p): (&Host, &Profile), hops: &[Hop], given: Option<Secret>, can_save: bool, ui: &Ui) -> Result<(Arc<ftp::Ftp>, String, ConnectionInfo)> {
+        let site = Site {
+            label: host.name.clone(),
+            hostname: p.hostname.clone(),
+            port: p.port,
+            timeout: Duration::from_secs(p.advanced.connect_timeout_secs.into()),
+            keepalive: (p.advanced.keepalive_secs > 0).then(|| Duration::from_secs(p.advanced.keepalive_secs.into())),
+            encryption: p.encryption,
+            username: p.username.clone(),
+        };
+        let mut login = Login { core: self, host, profile: p, ui, given: given.filter(|g| !g.is_empty()), can_save, fresh: true, asked: 0, keep: None };
+        let way = self.way(hops, ui).await?;
+        let r = ftp::open(way, site, Arc::new(Certificates(Arc::downgrade(self))), ui, &mut login).await?;
+        if let Some(p2) = login.keep.take() {
+            // Now it is known to be right.
+            match self.secrets.set(&password_account(&host.id, &p.id), &p2) {
+                Ok(()) => Flags(Arc::downgrade(self)).password_saved(&host.id, &p.id),
+                Err(e) => ui.sink.event(Event::Notice { message: format!("The password was not saved. {}", e.message) }),
+            }
+        }
+        Ok(r)
+    }
+
+    /// A terminal over something other than SSH, or files over FTP.
     async fn serve_plain(
         self: &Arc<Self>,
         plan: &Plan,
@@ -1366,20 +1417,30 @@ impl Core {
         let ui = Ui::new(sink.clone(), self.prompts.clone(), controls.cancel.clone());
         let p = &plan.profile;
         let info = ConnectionInfo { hops: plan.hops.len() + 1, ..Default::default() };
+        if p.protocol == Protocol::Ftp {
+            let (ftp, home, info) = tokio::select! {
+                r = self.sign_in((&plan.host, p), &plan.hops, None, true, &ui) => r?,
+                () = controls.cancel.cancelled() => return Err(AppError::cancelled()),
+            };
+            let end = files::run_ftp(&ftp, home, (&plan.host.id, &plan.host.name), &controls.files, &controls.cancel, sink, || ready(&info)).await;
+            ftp.close().await;
+            return end;
+        }
         if p.protocol == Protocol::Serial {
             reach::stages(&ui, &plan.host.name, 1)(Stage::Connecting);
             let (path, line) = (p.hostname.clone(), p.line.clone());
             let port = tokio::task::spawn_blocking(move || serial::open(&path, &line)).await.map_err(|e| AppError::new(Code::Internal, e.to_string()))??;
             return serial::run(port, controls, input, sink, || ready(&info)).await;
         }
-        let (way, stream) = tokio::select! {
+        let (way, (stream, address)) = tokio::select! {
             r = async {
                 let way = self.way(&plan.hops, &ui).await?;
-                let stream = way.to(&place(&plan.host, p), reach::stages(&ui, &plan.host.name, way.hops())).await?;
-                Ok::<_, AppError>((way, stream))
+                let to = way.to(&place(&plan.host, p), reach::stages(&ui, &plan.host.name, way.hops())).await?;
+                Ok::<_, AppError>((way, to))
             } => r?,
             () = controls.cancel.cancelled() => return Err(AppError::cancelled()),
         };
+        let info = ConnectionInfo { address: address.map(|a| a.to_string()), ..info };
         let size = *controls.size.lock().unwrap();
         let end = telnet::run(stream, Telnet::new(&p.advanced.term, &p.username, size), controls, input, sink, || ready(&info)).await;
         way.close().await;
@@ -1498,28 +1559,33 @@ impl Core {
             config_origin: None,
         };
         self.check_references(&host)?;
-        let mut hops = self.route(&host, &profile, req.password)?;
+        let mut hops = self.route(&host, &profile, req.password.clone())?;
         if let Some(target) = hops.last_mut()
-            && !has_saved {
+            && !has_saved && profile.protocol == Protocol::Ssh {
                 // Offering to remember a password makes no sense before the host exists.
                 target.saved_as = None;
             }
         let (controls, _input) = self.register(&req.session_id, 80, 24)?;
         let ui = Ui::new(sink, self.prompts.clone(), controls.cancel.clone());
         let result = tokio::select! {
-            r = self.try_out(&host, &profile, &hops, &ui) => r,
+            r = self.try_out(&host, &profile, &hops, req.password, &ui) => r,
             () = controls.cancel.cancelled() => Err(AppError::cancelled()),
         };
         self.sessions.lock().unwrap().remove(&req.session_id);
         result
     }
 
-    async fn try_out(self: &Arc<Self>, host: &Host, profile: &Profile, hops: &[Hop], ui: &Ui) -> Result<ConnectionInfo> {
+    async fn try_out(self: &Arc<Self>, host: &Host, profile: &Profile, hops: &[Hop], password: Option<Secret>, ui: &Ui) -> Result<ConnectionInfo> {
         if profile.protocol == Protocol::Ssh {
             self.allow_programs(hops).await?;
             let conn = connect::connect(hops, &self.known, ui, &self.auth_context()).await?;
             let info = conn.info.clone();
             conn.close().await;
+            return Ok(info);
+        }
+        if profile.protocol == Protocol::Ftp {
+            let (ftp, _, info) = self.sign_in((host, profile), hops, password, profile.has_saved_password, ui).await?;
+            ftp.close().await;
             return Ok(info);
         }
         if profile.protocol == Protocol::Serial {
@@ -1540,6 +1606,14 @@ impl Core {
     pub async fn write(&self, id: &str, data: Bytes) -> Result<()> {
         let c = self.controls(id).ok_or_else(|| AppError::not_found("session"))?;
         c.input.send(Input::Data(data)).await.map_err(|_| AppError::not_found("session"))
+    }
+
+    /// The next connection to this server asks about its certificate again.
+    pub fn forget_certificate(&self, host: &str, port: u16) -> Result<()> {
+        self.store.write(|db| {
+            db.certificates.retain(|c| !c.is_for(host, port));
+            Ok(())
+        })
     }
 
     /// Makes sure the owner is here before a saved password is used, if that is switched on.
@@ -1841,6 +1915,54 @@ impl switch::Passwords for Passwords<'_> {
         match self.ui.ask(q).await? {
             Answer::Secret { value, remember } => {
                 self.keep = (remember && self.via == Via::Su).then(|| value.clone());
+                Ok(value)
+            }
+            _ => Err(AppError::cancelled()),
+        }
+    }
+}
+
+/// Finds the password for a server that does not speak SSH: the saved one first, then the user is
+/// asked.
+struct Login<'a> {
+    core: &'a Arc<Core>,
+    host: &'a Host,
+    profile: &'a Profile,
+    ui: &'a Ui,
+    /// Typed in already, while the host was being set up.
+    given: Option<Secret>,
+    can_save: bool,
+    /// The saved one has not been tried yet.
+    fresh: bool,
+    asked: usize,
+    /// To be saved if it turns out to be right.
+    keep: Option<Secret>,
+}
+
+impl switch::Passwords for Login<'_> {
+    async fn next(&mut self, trouble: Option<String>) -> Result<Secret> {
+        if let Some(p) = self.given.take() {
+            return Ok(p);
+        }
+        let (host, profile) = (self.host, self.profile);
+        let mut reason = trouble;
+        if std::mem::take(&mut self.fresh) && profile.has_saved_password {
+            match self.core.saved_secret(&password_account(&host.id, &profile.id)).await {
+                Ok(Some(p)) => return Ok(p),
+                Ok(None) => {}
+                Err(e) => reason = Some(e.message),
+            }
+        } else if reason.is_some() && self.asked == 0 && profile.has_saved_password {
+            reason = Some("The saved password was not accepted.".into());
+        }
+        if self.asked == 3 {
+            return Err(AppError::new(Code::AuthFailed, format!("{} did not accept the password for {}.", host.name, profile.username)));
+        }
+        self.asked += 1;
+        let reason = reason.or_else(|| (profile.encryption == Encryption::Off).then(|| "It is sent without encryption, so others on the network can read it.".into()));
+        match self.ui.ask(Question::Password { username: profile.username.clone(), host: host.name.clone(), reason, can_save: self.can_save }).await? {
+            Answer::Secret { value, remember } => {
+                self.keep = (remember && self.can_save).then(|| value.clone());
                 Ok(value)
             }
             _ => Err(AppError::cancelled()),

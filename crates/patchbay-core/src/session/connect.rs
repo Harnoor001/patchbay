@@ -473,7 +473,7 @@ pub fn explain_tcp(e: &std::io::Error, host: &str, port: u16, local: bool) -> Ap
     use std::io::ErrorKind::*;
     match e.kind() {
         ConnectionRefused => AppError::new(Code::Refused, format!("{host} refused the connection on port {port}."))
-            .hint("The machine is reachable, but SSH is not listening there. Check the port."),
+            .hint("The machine is reachable, but nothing is listening there. Check the port."),
         HostUnreachable | NetworkUnreachable | AddrNotAvailable | NetworkDown => {
             let e = AppError::new(Code::Unreachable, format!("{host} cannot be reached from this network."));
             if cfg!(target_os = "macos") && local {

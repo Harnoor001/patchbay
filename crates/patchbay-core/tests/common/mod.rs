@@ -126,6 +126,7 @@ impl Lab {
         Profile {
             protocol: Protocol::Ssh,
             line: Line::default(),
+            encryption: Encryption::default(),
             id: new_id(),
             name: "Direct".into(),
             hostname: "127.0.0.1".into(),

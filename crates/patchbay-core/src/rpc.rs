@@ -270,6 +270,12 @@ struct AddAuthority {
 }
 
 #[derive(Deserialize)]
+struct OfServer {
+    hostname: String,
+    port: u16,
+}
+
+#[derive(Deserialize)]
 struct RemoveAuthority {
     patterns: String,
     fingerprint: String,
@@ -558,6 +564,11 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
         "remove_authority" => {
             let r: RemoveAuthority = args(a)?;
             core.known.remove_authority(&r.patterns, &r.fingerprint)?;
+            Ok(Value::Null)
+        }
+        "forget_certificate" => {
+            let r: OfServer = args(a)?;
+            core.forget_certificate(&r.hostname, r.port)?;
             Ok(Value::Null)
         }
         "unlock_passwords" => {

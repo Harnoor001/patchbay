@@ -1,5 +1,5 @@
 import { type CSSProperties, type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
-import { PromptCard, Route, STAGES } from "../components/Connecting";
+import { PromptCard, Route, stageSays } from "../components/Connecting";
 import { Icon } from "../components/Icon";
 import { Cursor, type CursorState } from "../components/Cursor";
 import { ask } from "../components/Overlays";
@@ -370,7 +370,7 @@ function Progress({ tab }: { tab: Tab }) {
           tab.prompts.slice(0, 1).map((p) => <PromptCard key={p.id} id={p.id} q={p.question} keys={snap.keys} />)
         ) : (
           <div className="working">
-            <p role="status">{profile?.protocol === "serial" ? "Opening the port" : STAGES[tab.stage?.stage ?? "resolving"]}</p>
+            <p role="status">{profile?.protocol === "serial" ? "Opening the port" : stageSays(tab.stage?.stage ?? "resolving", tab.pane.kind === "files")}</p>
             <p className="muted">{profile && address(profile)}</p>
             <Button onClick={() => link(tab.id).disconnect()}>Cancel</Button>
           </div>

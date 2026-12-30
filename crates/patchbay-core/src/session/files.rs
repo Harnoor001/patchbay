@@ -22,7 +22,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::connect::Connection;
 pub use super::disk::Kind;
-use super::disk::{Disk, Meta, oops};
+use super::disk::{Disk, Meta, Reader, Writer, oops};
+use super::ftp::Ftp;
 use super::scp::{self, Commands};
 use super::shell::End;
 use super::{Event, Sink};
@@ -163,11 +164,11 @@ pub fn join(dir: &str, name: &str) -> String {
     if dir.ends_with('/') { format!("{dir}{name}") } else { format!("{dir}/{name}") }
 }
 
-fn base(path: &str) -> &str {
+pub(super) fn base(path: &str) -> &str {
     path.trim_end_matches('/').rsplit('/').next().unwrap_or_default()
 }
 
-fn folder_of(path: &str) -> &str {
+pub(super) fn folder_of(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(d, _)| d)
 }
 
@@ -429,22 +430,37 @@ impl Order {
         // Short, so a long name does not go over the limit.
         let part = format!("{}/.{}{PART}", folder_of(&target), &new_id()[..8]);
         let mut guard = Part { litter: &self.litter, path: Some(part.clone()) };
+        let mut dated = None;
         if !self.by_itself(&job, &part, progress).await.map_err(bad)? {
             let mut size = job.size;
             if matches!(to, Disk::Shell(_)) {
                 // This has to be right to the byte, and planning may have been a while ago.
                 size = from.look(&job.from).await.map_err(bad)?.map_or(size, |m| m.size);
             }
-            let mut source = from.read(&job.from).await.map_err(bad)?;
-            let mut out = to.write(&part, size).await.map_err(bad)?;
-            let mut buf = vec![0u8; CHUNK];
-            loop {
-                let n = source.read(&mut buf).await.map_err(bad)?;
-                if n == 0 {
-                    break;
+            let (mut source, mut out);
+            if from.rank() > 0 && from.rank() == to.rank() {
+                // FTP cannot copy by itself, and the server may not allow a second connection for it.
+                let mut halfway = scratch().map_err(bad)?;
+                source = from.read(&job.from).await.map_err(bad)?;
+                let mut into = Writer::Here(tokio::fs::File::from_std(halfway.try_clone().map_err(bad)?));
+                pour(&mut source, &mut into, |n| progress.moved(n / 2)).await.map_err(bad)?;
+                into.finish().await.map_err(bad)?;
+                dated = source.dated();
+                std::io::Seek::rewind(&mut halfway).map_err(bad)?;
+                source = Reader::Here(tokio::fs::File::from_std(halfway));
+                out = to.write(&part, size).await.map_err(bad)?;
+                pour(&mut source, &mut out, |n| progress.moved(n - n / 2)).await.map_err(bad)?;
+            } else {
+                // Always in the same order, so that copies in both directions do not wait for each other.
+                if to.rank() < from.rank() {
+                    out = to.write(&part, size).await.map_err(bad)?;
+                    source = from.read(&job.from).await.map_err(bad)?;
+                } else {
+                    source = from.read(&job.from).await.map_err(bad)?;
+                    out = to.write(&part, size).await.map_err(bad)?;
                 }
-                out.write_all(&buf[..n]).await.map_err(bad)?;
-                progress.moved(n as u64);
+                dated = source.dated();
+                pour(&mut source, &mut out, |n| progress.moved(n)).await.map_err(bad)?;
             }
             out.finish().await.map_err(bad)?;
         }
@@ -452,7 +468,8 @@ impl Order {
             // Matters when root replaces a file that belongs to someone else.
             to.give(&part, owner).await;
         }
-        to.stamp(&part, mode, job.modified).await;
+        // Lists are not always exact about the time.
+        to.stamp(&part, mode, job.modified.and(dated).or(job.modified)).await;
         if self.to.is_here() && self.how != OnConflict::Replace && to.look(&target).await.map_err(bad)?.is_some() {
             target = join(folder_of(&target), &free_name(to, folder_of(&target), &name).await?);
         }
@@ -495,6 +512,24 @@ impl Order {
             }
         }
     }
+}
+
+async fn pour(from: &mut Reader, to: &mut Writer, moved: impl Fn(u64)) -> std::io::Result<()> {
+    let mut buf = vec![0u8; CHUNK];
+    while let n @ 1.. = from.read(&mut buf).await? {
+        to.write_all(&buf[..n]).await?;
+        moved(n as u64);
+    }
+    Ok(())
+}
+
+/// A file on this computer that has no name, so that it is gone as soon as it is not used.
+fn scratch() -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = std::env::temp_dir().join(format!("patchbay-{}", new_id()));
+    let f = std::fs::OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&path)?;
+    std::fs::remove_file(&path)?;
+    Ok(f)
 }
 
 fn taken(name: &str) -> AppError {
@@ -558,7 +593,21 @@ pub async fn run(
         }
     };
     let side = Side { disk, name: name.into(), host: host.into(), conn: Arc::downgrade(conn), stop: stop.child_token() };
-    serve(conn, side, home, place, stop, sink, ready).await
+    serve(conn.ended(), side, home, place, stop, sink, ready).await
+}
+
+/// The files of a server that has only FTP.
+pub async fn run_ftp(
+    ftp: &Arc<Ftp>,
+    home: String,
+    (host, name): (&str, &str),
+    place: &Mutex<Option<Arc<Files>>>,
+    stop: &CancellationToken,
+    sink: &Arc<dyn Sink>,
+    ready: impl FnOnce(),
+) -> Result<End> {
+    let side = Side { disk: Disk::Ftp(ftp.clone()), name: name.into(), host: host.into(), conn: Weak::new(), stop: stop.child_token() };
+    serve(ftp.ended(), side, home, place, stop, sink, ready).await
 }
 
 /// The same as another user, for whom SFTP is already open.
@@ -573,11 +622,11 @@ pub async fn run_as(
 ) -> Result<End> {
     // Without the connection, because commands on it would run as the user who signed in.
     let side = Side { disk: Disk::Sftp(sftp), name, host: host.into(), conn: Weak::new(), stop: stop.child_token() };
-    serve(conn, side, home, place, stop, sink, ready).await
+    serve(conn.ended(), side, home, place, stop, sink, ready).await
 }
 
 async fn serve(
-    conn: &Arc<Connection>,
+    ended: impl Future<Output = String>,
     side: Side,
     home: String,
     place: &Mutex<Option<Arc<Files>>>,
@@ -589,7 +638,7 @@ async fn serve(
     *place.lock().unwrap() = Some(files.clone());
     ready();
     let end = tokio::select! {
-        why = conn.ended() => End::Lost(why),
+        why = ended => End::Lost(why),
         () = stop.cancelled() => End::ByUser,
     };
     *place.lock().unwrap() = None;
@@ -649,6 +698,11 @@ impl Files {
             })
             .collect();
         Ok(Listing { path, entries, cut })
+    }
+
+    /// What the server says now, not what it said a moment ago.
+    async fn look_again(&self, path: &str) -> Option<Meta> {
+        self.side.disk.look_again(path).await.ok().flatten()
     }
 
     async fn look(&self, path: &str) -> Result<Option<Meta>> {
@@ -880,8 +934,8 @@ impl Files {
                 continue;
             }
             last = now;
-            let their = async |side: &Side| side.disk.look(&remote).await.ok().flatten().map(|m| (m.modified, m.size));
-            let changed = their(&self.side).await != theirs;
+            let their = async || self.look_again(&remote).await.map(|m| (m.modified, m.size));
+            let changed = their().await != theirs;
             let order = Order::new(Side::here(CancellationToken::new()), self.side.clone(), OnConflict::Replace);
             let (o, from, to, name) = (order.clone(), local.display().to_string(), remote.clone(), base(&remote).to_string());
             let (tx, rx) = tokio::sync::oneshot::channel();
@@ -899,7 +953,7 @@ impl Files {
                 r.map(|_| Some("Saved to the server.".into()))
             });
             if rx.await.is_ok() {
-                theirs = their(&self.side).await;
+                theirs = their().await;
             }
         }
         // The copy stays: the editor may still be open, with changes that never got out.

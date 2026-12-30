@@ -4,12 +4,13 @@ import { ask } from "../components/Overlays";
 import { Button, IconButton, Menu, type MenuAt, MenuButton, type MenuItem, cx } from "../components/ui";
 import { across, baseName, carry, copyAcross, inPlace, isBusy, lookAgain, placeName, upload, within } from "../lib/copies";
 import { duration, list as sentence, plural, stamp } from "../lib/format";
+import { isSsh } from "../lib/hosts";
 import { asError, ipc } from "../lib/ipc";
 import { panes } from "../lib/layout";
 import { type Tab, attempt, get, set, toast, useStore } from "../lib/store";
 import { quote, size } from "../lib/text";
 import type { AppError, FileEntry, Listing, Transfer } from "../lib/types";
-import { isTerminal, link, openFiles, seeAs, session, showTab, sideOf } from "../terminal/sessions";
+import { isTerminal, link, openFiles, profileOf, seeAs, session, showTab, sideOf } from "../terminal/sessions";
 
 type Sort = "name" | "size" | "modified";
 const parent = (p: string) => p.replace(/\/[^/]*$/, "") || "/";
@@ -238,7 +239,8 @@ export function Files({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean 
       : ["line", { label: "Upload files\u2026", icon: "upload", run: () => void upload(tab, path!) }, { label: "Upload folders\u2026", icon: "folder", run: () => void upload(tab, path!, { folders: true }) }, "line",
           ...(side ? [] : [{ label: "Show beside this Mac", icon: "laptop", run: () => openFiles(tab.hostId, { profileId: tab.profileId, path }) }]),
           ...(tab.pane.kind === "files" && tab.pane.as ? [{ label: "See as yourself again", icon: "hosts", run: () => seeAs(tab.id, null) }] : []),
-          { label: "See as another user\u2026", icon: "key", run: () => set({ switching: tab.id }) }] as MenuItem[]),
+          // Becoming another user takes a shell.
+          ...(isSsh(profileOf(tab)) ? [{ label: "See as another user\u2026", icon: "key", run: () => set({ switching: tab.id }) }] : [])] as MenuItem[]),
   ];
 
   const keys = (e: KeyboardEvent) => {

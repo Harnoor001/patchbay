@@ -5,7 +5,7 @@ import { byUse, hostsUsing } from "../lib/hosts";
 import { type Task, set, toast, useStore } from "../lib/store";
 import { forget, start, stop } from "../lib/tasks";
 import type { Host, Key } from "../lib/types";
-import { PromptCard, STAGES } from "./Connecting";
+import { PromptCard, stageSays } from "./Connecting";
 import { Icon } from "./Icon";
 import { Cursor } from "./Cursor";
 import { Button, Check, Dialog, Field, cx } from "./ui";
@@ -27,7 +27,7 @@ export function KeyDialogs() {
 function Progress({ t }: { t: Task }) {
   const keys = useStore((s) => s.snap!.keys);
   if (t.prompts[0]) return <PromptCard key={t.prompts[0].id} id={t.prompts[0].id} q={t.prompts[0].question} keys={keys} />;
-  return <p className="installing" role="status"><span className="spinner" aria-hidden /> {t.stage?.stage === "openingShell" ? "Adding the key and trying it" : STAGES[t.stage?.stage ?? "resolving"]}</p>;
+  return <p className="installing" role="status"><span className="spinner" aria-hidden /> {t.stage?.stage === "openingShell" ? "Adding the key and trying it" : stageSays(t.stage?.stage ?? "resolving", false)}</p>;
 }
 
 function Install({ hostId, profileId, keyId: given }: { hostId: string; profileId: string; keyId: string }) {

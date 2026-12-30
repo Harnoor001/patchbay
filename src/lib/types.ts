@@ -2,8 +2,11 @@
 
 export type AuthMethod = "key" | "agent" | "password";
 
-/** What the other side speaks. Everything but a terminal needs SSH. */
-export type Protocol = "ssh" | "telnet" | "serial";
+/** What the other side speaks. SSH has everything, FTP has files, and the others have a terminal. */
+export type Protocol = "ssh" | "ftp" | "telnet" | "serial";
+
+/** How FTP is encrypted: when the server is asked to, from the first byte, or not at all. */
+export type Encryption = "tls" | "fromTheStart" | "off";
 
 /** How a serial port is set. */
 export interface Line {
@@ -58,6 +61,7 @@ export interface Profile {
   proxyCommand: string;
   advanced: Advanced;
   line: Line;
+  encryption: Encryption;
   hasSavedPassword: boolean;
   /** A password for sudo that is not the one above. */
   hasSavedSudo: boolean;
@@ -255,6 +259,8 @@ export interface Snapshot {
   databases: SavedDatabase[];
   access: Access[];
   approvedPrograms: string[];
+  /** Certificates that the user has said yes to. */
+  certificates: { hostname: string; port: number; fingerprint: string }[];
   openTabs: OpenTab[];
   terminals: { id: string; name: string }[];
   sshDir: string;
@@ -297,6 +303,7 @@ export interface KnownKey {
 
 export type Question =
   | { kind: "hostKey"; host: string; port: number; algorithm: string; fingerprint: string; status: "unknown" | "otherTypes" | "changed"; known: KnownKey[] }
+  | { kind: "certificate"; host: string; port: number; fingerprint: string; known: string | null; why: string }
   | { kind: "password"; username: string; host: string; reason: string | null; canSave: boolean }
   | { kind: "passphrase"; keyName: string; path: string; reason: string | null; canSave: boolean }
   | { kind: "interactive"; username: string; host: string; name: string; instructions: string; fields: { label: string; visible: boolean }[]; reason: string | null; canSave: boolean };

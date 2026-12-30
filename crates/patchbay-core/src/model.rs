@@ -82,6 +82,21 @@ pub enum Protocol {
     Ssh,
     Telnet,
     Serial,
+    /// Only files, no terminal.
+    Ftp,
+}
+
+/// How FTP is protected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Encryption {
+    /// Begins right after connecting, before anything is said. If the server cannot, that is the end.
+    #[default]
+    Tls,
+    /// The older way, on a port of its own.
+    FromTheStart,
+    /// Anyone on the network can read everything.
+    Off,
 }
 
 impl Protocol {
@@ -90,6 +105,7 @@ impl Protocol {
             Self::Ssh => "SSH",
             Self::Telnet => "Telnet",
             Self::Serial => "a serial port",
+            Self::Ftp => "FTP",
         }
     }
 }
@@ -177,6 +193,8 @@ pub struct Profile {
     pub advanced: Advanced,
     #[serde(default)]
     pub line: Line,
+    #[serde(default)]
+    pub encryption: Encryption,
     #[serde(default)]
     pub has_saved_password: bool,
     /// A password for sudo that is not the one for signing in.
@@ -482,6 +500,21 @@ impl Default for Settings {
 
 pub const SCHEMA_VERSION: u32 = 2;
 
+/// A server's certificate that nobody vouches for, but the user does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Certificate {
+    pub hostname: String,
+    pub port: u16,
+    pub fingerprint: String,
+}
+
+impl Certificate {
+    pub fn is_for(&self, host: &str, port: u16) -> bool {
+        self.hostname.eq_ignore_ascii_case(host) && self.port == port
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Database {
@@ -499,6 +532,8 @@ pub struct Database {
     pub databases: Vec<SavedDatabase>,
     /// Which keys open which server, as last seen there.
     pub access: Vec<Access>,
+    /// Certificates that the user has said yes to.
+    pub certificates: Vec<Certificate>,
     /// `ProxyCommand` programs the user has agreed to run on this computer.
     pub approved_programs: Vec<String>,
     pub open_tabs: Vec<OpenTab>,
@@ -519,6 +554,7 @@ impl Default for Database {
             commands: vec![],
             databases: vec![],
             access: vec![],
+            certificates: vec![],
             approved_programs: vec![],
             open_tabs: vec![],
         }

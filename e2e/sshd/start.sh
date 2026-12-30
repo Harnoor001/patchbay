@@ -4,7 +4,9 @@
 #        2207 host certificate | 2208 one for another name | 2209 one that has expired. All three
 #        also take user certificates.
 #        2211 without SFTP, where `router` finds next to nothing
-#        2301 Telnet | 2302 FTP | 2303 FTP with TLS | 2304 RDP | 2305 VNC | 6087 an X server
+#        2301 Telnet | 2304 RDP | 2305 VNC | 6087 an X server
+#        FTP: 2302 vsftpd | 2303 vsftpd with TLS | 2308 the same with TLS from the start
+#             2306 ProFTPD with TLS | 2307 ProFTPD, two connections at most
 #        2299 on the container's loopback, so only reachable through a jump host
 set -e
 for set in a b; do
@@ -92,13 +94,44 @@ xrdp --nodaemon --config /etc/xrdp/test.ini > /var/log/xrdp-test.log 2>&1 &
 echo "2301 stream tcp nowait root /usr/sbin/telnetd telnetd" > /etc/inetd-test.conf
 inetd -i /etc/inetd-test.conf &
 mkdir -p /run/vsftpd/empty
-ftp() { # port extra-options...
-  printf '%s\n' listen=YES listen_port=$1 background=NO local_enable=YES write_enable=YES local_umask=022 pasv_min_port=2310 pasv_max_port=2319 \
-    pasv_address=127.0.0.1 seccomp_sandbox=NO utf8_filesystem=YES secure_chroot_dir=/run/vsftpd/empty pam_service_name=vsftpd "${@:2}" > /etc/vsftpd-$1.conf
+ftp() { # port first-data-port extra-options...
+  printf '%s\n' listen=YES listen_port=$1 background=NO local_enable=YES write_enable=YES local_umask=022 pasv_min_port=$2 pasv_max_port=$(($2 + 9)) \
+    pasv_address=127.0.0.1 seccomp_sandbox=NO utf8_filesystem=YES secure_chroot_dir=/run/vsftpd/empty pam_service_name=vsftpd "${@:3}" > /etc/vsftpd-$1.conf
   vsftpd /etc/vsftpd-$1.conf &
 }
-ftp 2302
-ftp 2303 ssl_enable=YES force_local_logins_ssl=YES force_local_data_ssl=YES rsa_cert_file=/etc/ssh/tls.crt rsa_private_key_file=/etc/ssh/tls.key
+ftp 2302 2310
+T="ssl_enable=YES force_local_logins_ssl=YES force_local_data_ssl=YES rsa_cert_file=/etc/ssh/tls.crt rsa_private_key_file=/etc/ssh/tls.key"
+ftp 2303 2320 $T
+ftp 2308 2350 $T implicit_ssl=YES
+proftpd_on() { # port first-data-port extra-lines
+  cat > /etc/proftpd-$1.conf <<X
+ModulePath /usr/lib/proftpd
+LoadModule mod_tls.c
+ServerName "test"
+ServerType standalone
+DefaultServer on
+UseIPv6 off
+Port $1
+PassivePorts $2 $(($2 + 9))
+MasqueradeAddress 127.0.0.1
+User proftpd
+Group nogroup
+RequireValidShell off
+AuthPAMConfig proftpd
+AllowOverwrite on
+PidFile /run/proftpd-$1.pid
+ScoreboardFile /run/proftpd-$1.score
+$3
+X
+  proftpd -n -q -c /etc/proftpd-$1.conf > /var/log/proftpd-$1.log 2>&1 &
+}
+proftpd_on 2306 2330 "TLSEngine on
+TLSRequired on
+TLSRSACertificateFile /etc/ssh/tls.crt
+TLSRSACertificateKeyFile /etc/ssh/tls.key
+TLSVerifyClient off
+TLSLog /var/log/proftpd-tls.log"
+proftpd_on 2307 2340 "MaxClientsPerHost 2"
 # A small web page on the inside, for port forwards.
 mkdir -p /srv/web && echo "hello from the inside" > /srv/web/index.html
 (cd /srv/web && exec python3 -m http.server 8099 --bind 127.0.0.1 >/dev/null 2>&1) &

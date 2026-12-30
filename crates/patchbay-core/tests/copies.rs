@@ -111,7 +111,7 @@ async fn from_one_server_to_another_and_back_here() {
         }
         let t = transfer(&b, &id).await;
         assert_eq!(t.state, if cut { State::Failed } else { State::Cancelled }, "{t:?}");
-        assert!(!cut || t.note.unwrap().contains("was disconnected before"));
+        assert!(!cut || t.note.as_ref().unwrap().contains("was disconnected before"), "{t:?}");
         assert_eq!(run(&l, &two, &format!("ls -A {to}")).await, "site\n");
     }
     run(&l, &two, &format!("rm -rf {from} {to}")).await;

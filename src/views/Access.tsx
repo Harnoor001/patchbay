@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { PromptCard, STAGES } from "../components/Connecting";
+import { PromptCard, stageSays } from "../components/Connecting";
 import { Cursor } from "../components/Cursor";
 import { ask } from "../components/Overlays";
 import { Acts, Page } from "../components/Page";
@@ -90,7 +90,7 @@ function Details({ h, r, t, find }: { h: Host; r?: Report; t?: Task; find: strin
     <>
       <Acts>
         {working(t) ? <Button onClick={() => stop(accessKey(h.id))}>Stop</Button> : <Button tone="primary" onClick={() => void check([h])}>{r ? "Check again" : "Check who can get in"}</Button>}
-        {working(t) ? <span className="installing" role="status"><span className="spinner" aria-hidden /> {t!.stage?.stage === "openingShell" || t!.state === "on" ? "Reading the keys" : STAGES[t!.stage?.stage ?? "resolving"]}</span> : r && <span className="checked">Checked {soft(ago(r.checkedAt))}</span>}
+        {working(t) ? <span className="installing" role="status"><span className="spinner" aria-hidden /> {t!.stage?.stage === "openingShell" || t!.state === "on" ? "Reading the keys" : stageSays(t!.stage?.stage ?? "resolving", false)}</span> : r && <span className="checked">Checked {soft(ago(r.checkedAt))}</span>}
       </Acts>
       {t?.prompts[0] && <PromptCard key={t.prompts[0].id} id={t.prompts[0].id} q={t.prompts[0].question} keys={keys} />}
       {error && <div className="failure" role="alert"><h3>{error.message}</h3>{error.hint && <p>{error.hint}</p>}</div>}

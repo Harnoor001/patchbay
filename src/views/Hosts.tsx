@@ -8,7 +8,7 @@ import { hostMenu, keyMenu } from "../components/hostMenu";
 import { Button, Dialog, Menu, type MenuAt, MenuButton, type MenuItem, cx } from "../components/ui";
 import { ago, duration, list, plural } from "../lib/format";
 import { leave } from "../lib/glide";
-import { AUTH_LABEL, type Filters, NO_FILTERS, PROTOCOL_LABEL, STATUS_LABEL, type Status, address, allTags, byUse, defaultProfile, filterHosts, hostsUsing, isSsh, portName, rank, statusOf } from "../lib/hosts";
+import { AUTH_LABEL, type Filters, NO_FILTERS, PROTOCOL_LABEL, STATUS_LABEL, type Status, address, allTags, byUse, defaultProfile, filterHosts, hostsUsing, isFtp, isOpen, isSsh, portName, rank, statusOf } from "../lib/hosts";
 import { ipc } from "../lib/ipc";
 import { advice } from "../lib/keyAdvice";
 import { lookToday } from "../components/updates";
@@ -184,6 +184,7 @@ function Details({ h, status, onOpen }: { h: Host; status: Status; onOpen: () =>
   const failed = status === "failed" && h.lastResult;
   const ssh = isSsh(p);
   const serial = p.protocol === "serial";
+  const guest = isFtp(p) && !p.username;
   return (
     <>
       <Acts>
@@ -200,7 +201,7 @@ function Details({ h, status, onOpen }: { h: Host; status: Status; onOpen: () =>
       )}
       <Facts>
         {h.description && <Fact name="About">{h.description}</Fact>}
-        {!ssh && <Fact name="Type">{name}{!serial && <small>Nothing is encrypted</small>}</Fact>}
+        {!ssh && <Fact name="Type">{name}{isOpen(p) ? <small>Nothing is encrypted</small> : isFtp(p) && <small>Encrypted with TLS</small>}</Fact>}
         <Fact name={serial ? "Port" : "Address"}>
           <Address>{serial ? portName(p.hostname) : address(p)}</Address>
           {p.jumps.length > 0 && <small>Through {list(p.jumps.map((j) => (j.kind === "host" ? (hosts.find((x) => x.id === j.hostId)?.name ?? "a deleted host") : j.hostname)))}</small>}
@@ -216,7 +217,7 @@ function Details({ h, status, onOpen }: { h: Host; status: Status; onOpen: () =>
           {missing && key && <small className="bad">The private key is not on this Mac.</small>}
         </Fact>}
         <Fact name="Password">
-          {p.hasSavedPassword ? <Secret what={{ of: "login", hostId: h.id, profileId: p.id }} name={`password of ${h.name}`} /> : <Add h={h} />}
+          {guest ? "Not needed, signs in as a guest" : p.hasSavedPassword ? <Secret what={{ of: "login", hostId: h.id, profileId: p.id }} name={`password of ${h.name}`} /> : <Add h={h} />}
         </Fact>
         {ssh && <Fact name="Sudo">
           {p.hasSavedSudo ? <Secret what={{ of: "sudo", hostId: h.id, profileId: p.id }} name={`sudo password of ${h.name}`} /> : p.hasSavedPassword ? "Same password" : <Add h={h} />}

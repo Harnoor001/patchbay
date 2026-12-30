@@ -1,8 +1,9 @@
-//! A place that holds files: this computer, or a server over SFTP or plain commands. Everything
+//! A place that holds files: this computer, or a server over SFTP, plain commands or FTP. Everything
 //! that browses or copies works the same on each of them.
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use futures::{StreamExt, stream};
@@ -12,6 +13,7 @@ use russh_sftp::protocol::{FileAttributes, StatusCode};
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use super::ftp::{Fetch, Ftp, Store};
 use super::scp::{Commands, Pull, Push};
 use crate::error::{AppError, Code};
 use crate::validate::printable;
@@ -62,6 +64,7 @@ pub enum Disk {
     Sftp(SftpSession),
     /// A server without SFTP, through its shell.
     Shell(Commands),
+    Ftp(Arc<Ftp>),
 }
 
 // ---- errors ----------------------------------------------------------------------------------
@@ -77,6 +80,18 @@ impl std::fmt::Display for Said {
 }
 
 impl std::error::Error for Said {}
+
+/// A reason that is already in plain words.
+#[derive(Debug)]
+pub struct Why(pub String);
+
+impl std::fmt::Display for Why {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Why {}
 
 /// The connection went away.
 #[derive(Debug)]
@@ -118,6 +133,8 @@ pub fn oops(doing: &str, e: &io::Error) -> AppError {
         } else {
             quoted(s)
         })
+    } else if let Some(Why(s)) = inner.and_then(|x| x.downcast_ref::<Why>()) {
+        (Code::Io, s.clone())
     } else if inner.is_some_and(|x| x.is::<Gone>()) {
         (Code::ConnectionLost, "the connection was lost".into())
     } else if e.kind() == io::ErrorKind::StorageFull {
@@ -185,6 +202,7 @@ impl Disk {
             }
             Disk::Sftp(s) => Ok(s.canonicalize(path).await?),
             Disk::Shell(s) => s.real(path).await,
+            Disk::Ftp(f) => f.real(path).await,
         }
     }
 
@@ -211,7 +229,21 @@ impl Disk {
                 Ok(Some(attributes(&s.metadata(path).await.unwrap_or_else(|_| FileAttributes::empty()), true)))
             }
             Disk::Shell(s) => s.look(path).await,
+            Disk::Ftp(f) => f.look(path, false).await,
         }
+    }
+
+    /// The same, for when an answer from a few seconds ago is not good enough.
+    pub async fn look_again(&self, path: &str) -> io::Result<Option<Meta>> {
+        match self {
+            Disk::Ftp(f) => f.look(path, true).await,
+            _ => self.look(path).await,
+        }
+    }
+
+    /// Tells FTP servers apart. Zero for everything else.
+    pub fn rank(&self) -> u64 {
+        if let Disk::Ftp(f) = self { f.rank } else { 0 }
     }
 
     /// What is in a folder, at most `most` entries, and whether there was more.
@@ -251,8 +283,12 @@ impl Disk {
                     .await;
                 Ok((list, cut))
             }
-            Disk::Shell(s) => {
-                let mut all = s.inside(dir).await?;
+            Disk::Shell(_) | Disk::Ftp(_) => {
+                let mut all = match self {
+                    Disk::Ftp(f) => f.inside(dir).await?,
+                    Disk::Shell(s) => s.inside(dir).await?,
+                    _ => vec![],
+                };
                 let cut = all.len() > most;
                 all.truncate(most);
                 Ok((all, cut))
@@ -265,6 +301,7 @@ impl Disk {
             Disk::Here => tokio::fs::create_dir(path).await,
             Disk::Sftp(s) => Ok(s.create_dir(path).await?),
             Disk::Shell(s) => s.run("mkdir \"$1\"", &[path]).await.map(drop),
+            Disk::Ftp(f) => f.make_folder(path).await,
         }
     }
 
@@ -283,6 +320,7 @@ impl Disk {
                 Ok(s.rename(from, to).await?)
             }
             Disk::Shell(s) => s.run("mv -f \"$1\" \"$2\"", &[from, to]).await.map(drop),
+            Disk::Ftp(f) => f.rename(from, to).await,
         }
     }
 
@@ -292,6 +330,7 @@ impl Disk {
             Disk::Here => tokio::fs::remove_file(path).await,
             Disk::Sftp(s) => Ok(s.remove_file(path).await?),
             Disk::Shell(s) => s.run("rm -f \"$1\"", &[path]).await.map(drop),
+            Disk::Ftp(f) => f.remove_file(path).await,
         }
     }
 
@@ -301,6 +340,7 @@ impl Disk {
             Disk::Here => tokio::fs::remove_dir(path).await,
             Disk::Sftp(s) => Ok(s.remove_dir(path).await?),
             Disk::Shell(s) => s.run("rmdir \"$1\"", &[path]).await.map(drop),
+            Disk::Ftp(f) => f.remove_folder(path).await,
         }
     }
 
@@ -309,6 +349,7 @@ impl Disk {
             Disk::Here => Reader::Here(tokio::fs::File::open(path).await?),
             Disk::Sftp(s) => Reader::Sftp(Box::new(s.open(path).await?)),
             Disk::Shell(s) => Reader::Shell(Box::new(s.pull(path).await?)),
+            Disk::Ftp(f) => Reader::Ftp(Box::new(f.read(path).await?)),
         })
     }
 
@@ -318,6 +359,7 @@ impl Disk {
             Disk::Here => Writer::Here(tokio::fs::OpenOptions::new().write(true).create_new(true).open(path).await?),
             Disk::Sftp(s) => Writer::Sftp(Box::new(s.create(path).await?)),
             Disk::Shell(s) => Writer::Shell(Box::new(s.push(path, size).await?)),
+            Disk::Ftp(f) => Writer::Ftp(Box::new(f.write(path).await?)),
         })
     }
 
@@ -352,6 +394,7 @@ impl Disk {
                 let _ = s.set_metadata(path, meta).await;
             }
             Disk::Shell(s) => s.stamp(path, mode, modified).await,
+            Disk::Ftp(f) => f.stamp(path, mode, modified).await,
         }
     }
 }
@@ -360,15 +403,22 @@ pub enum Reader {
     Here(tokio::fs::File),
     Sftp(Box<russh_sftp::client::fs::File>),
     Shell(Box<Pull>),
+    Ftp(Box<Fetch>),
 }
 
 impl Reader {
+    /// When the file was last changed, if the server said so again just now.
+    pub fn dated(&self) -> Option<u32> {
+        if let Reader::Ftp(f) = self { f.dated } else { None }
+    }
+
     /// Zero at the end. A file that was cut short is an error, not an end.
     pub async fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
             Reader::Here(f) => f.read(buf).await,
             Reader::Sftp(f) => f.read(buf).await,
             Reader::Shell(p) => p.read(buf).await,
+            Reader::Ftp(f) => f.read(buf).await,
         }
     }
 }
@@ -377,6 +427,7 @@ pub enum Writer {
     Here(tokio::fs::File),
     Sftp(Box<russh_sftp::client::fs::File>),
     Shell(Box<Push>),
+    Ftp(Box<Store>),
 }
 
 impl Writer {
@@ -385,6 +436,7 @@ impl Writer {
             Writer::Here(f) => f.write_all(buf).await,
             Writer::Sftp(f) => f.write_all(buf).await,
             Writer::Shell(p) => p.write_all(buf).await,
+            Writer::Ftp(f) => f.write_all(buf).await,
         }
     }
 
@@ -394,6 +446,7 @@ impl Writer {
             Writer::Here(mut f) => f.flush().await,
             Writer::Sftp(f) => f.close().await,
             Writer::Shell(p) => p.finish().await,
+            Writer::Ftp(f) => f.finish().await,
         }
     }
 }

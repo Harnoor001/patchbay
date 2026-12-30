@@ -11,7 +11,7 @@ one() {
   (cd crates/patchbay-core && "$bin" "${@:2}") > "$OUT/$1" 2>&1 || touch "$OUT/failed"
 }
 one patchbay_core & one keys & one config_import &
-one features --include-ignored & one live --ignored & one plain --include-ignored & one copies --include-ignored &
+one features --include-ignored & one live --ignored & one plain --include-ignored & one copies --include-ignored & one ftp --include-ignored &
 one databases --include-ignored $(docker ps -q --filter name=patchbay-test-cassandra | grep -q . || echo --skip cassandra) &
 [ -z "${KEYCHAIN:-}" ] || one keychain --ignored &
 wait

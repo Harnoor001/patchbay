@@ -1,6 +1,6 @@
 import { ipc } from "../lib/ipc";
 import { openAccess } from "../lib/access";
-import { defaultProfile, hostsUsing, speaksSsh } from "../lib/hosts";
+import { defaultProfile, hostsUsing, isFtp, speaksSsh } from "../lib/hosts";
 import { attempt, get, refresh, set, toast } from "../lib/store";
 import type { Host, Key } from "../lib/types";
 import { connectHost, openDatabase, openFiles, openStatus } from "../terminal/sessions";
@@ -81,13 +81,14 @@ export function hostMenu(h: Host): MenuItem[] {
   if (h.profiles.length > 1) {
     items.push({ heading: "Connect with profile" });
     for (const p of h.profiles) {
-      items.push({ label: p.name, note: p.id === h.defaultProfileId ? "Default" : undefined, icon: "terminal", run: () => void connectHost(h.id, { profileId: p.id }) });
+      items.push({ label: p.name, note: p.id === h.defaultProfileId ? "Default" : undefined, icon: isFtp(p) ? "folder" : "terminal", run: () => void connectHost(h.id, { profileId: p.id }) });
     }
     items.push("line");
   }
   const ssh = speaksSsh(h);
+  if (isFtp(defaultProfile(h))) items.push({ label: "Files", icon: "folder", run: () => openFiles(h.id) });
   // Only one program at a time can use a serial port.
-  if (defaultProfile(h).protocol !== "serial") items.push({ label: "New session here", icon: "terminal", run: () => void connectHost(h.id, { app: "builtin", another: true }) });
+  else if (defaultProfile(h).protocol !== "serial") items.push({ label: "New session here", icon: "terminal", run: () => void connectHost(h.id, { app: "builtin", another: true }) });
   if (ssh) items.push(
     { label: "Files", icon: "folder", run: () => openFiles(h.id) },
     { label: "Server status", icon: "gauge", run: () => openStatus(h.id) },

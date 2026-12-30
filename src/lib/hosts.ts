@@ -1,14 +1,25 @@
-import type { AuthMethod, Host, Key, Profile, Protocol, Workspace } from "./types";
+import type { AuthMethod, Encryption, Host, Key, Profile, Protocol, Workspace } from "./types";
 
 export const defaultProfile = (h: Host): Profile =>
   h.profiles.find((p) => p.id === h.defaultProfileId) ?? h.profiles[0];
 
-export const PROTOCOL_LABEL: Record<Protocol, string> = { ssh: "SSH", telnet: "Telnet", serial: "Serial port" };
-export const USUAL_PORT: Record<Protocol, number> = { ssh: 22, telnet: 23, serial: 0 };
+export const PROTOCOL_LABEL: Record<Protocol, string> = { ssh: "SSH", ftp: "FTP", telnet: "Telnet", serial: "Serial port" };
+export const ENCRYPTION_LABEL: Record<Encryption, string> = { tls: "TLS", fromTheStart: "TLS from the start", off: "None" };
+
+/** The port that needs no mention. */
+export const usualPort = (p: Pick<Profile, "protocol" | "encryption">) =>
+  ({ ssh: 22, ftp: p.encryption === "fromTheStart" ? 990 : 21, telnet: 23, serial: 0 })[p.protocol];
+export const USUAL_PORTS = [0, 21, 22, 23, 990];
 
 export const isSsh = (p?: Profile) => p?.protocol === "ssh";
-/** Whether a click on this host leads to SSH. Files, status, commands, ports and databases need it. */
+/** Whether a click on this host leads to SSH. Status, commands, ports and databases need it. */
 export const speaksSsh = (h: Host) => isSsh(defaultProfile(h));
+
+export const isFtp = (p?: Profile) => p?.protocol === "ftp";
+export const hasFiles = (p?: Profile) => isSsh(p) || isFtp(p);
+
+/** Whether anyone on the way can read along. */
+export const isOpen = (p?: Profile) => p?.protocol === "telnet" || (isFtp(p) && p!.encryption === "off");
 
 /** /dev/cu.usbserial-110 is called usbserial-110. */
 export const portName = (path: string) => path.replace(/^\/dev\/(cu\.)?/, "");
@@ -16,7 +27,7 @@ export const portName = (path: string) => path.replace(/^\/dev\/(cu\.)?/, "");
 export function address(p: Profile): string {
   if (p.protocol === "serial") return `${portName(p.hostname)}, ${p.line.speed}`;
   const host = p.hostname.includes(":") ? `[${p.hostname}]` : p.hostname;
-  return `${p.username && `${p.username}@`}${host}${p.port === USUAL_PORT[p.protocol] ? "" : `:${p.port}`}`;
+  return `${p.username && `${p.username}@`}${host}${p.port === usualPort(p) ? "" : `:${p.port}`}`;
 }
 
 /** As it is written on equipment: 8N1. */

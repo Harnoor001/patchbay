@@ -4,7 +4,8 @@
 //! `auth` proves who the user is, `prompt` asks questions, `shell` runs the terminal. One
 //! connection can also carry `files`, `forward` (ports), `stats`, `install` (keys) and `access`
 //! (whose keys are there).
-//! `reach` finds the way to a server that does not speak SSH, for `telnet`. `serial` needs no way.
+//! `reach` finds the way to a server that does not speak SSH, for `telnet` and for `ftp`, which reads
+//! what servers say about their files with `listing` and is encrypted by `tls`. `serial` needs no way.
 
 pub mod access;
 pub mod auth;
@@ -12,7 +13,9 @@ pub mod connect;
 pub mod disk;
 pub mod files;
 pub mod forward;
+pub mod ftp;
 pub mod install;
+pub mod listing;
 pub mod local;
 pub mod prompt;
 pub mod reach;
@@ -22,6 +25,7 @@ pub mod shell;
 pub mod stats;
 pub mod switch;
 pub mod telnet;
+pub mod tls;
 pub mod x11;
 
 use bytes::Bytes;
