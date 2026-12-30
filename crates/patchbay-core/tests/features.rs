@@ -161,6 +161,15 @@ async fn uploads_replace_only_when_told() {
     assert_eq!(t.state, State::Failed);
     assert!(t.note.unwrap().contains("is a folder on the server"));
 
+    // Private keys stay here, alone or somewhere in a folder.
+    let key = l.core.paths.ssh_dir.join("id_ed25519");
+    let t = transfer(&s, &files.upload(vec![key], dir.clone(), OnConflict::Ask).unwrap()).await;
+    assert!(t.state == State::Failed && t.note.as_ref().unwrap().contains("never sends private keys"), "{t:?}");
+    let t = transfer(&s, &files.upload(vec![l.core.paths.ssh_dir.clone()], dir.clone(), OnConflict::Ask).unwrap()).await;
+    assert!(t.state == State::Done && t.note.as_ref().unwrap().contains("private keys were left out"), "{t:?}");
+    let sent = run(&l, &h, &format!("grep -rl 'PRIVATE KEY' {dir}; ls {dir}/.ssh")).await.1;
+    assert!(sent.contains("id_ed25519.pub") && !sent.lines().any(|f| f == "id_ed25519" || f.contains('/')), "{sent}");
+
     // Cancelled halfway: nothing half-made is left.
     let big = l.core.paths.home.join("huge.bin");
     std::fs::File::create(&big).unwrap().set_len(3_000_000_000).unwrap();

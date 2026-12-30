@@ -699,6 +699,20 @@ impl Core {
         (token, names)
     }
 
+    /// Files let go over the window. The page knows what they were dropped on: a file browser
+    /// uploads them, and anywhere else a single key file starts an import.
+    pub fn dropped(&self, paths: Vec<std::path::PathBuf>) -> Value {
+        let key = match &paths[..] {
+            [one] => self.prepare_import(one),
+            _ => Err(AppError::invalid("Drop one key file at a time.")),
+        };
+        let (token, names) = self.choose_files(paths);
+        match key {
+            Ok(k) => json!({ "token": token, "names": names, "key": k }),
+            Err(e) => json!({ "token": token, "names": names, "error": e }),
+        }
+    }
+
     /// Describes a key file the user picked or dropped, and remembers its path under a token.
     pub fn prepare_import(&self, path: &Path) -> Result<keys::ImportCandidate> {
         let records = self.store.read(|db| db.keys.clone());

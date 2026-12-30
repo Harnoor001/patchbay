@@ -232,6 +232,8 @@ struct Job {
 struct Plan {
     jobs: Vec<Job>,
     skipped: usize,
+    /// Private keys found among the files. They stay on this computer.
+    keys: usize,
 }
 
 // ---- the session -----------------------------------------------------------------------------
@@ -506,13 +508,19 @@ impl Files {
         progress.change(true, |t| (t.state, t.files, t.total) = (State::Running, files, total));
         let results: Vec<Result<()>> = stream::iter(plan.jobs).map(copy).buffer_unordered(SIDE_BY_SIDE).collect().await;
         let mut bad: Vec<AppError> = results.into_iter().filter_map(Result::err).collect();
-        let skipped = match plan.skipped {
-            0 => None,
-            1 => Some("1 link or special file was left out.".to_string()),
-            n => Some(format!("{n} links or special files were left out.")),
-        };
+        let mut left = vec![];
+        match plan.skipped {
+            0 => {}
+            1 => left.push("1 link or special file was left out.".to_string()),
+            n => left.push(format!("{n} links or special files were left out.")),
+        }
+        match plan.keys {
+            0 => {}
+            1 => left.push("1 private key was left out, because keys stay on this computer.".to_string()),
+            n => left.push(format!("{n} private keys were left out, because keys stay on this computer.")),
+        }
         match bad.len() {
-            0 => Ok(skipped),
+            0 => Ok((!left.is_empty()).then(|| left.join(" "))),
             1 => Err(bad.remove(0)),
             n => Err(AppError { message: format!("{n} of {files} files were not copied. The first: {}", bad[0].message), ..bad.remove(0) }),
         }
@@ -618,6 +626,14 @@ impl Files {
                     }
                 }
             } else if meta.is_file() {
+                // Reads small text files only, so this costs little even for a large folder.
+                if matches!(crate::keys::inspect_private(&from), Ok(Some(_))) {
+                    if top {
+                        return Err(AppError::new(Code::NotAllowed, format!("\u{201c}{}\u{201d} is a private key. Patchbay never sends private keys anywhere.", base(&to))));
+                    }
+                    plan.keys += 1;
+                    continue;
+                }
                 #[cfg(unix)]
                 let mode = Some(std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777);
                 #[cfg(not(unix))]

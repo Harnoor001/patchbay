@@ -129,14 +129,14 @@ pub fn run() {
                 api.prevent_close();
                 ask_to_quit(window.app_handle());
             }
-            WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
+            WindowEvent::DragDrop(e) => {
                 let app = window.app_handle();
-                if let Some(path) = paths.first() {
-                    let _ = match app.state::<Arc<Core>>().prepare_import(path) {
-                        Ok(found) => app.emit("key-dropped", found),
-                        Err(e) => app.emit("drop-failed", e),
-                    };
-                }
+                let _ = match e {
+                    DragDropEvent::Enter { .. } => app.emit("dragging", true),
+                    DragDropEvent::Leave => app.emit("dragging", false),
+                    DragDropEvent::Drop { paths, .. } => app.emit("dropped", app.state::<Arc<Core>>().dropped(paths.clone())),
+                    _ => Ok(()),
+                };
             }
             _ => {}
         })

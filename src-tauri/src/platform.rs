@@ -7,7 +7,7 @@ use patchbay_core::core::{Later, Platform, TerminalApp};
 use patchbay_core::error::{AppError, Result};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_clipboard_manager::ClipboardExt;
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, FilePath};
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::oneshot;
 
@@ -19,25 +19,99 @@ pub struct Desktop(pub AppHandle);
 const TERMINALS: [(&str, &str); 4] =
     [("com.googlecode.iterm2", "iTerm"), ("com.apple.Terminal", "Terminal"), ("dev.warp.Warp-Stable", "Warp"), ("net.kovidgoyal.kitty", "kitty")];
 
+fn open(command: &mut Command) -> bool {
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
+impl Desktop {
+    /// A file dialog that belongs to the window.
+    fn dialog(&self, title: &str) -> FileDialogBuilder<tauri::Wry> {
+        let dialog = self.0.dialog().file().set_title(title);
+        match self.0.get_webview_window("main") {
+            Some(w) => dialog.set_parent(&w),
+            None => dialog,
+        }
+    }
+}
+
+/// Runs a dialog that answers through a callback, and waits for the answer.
+fn answer<T: Default + Send + 'static>(start: impl FnOnce(oneshot::Sender<T>)) -> Later<T> {
+    let (tx, rx) = oneshot::channel();
+    start(tx);
+    Box::pin(async move { rx.await.unwrap_or_default() })
+}
+
+fn local(f: Option<FilePath>) -> Option<PathBuf> {
+    f.and_then(|f| f.into_path().ok())
+}
+
 impl Platform for Desktop {
     fn pick_key_file(&self, start_in: &Path) -> Later<Option<PathBuf>> {
-        let (tx, rx) = oneshot::channel();
-        let mut dialog = self.0.dialog().file().set_title("Choose an SSH key").set_directory(start_in);
-        if let Some(w) = self.0.get_webview_window("main") {
-            dialog = dialog.set_parent(&w);
-        }
-        dialog.pick_file(move |f| drop(tx.send(f.and_then(|f| f.into_path().ok()))));
-        Box::pin(async move { rx.await.ok().flatten() })
+        answer(|tx| self.dialog("Choose an SSH key").set_directory(start_in).pick_file(move |f| drop(tx.send(local(f)))))
     }
 
-    fn save_file(&self, suggested: &str) -> Later<Option<PathBuf>> {
-        let (tx, rx) = oneshot::channel();
-        let mut dialog = self.0.dialog().file().set_title("Export public key").set_file_name(suggested);
-        if let Some(w) = self.0.get_webview_window("main") {
-            dialog = dialog.set_parent(&w);
+    fn save_file(&self, title: &str, suggested: &str) -> Later<Option<PathBuf>> {
+        answer(|tx| self.dialog(title).set_file_name(suggested).save_file(move |f| drop(tx.send(local(f)))))
+    }
+
+    fn pick_files(&self, folders: bool) -> Later<Vec<PathBuf>> {
+        let paths = |f: Option<Vec<FilePath>>| f.unwrap_or_default().into_iter().filter_map(|f| local(Some(f))).collect();
+        answer(|tx| {
+            if folders {
+                self.dialog("Choose folders to upload").pick_folders(move |f| drop(tx.send(paths(f))));
+            } else {
+                self.dialog("Choose files to upload").pick_files(move |f| drop(tx.send(paths(f))));
+            }
+        })
+    }
+
+    fn pick_folder(&self) -> Later<Option<PathBuf>> {
+        answer(|tx| self.dialog("Choose where to save").pick_folder(move |f| drop(tx.send(local(f)))))
+    }
+
+    fn pick_backup(&self) -> Later<Option<PathBuf>> {
+        answer(|tx| self.dialog("Choose a Patchbay backup").add_filter("Patchbay backup", &["patchbay"]).pick_file(move |f| drop(tx.send(local(f)))))
+    }
+
+    fn confirm(&self, title: &str, message: &str, yes: &str) -> Later<bool> {
+        #[cfg(target_os = "macos")]
+        {
+            let (window, title, message, yes) = (self.0.get_webview_window("main"), title.to_owned(), message.to_owned(), yes.to_owned());
+            answer(|tx| {
+                let _ = self.0.run_on_main_thread(move || {
+                    if let Some(w) = window {
+                        mac::confirm(&w, &title, &message, &yes, tx);
+                    }
+                });
+            })
         }
-        dialog.save_file(move |f| drop(tx.send(f.and_then(|f| f.into_path().ok()))));
-        Box::pin(async move { rx.await.ok().flatten() })
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (title, message, yes);
+            Box::pin(async { false })
+        }
+    }
+
+    fn can_prove_owner(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return mac::can_prove_owner();
+        #[cfg(not(target_os = "macos"))]
+        false
+    }
+
+    fn prove_owner(&self, reason: &str) -> Later<bool> {
+        #[cfg(target_os = "macos")]
+        return answer(|tx| mac::prove_owner(reason, tx));
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = reason;
+            Box::pin(async { false })
+        }
+    }
+
+    fn edit_text(&self, path: &Path) -> Result<()> {
+        // -t is the default text editor. Without it, the name would choose what opens the file.
+        if open(Command::new("/usr/bin/open").arg("-t").arg(path)) { Ok(()) } else { Err(failed("Opening the text editor")) }
     }
 
     fn copy_text(&self, text: &str) -> Result<()> {
@@ -86,15 +160,7 @@ impl Platform for Desktop {
     fn open_in_terminal(&self, app: &str, launch: &Path) -> Result<()> {
         let (id, name) = TERMINALS.iter().find(|(id, _)| *id == app).ok_or_else(|| AppError::not_found("terminal app"))?;
         // Arguments, never a shell line. The file itself was written and checked by the engine.
-        let done = Command::new("/usr/bin/open")
-            .args(["-b", id])
-            .arg(launch)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map_err(|_| failed(&format!("Opening {name}")))?;
-        if done.success() { Ok(()) } else { Err(failed(&format!("Opening {name}")).hint("Check that it is still installed.")) }
+        if open(Command::new("/usr/bin/open").args(["-b", id]).arg(launch)) { Ok(()) } else { Err(failed(&format!("Opening {name}")).hint("Check that it is still installed.")) }
     }
 
     fn changed(&self) {
@@ -104,14 +170,18 @@ impl Platform for Desktop {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
+    use std::sync::Mutex;
 
+    use block2::RcBlock;
     use objc2::rc::Retained;
-    use objc2::runtime::AnyObject;
+    use objc2::runtime::{AnyObject, Bool};
     use objc2::{AnyThread, MainThreadMarker};
-    use objc2_app_kit::{NSSharingServicePicker, NSView, NSWorkspace};
-    use objc2_foundation::{NSArray, NSPoint, NSRect, NSRectEdge, NSSize, NSString};
+    use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSModalResponse, NSSharingServicePicker, NSView, NSWindow, NSWorkspace};
+    use objc2_foundation::{NSArray, NSError, NSPoint, NSRect, NSRectEdge, NSSize, NSString};
+    use objc2_local_authentication::{LAContext, LAPolicy};
     use tauri::WebviewWindow;
+    use tokio::sync::oneshot::Sender;
 
     thread_local! {
         /// The picker must outlive the call that shows it.
@@ -120,6 +190,48 @@ mod mac {
 
     pub fn installed(bundle_id: &str) -> bool {
         NSWorkspace::sharedWorkspace().URLForApplicationWithBundleIdentifier(&NSString::from_str(bundle_id)).is_some()
+    }
+
+    /// A sheet on the window. Return does nothing, because it may be on its way to a terminal.
+    pub fn confirm(window: &WebviewWindow, title: &str, message: &str, yes: &str, tx: Sender<bool>) {
+        let (Some(main), Ok(ns)) = (MainThreadMarker::new(), window.ns_window()) else { return };
+        // SAFETY: Tauri returns the live window, and this runs on the main thread.
+        let ns: &NSWindow = unsafe { &*ns.cast() };
+        let alert = NSAlert::new(main);
+        alert.setMessageText(&NSString::from_str(title));
+        alert.setInformativeText(&NSString::from_str(message));
+        alert.addButtonWithTitle(&NSString::from_str(yes)).setKeyEquivalent(&NSString::new());
+        alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+        let tx = Cell::new(Some(tx));
+        let done = RcBlock::new(move |r: NSModalResponse| {
+            if let Some(tx) = tx.take() {
+                let _ = tx.send(r == NSAlertFirstButtonReturn);
+            }
+        });
+        alert.beginSheetModalForWindow_completionHandler(ns, Some(&done));
+    }
+
+    // Touch ID, or the login password where there is no sensor.
+    const OWNER: LAPolicy = LAPolicy::DeviceOwnerAuthentication;
+
+    pub fn can_prove_owner() -> bool {
+        // SAFETY: a fresh context has no requirements.
+        unsafe { LAContext::new().canEvaluatePolicy_error(OWNER) }.is_ok()
+    }
+
+    pub fn prove_owner(reason: &str, tx: Sender<bool>) {
+        // SAFETY: a fresh context has no requirements. The block may run on any thread, once,
+        // and holds the context until then.
+        unsafe {
+            let context = LAContext::new();
+            let state = Mutex::new(Some((tx, context.clone())));
+            let done = RcBlock::new(move |ok: Bool, _: *mut NSError| {
+                if let Some((tx, _)) = state.lock().ok().and_then(|mut s| s.take()) {
+                    let _ = tx.send(ok.as_bool());
+                }
+            });
+            context.evaluatePolicy_localizedReason_reply(OWNER, &NSString::from_str(reason), &done);
+        }
     }
 
     /// Opens the share sheet under the button that was pressed.

@@ -38,12 +38,39 @@ impl Platform for Fake {
         let p = self.home.join("pick-this");
         Box::pin(async move { std::fs::read_to_string(p).ok().map(|s| PathBuf::from(s.trim())) })
     }
-    fn save_file(&self, suggested: &str) -> Later<Option<PathBuf>> {
+    fn save_file(&self, _: &str, suggested: &str) -> Later<Option<PathBuf>> {
         let p = self.home.join("exports").join(suggested);
         Box::pin(async move {
             std::fs::create_dir_all(p.parent()?).ok()?;
             Some(p)
         })
+    }
+    fn pick_files(&self, _: bool) -> Later<Vec<PathBuf>> {
+        let p = self.home.join("pick-files");
+        Box::pin(async move { std::fs::read_to_string(p).unwrap_or_default().lines().map(PathBuf::from).collect() })
+    }
+    fn pick_folder(&self) -> Later<Option<PathBuf>> {
+        let p = self.home.join("picked");
+        Box::pin(async move { std::fs::create_dir_all(&p).ok().map(|()| p) })
+    }
+    fn pick_backup(&self) -> Later<Option<PathBuf>> {
+        let p = self.home.join("pick-backup");
+        Box::pin(async move { std::fs::read_to_string(p).ok().map(|s| PathBuf::from(s.trim())) })
+    }
+    /// Says yes unless the test has left a file named `say-no`.
+    fn confirm(&self, title: &str, message: &str, _: &str) -> Later<bool> {
+        let _ = self.note("asked", &format!("{title}\n{message}"));
+        let yes = !self.home.join("say-no").exists();
+        Box::pin(async move { yes })
+    }
+    fn can_prove_owner(&self) -> bool {
+        true
+    }
+    fn prove_owner(&self, reason: &str) -> Later<bool> {
+        self.confirm("Touch ID", reason, "")
+    }
+    fn edit_text(&self, path: &Path) -> Result<()> {
+        self.note("editing", &path.display().to_string())
     }
     fn copy_text(&self, text: &str) -> Result<()> {
         *self.clipboard.lock().unwrap() = text.into();
@@ -109,6 +136,12 @@ async fn handle(core: Arc<Core>, out: Out, name: String, args: Value) -> Result<
             let req: patchbay_core::core::TestRequest = serde_json::from_value(args).map_err(bad)?;
             let sink = Arc::new(WsSink { out, id: req.session_id.clone() });
             Ok(serde_json::to_value(core.test_connection(req, sink).await?).unwrap())
+        }
+        // Stands in for a drop on the window, which a headless browser cannot make.
+        "test_drop" => {
+            let paths = args["paths"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(PathBuf::from)).collect();
+            let _ = out.send(Message::text(json!({ "emit": "dropped", "payload": core.dropped(paths) }).to_string()));
+            Ok(Value::Null)
         }
         "write_session" => {
             let id = args["id"].as_str().unwrap_or_default().to_string();
