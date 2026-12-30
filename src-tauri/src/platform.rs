@@ -2,10 +2,17 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+#[cfg(not(windows))]
 use std::sync::{Arc, OnceLock};
 
-use patchbay_core::core::{Core, Later, Platform, TerminalApp};
-use patchbay_core::error::{AppError, Code, Result};
+#[cfg(not(windows))]
+use patchbay_core::core::Core;
+use patchbay_core::core::{Later, Platform, TerminalApp};
+#[cfg(not(windows))]
+use patchbay_core::error::Code;
+use patchbay_core::error::{AppError, Result};
+#[cfg(windows)]
+use patchbay_core::external::windows::{self, Shell};
 use patchbay_core::updates;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_clipboard_manager::ClipboardExt;
@@ -14,20 +21,33 @@ use tauri_plugin_opener::OpenerExt;
 use tokio::sync::oneshot;
 
 use crate::failed;
+#[cfg(windows)]
+use crate::win;
 
 pub struct Desktop(pub AppHandle);
 
 /// Terminal apps that open a `.command` file by running it.
+#[cfg(not(windows))]
 const TERMINALS: [(&str, &str); 4] =
     [("com.googlecode.iterm2", "iTerm"), ("com.apple.Terminal", "Terminal"), ("dev.warp.Warp-Stable", "Warp"), ("net.kovidgoyal.kitty", "kitty")];
 
 /// The system's own curl, for fixed addresses at GitHub. It sends nothing but the request.
 fn curl(args: &[&str]) -> Command {
+    #[cfg(not(windows))]
     let mut c = Command::new("/usr/bin/curl");
+    #[cfg(windows)]
+    let mut c = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut c = Command::new(windows::system("curl.exe").unwrap_or_default());
+        c.creation_flags(CREATE_NO_WINDOW);
+        c
+    };
     c.args(["-q", "-sS", "--proto", "=https", "--proto-redir", "=https"]).args(args).stdin(Stdio::null());
     c
 }
 
+#[cfg(not(windows))]
 fn download(url: &str, to: &Path) -> Result<()> {
     let out = curl(&["-fL", "--max-redirs", "5", "--connect-timeout", "20", "--max-time", "600", "--max-filesize", "60000000", "-o"]).arg(to).arg(url).output();
     if out.is_ok_and(|o| o.status.success()) {
@@ -36,6 +56,7 @@ fn download(url: &str, to: &Path) -> Result<()> {
     Err(AppError::new(Code::Unreachable, "The download did not arrive.").hint("Some networks block GitHub\u{2019}s downloads, so try another one. Patchbay is as it was."))
 }
 
+#[cfg(not(windows))]
 fn trash(old: &Path) -> bool {
     #[cfg(target_os = "macos")]
     return mac::trash(old);
@@ -43,11 +64,13 @@ fn trash(old: &Path) -> bool {
     false
 }
 
+#[cfg(not(windows))]
 fn open(command: &mut Command) -> bool {
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
 impl Desktop {
+    #[cfg(not(windows))]
     /// This app on disk, and what a newer version of it has to be signed with. It cannot change
     /// while the app runs, so it is looked up once.
     fn requirement(&self) -> Option<(PathBuf, String)> {
@@ -58,6 +81,12 @@ impl Desktop {
             Some((app, requirement))
         })
         .clone()
+    }
+
+    /// The window that a system dialog belongs to.
+    #[cfg(windows)]
+    fn window(&self) -> win::Parent {
+        self.0.get_webview_window("main").and_then(|w| w.hwnd().ok()).into()
     }
 
     /// A file dialog that belongs to the window.
@@ -75,6 +104,12 @@ fn answer<T: Default + Send + 'static>(start: impl FnOnce(oneshot::Sender<T>)) -
     let (tx, rx) = oneshot::channel();
     start(tx);
     Box::pin(async move { rx.await.unwrap_or_default() })
+}
+
+/// Runs a dialog that blocks until it is answered, on a thread of its own.
+#[cfg(windows)]
+fn aside(ask: impl FnOnce() -> bool + Send + 'static) -> Later<bool> {
+    answer(|tx| drop(std::thread::spawn(move || tx.send(ask()))))
 }
 
 fn local(f: Option<FilePath>) -> Option<PathBuf> {
@@ -121,7 +156,12 @@ impl Platform for Desktop {
                 });
             })
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        {
+            let (window, title, message, yes) = (self.window(), title.to_owned(), message.to_owned(), yes.to_owned());
+            aside(move || win::confirm(window, &title, &message, &yes))
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             let _ = (title, message, yes);
             Box::pin(async { false })
@@ -131,14 +171,21 @@ impl Platform for Desktop {
     fn can_prove_owner(&self) -> bool {
         #[cfg(target_os = "macos")]
         return mac::can_prove_owner();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        return win::can_prove_owner();
+        #[cfg(not(any(target_os = "macos", windows)))]
         false
     }
 
     fn prove_owner(&self, reason: &str) -> Later<bool> {
         #[cfg(target_os = "macos")]
         return answer(|tx| mac::prove_owner(reason, tx));
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        {
+            let (window, reason) = (self.window(), format!("Patchbay wants to {reason}."));
+            aside(move || win::prove_owner(window, &reason))
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             let _ = reason;
             Box::pin(async { false })
@@ -146,8 +193,12 @@ impl Platform for Desktop {
     }
 
     fn edit_text(&self, path: &Path) -> Result<()> {
+        #[cfg(windows)]
+        let opened = win::edit_text(path);
         // -t is the default text editor. Without it, the name would choose what opens the file.
-        if open(Command::new("/usr/bin/open").arg("-t").arg(path)) { Ok(()) } else { Err(failed("Opening the text editor")) }
+        #[cfg(not(windows))]
+        let opened = open(Command::new("/usr/bin/open").arg("-t").arg(path));
+        if opened { Ok(()) } else { Err(failed("Opening the text editor")) }
     }
 
     fn copy_text(&self, text: &str) -> Result<()> {
@@ -189,16 +240,18 @@ impl Platform for Desktop {
     fn fetch_release(&self) -> Later<Option<String>> {
         Box::pin(async {
             // The redirect says it all, so it is read and not followed.
-            let ask = || curl(&["-o", "/dev/null", "-w", "%{redirect_url}", "--max-time", "15", updates::LATEST]).output();
+            let ask = || curl(&["-o", if cfg!(windows) { "NUL" } else { "/dev/null" }, "-w", "%{redirect_url}", "--max-time", "15", updates::LATEST]).output();
             let out = tauri::async_runtime::spawn_blocking(ask).await.ok()?.ok()?;
             out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
         })
     }
 
+    #[cfg(not(windows))]
     fn can_update(&self) -> bool {
         self.requirement().is_some()
     }
 
+    #[cfg(not(windows))]
     fn update(&self, version: String) -> Later<Result<()>> {
         let (app, requirement) = (self.0.clone(), self.requirement());
         Box::pin(async move {
@@ -228,10 +281,26 @@ impl Platform for Desktop {
     fn terminals(&self) -> Vec<TerminalApp> {
         #[cfg(target_os = "macos")]
         return TERMINALS.iter().filter(|(id, _)| mac::installed(id)).map(|(id, name)| TerminalApp { id: (*id).into(), name: (*name).into() }).collect();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        {
+            // Without ssh there is nothing for them to run.
+            let usable = Shell::ALL.iter().filter(|s| windows::ssh().is_some() && s.program().is_some());
+            usable.map(|s| TerminalApp { id: s.id().into(), name: s.name().into() }).collect()
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
         vec![]
     }
 
+    #[cfg(windows)]
+    fn open_in_terminal(&self, app: &str, launch: &Path) -> Result<()> {
+        let shell = Shell::ALL.into_iter().find(|s| s.id() == app).ok_or_else(|| AppError::not_found("terminal app"))?;
+        let failed = || failed(&format!("Opening {}", shell.name())).hint("Check that it is still installed.");
+        let (program, ssh) = shell.program().zip(windows::ssh()).ok_or_else(failed)?;
+        // It runs on its own from here, in its own window.
+        windows::command(shell, &program, &ssh, launch).spawn().map(drop).map_err(|_| failed())
+    }
+
+    #[cfg(not(windows))]
     fn open_in_terminal(&self, app: &str, launch: &Path) -> Result<()> {
         let (id, name) = TERMINALS.iter().find(|(id, _)| *id == app).ok_or_else(|| AppError::not_found("terminal app"))?;
         // Arguments, never a shell line. The file itself was written and checked by the engine.

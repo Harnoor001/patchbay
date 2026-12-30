@@ -7,6 +7,7 @@ import { Button, Menu, type MenuAt, MenuButton, cx, useSize } from "../component
 import { ago, duration, plural } from "../lib/format";
 import { address, byUse, defaultProfile, hostsUsing, statusOf } from "../lib/hosts";
 import { advice } from "../lib/keyAdvice";
+import { VAULT } from "../lib/platform";
 import { go, liveHosts, set, useStore } from "../lib/store";
 import type { Host, Key } from "../lib/types";
 import { connectHost } from "../terminal/sessions";
@@ -246,7 +247,7 @@ function Bay({ hosts, keys, live, usesAgent, usesPassword, moreKeys, moreHosts }
             </li>
           ))}
           {usesAgent && <Neutral id="agent" name="SSH agent" note="Keys it is holding" onFocus={setFocus} />}
-          {usesPassword && <Neutral id="password" name="Password" note="Typed, or saved in Keychain" onFocus={setFocus} />}
+          {usesPassword && <Neutral id="password" name="Password" note={`Typed, or saved in ${VAULT}`} onFocus={setFocus} />}
         </ul>
         {moreKeys > 0 && <button type="button" className="link" onClick={() => go("keys")}>{plural(moreKeys, "more key")}</button>}
         {!keys.length && <Button small icon="key" onClick={() => set({ view: "keys", keyDialog: "generate" })}>Generate a key</Button>}

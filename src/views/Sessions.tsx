@@ -8,6 +8,7 @@ import { Button, IconButton, Menu, type MenuAt, MenuButton, type MenuItem, cx, u
 import { duration, list, plural } from "../lib/format";
 import { address, byUse, defaultProfile } from "../lib/hosts";
 import { type Divider, panes, place } from "../lib/layout";
+import { COMPUTER, keyHint } from "../lib/platform";
 import { type Group, type Tab, get, set, useStore } from "../lib/store";
 import type { Host, Snapshot } from "../lib/types";
 import {
@@ -17,11 +18,14 @@ import { terminalColours } from "../terminal/themes";
 import { Files } from "./Files";
 import { Server } from "./Server";
 
+/** What a terminal on this computer is called, where others have the name of their host. */
+const HERE = `This ${COMPUTER}`;
+
 function look(t: Tab, snap: Snapshot) {
   const host = snap.hosts.find((h) => h.id === t.hostId);
   const profile = host?.profiles.find((p) => p.id === t.profileId) ?? (host && defaultProfile(host));
   const keyId = t.keyId ?? (profile?.auth === "key" ? profile.keyId : null);
-  const place = t.pane.kind === "local" ? "This Mac" : (host?.name ?? "Deleted host");
+  const place = t.pane.kind === "local" ? HERE : (host?.name ?? "Deleted host");
   return { host, profile, key: snap.keys.find((k) => k.id === keyId), place };
 }
 
@@ -50,9 +54,9 @@ export function requestClose(ids: string[]) {
   const names = [...new Set(busy.map((t) => look(t, snap).place))];
   const kept = busy.every((t) => look(t, snap).profile?.advanced.tmux && t.pane.kind === "shell");
   ask({
-    title: names[0] === "This Mac" && names.length === 1 ? "Close this terminal?" : `Disconnect from ${list(names)}?`,
+    title: names[0] === HERE && names.length === 1 ? "Close this terminal?" : `Disconnect from ${list(names)}?`,
     body: kept ? <p>Programs keep running in tmux on the server, and are there again next time.</p> : <p>Programs running in {busy.length === 1 ? "this terminal" : `these ${busy.length} terminals`} will stop, unless they run inside tmux or screen.</p>,
-    action: names[0] === "This Mac" ? "Close" : "Disconnect",
+    action: names[0] === HERE ? "Close" : "Disconnect",
     run: close,
   });
 }
@@ -117,8 +121,8 @@ function newItems(snap: Snapshot): MenuItem[] {
     { heading: "Connect to" },
     ...[...snap.hosts].sort(byUse).slice(0, 12).map((h): MenuItem => ({ label: h.name, mark: <Jack size={15} cord={cord(h)} />, run: () => void connectHost(h.id, { app: "builtin", another: true }) })),
     "line",
-    { label: "Terminal on this Mac", icon: "laptop", note: "\u21e7\u2318T", run: openLocal },
-    { label: "Find a host\u2026", icon: "search", note: "\u2318K", run: () => set({ palette: true }) },
+    { label: `Terminal on this ${COMPUTER}`, icon: "laptop", note: keyHint("local"), run: openLocal },
+    { label: "Find a host\u2026", icon: "search", note: keyHint("palette"), run: () => set({ palette: true }) },
   ];
 }
 
@@ -202,7 +206,7 @@ function NoSessions({ hosts, snap }: { hosts: Host[]; snap: Snapshot }) {
       ) : (
         <Button tone="primary" icon="plus" onClick={() => set({ sheet: { host: null } })}>New host</Button>
       )}
-      <button type="button" className="link" onClick={openLocal}>Open a terminal on this Mac</button>
+      <button type="button" className="link" onClick={openLocal}>Open a terminal on this {COMPUTER}</button>
     </div>
   );
 }
@@ -302,15 +306,15 @@ function Term({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean }) {
           label="Terminal"
           onClose={() => setMenu(null)}
           items={[
-            { label: "Copy", icon: "copy", note: "\u2318C", disabled: !s.term.hasSelection(), run: () => s.copy() },
-            { label: "Paste", note: "\u2318V", disabled: tab.state !== "connected", run: () => void s.paste() },
-            { label: "Select all", note: "\u2318A", run: () => s.term.selectAll() },
+            { label: "Copy", icon: "copy", note: keyHint("copy"), disabled: !s.term.hasSelection(), run: () => s.copy() },
+            { label: "Paste", note: keyHint("paste"), disabled: tab.state !== "connected", run: () => void s.paste() },
+            { label: "Select all", note: keyHint("select-all"), run: () => s.term.selectAll() },
             "line",
-            { label: "Find\u2026", icon: "search", note: "\u2318F", run: () => setFinding(true) },
+            { label: "Find\u2026", icon: "search", note: keyHint("find"), run: () => setFinding(true) },
             { label: "Clear scrollback", run: () => { s.term.clear(); s.term.focus(); } },
             "line",
-            { label: "Split right", icon: "splitRight", note: "\u2318D", run: () => splitPane("row") },
-            { label: "Split down", icon: "splitDown", note: "\u21e7\u2318D", run: () => splitPane("column") },
+            { label: "Split right", icon: "splitRight", note: keyHint("split-right"), run: () => splitPane("row") },
+            { label: "Split down", icon: "splitDown", note: keyHint("split-down"), run: () => splitPane("column") },
           ]}
         />
       )}
@@ -499,16 +503,16 @@ function StatusBar({ tab, group }: { tab: Tab; group: Group }) {
         </>
       )}
       <span className="grow" />
-      {!local && <button type="button" aria-pressed={shows("files")} title="\u21e7\u2318F" onClick={() => togglePane("files")}><Icon name="folder" size={13} /> Files</button>}
-      {!local && <button type="button" aria-pressed={shows("server")} title="\u21e7\u2318I" onClick={() => togglePane("server")}><Icon name="gauge" size={13} /> Server</button>}
+      {!local && <button type="button" aria-pressed={shows("files")} title={keyHint("files")} onClick={() => togglePane("files")}><Icon name="folder" size={13} /> Files</button>}
+      {!local && <button type="button" aria-pressed={shows("server")} title={keyHint("server")} onClick={() => togglePane("server")}><Icon name="gauge" size={13} /> Server</button>}
       <MenuButton label="Commands" items={() => commandItems(tab, snap)}><Icon name="commands" size={13} /> Commands</MenuButton>
       <MenuButton
         label="Split"
         items={() => [
-          { label: "Split right", icon: "splitRight", note: "\u2318D", run: () => splitPane("row") },
-          { label: "Split down", icon: "splitDown", note: "\u21e7\u2318D", run: () => splitPane("column") },
+          { label: "Split right", icon: "splitRight", note: keyHint("split-right"), run: () => splitPane("row") },
+          { label: "Split down", icon: "splitDown", note: keyHint("split-down"), run: () => splitPane("column") },
           "line",
-          { label: "Type in all panes", icon: "keyboard", note: "\u2325\u2318I", disabled: terminals.length < 2, checked: group.typeInAll, run: () => typeInAll() },
+          { label: "Type in all panes", icon: "keyboard", note: keyHint("type-in-all"), disabled: terminals.length < 2, checked: group.typeInAll, run: () => typeInAll() },
         ]}
       >
         <Icon name="splitRight" size={13} /> Split

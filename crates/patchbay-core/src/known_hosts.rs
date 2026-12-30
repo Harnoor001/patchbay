@@ -296,7 +296,7 @@ impl KnownHosts {
         if let Some(dir) = self.user_file.parent() {
             files::create_private_dir(dir).map_err(|e| AppError::io("create the .ssh folder", &e))?;
         }
-        let mode = std::fs::metadata(&self.user_file).ok().and_then(|m| files::mode(&m)).unwrap_or(0o600);
+        let mode = files::mode(&self.user_file).unwrap_or(0o600);
         files::replace(&self.user_file, text.as_bytes(), mode).map_err(|e| AppError::io("save known_hosts", &e))
     }
 
@@ -362,8 +362,11 @@ impl KnownHosts {
         self.save(&text)?;
         match self.check(host, port, algorithm, key) {
             Verdict::Trusted => Ok(()),
-            _ => Err(AppError::new(Code::Io, "This server's old key is saved in a system file that Patchbay cannot change.")
-                .hint("Ask whoever manages this computer to update /etc/ssh/ssh_known_hosts.")),
+            _ => {
+                let file = self.system_files.first().map(|f| f.display().to_string()).unwrap_or_default();
+                Err(AppError::new(Code::Io, "This server's old key is saved in a system file that Patchbay cannot change.")
+                    .hint(format!("Ask whoever manages this computer to update {file}.")))
+            }
         }
     }
 }

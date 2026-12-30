@@ -9,6 +9,7 @@ import { Palette } from "./components/Palette";
 import { cx } from "./components/ui";
 import { plural } from "./lib/format";
 import { ipc } from "./lib/ipc";
+import { commandFor, keyHint } from "./lib/platform";
 import { type View, get, go, saveSettings, set, toast, toastError, useStore } from "./lib/store";
 import { openPorts } from "./lib/tasks";
 import type { Dropped } from "./lib/types";
@@ -104,37 +105,19 @@ function run(id: string) {
   COMMANDS[id]?.();
 }
 
-const KEYS: Record<string, string> = {
-  k: "palette", t: "palette", d: "split-right", n: "new-host", ",": "settings", w: "close-tab", r: "reconnect", b: "sidebar", f: "find", enter: "enter-password",
-  "=": "zoom-in", "+": "zoom-in", "-": "zoom-out", "0": "zoom-reset", "]": "next-pane", "[": "previous-pane",
-};
-const SHIFTED: Record<string, string> = {
-  n: "new-key", t: "local", d: "split-down", f: "files", i: "server", "]": "next-tab", "[": "previous-tab", "}": "next-tab", "{": "previous-tab", "+": "zoom-in",
-};
-
 function shortcut(e: KeyboardEvent) {
-  const mac = navigator.platform.startsWith("Mac");
-  if (e.ctrlKey && e.key === "Tab") {
-    e.preventDefault();
-    return run(e.shiftKey ? "previous-tab" : "next-tab");
-  }
-  // On other systems Ctrl belongs to the shell, so the app uses Ctrl+Shift.
-  if (mac ? !e.metaKey || e.ctrlKey : !(e.ctrlKey && e.shiftKey)) return;
-  if (/^[1-9]$/.test(e.key)) {
-    const g = get().groups[Number(e.key) - 1];
-    if (g) {
-      e.preventDefault();
-      showTab(g.front);
-    }
-    return;
-  }
-  // With Option held, the key itself says more than the letter it makes.
-  const key = e.altKey ? e.code.replace(/^Key/, "").toLowerCase() : e.key.toLowerCase();
-  const id = e.altKey ? { i: "type-in-all" }[key] : (mac && e.shiftKey ? SHIFTED : KEYS)[key];
+  const id = commandFor(e);
   if (!id || (id === "find" && get().view !== "sessions")) return;
   if (id === "enter-password" && !(get().view === "sessions" && get().tabs.find((t) => t.id === get().activeTab)?.asks)) return;
-  e.preventDefault();
-  run(id);
+  if (!id.startsWith("tab-")) {
+    e.preventDefault();
+    return run(id);
+  }
+  const g = get().groups[Number(id.slice(4)) - 1];
+  if (g) {
+    e.preventDefault();
+    showTab(g.front);
+  }
 }
 
 function useTheme() {
@@ -229,7 +212,7 @@ export function App() {
         <nav className="side" aria-label="Main">
           <div className="side-top" data-tauri-drag-region />
           <button type="button" className="side-find" onClick={() => set({ palette: true })}>
-            <Icon name="search" size={15} /> Find or connect <kbd>{"\u2318"}K</kbd>
+            <Icon name="search" size={15} /> Find or connect <kbd>{keyHint("palette")}</kbd>
           </button>
           <ul>
             {VIEWS.map((v) => (

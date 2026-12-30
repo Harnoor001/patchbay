@@ -2,6 +2,7 @@ import { asksPassword } from "./sudo";
 import { describe, expect, it } from "vitest";
 import { ago, duration, list } from "./format";
 import { NO_FILTERS, address, byUse, filterHosts, rank, statusOf } from "./hosts";
+import { baseName, commandFor, tilde } from "./platform";
 import { parseDestination, parsePasted } from "./sshCommand";
 import { advice } from "./keyAdvice";
 import { type Layout, panes, place, resize, split, without } from "./layout";
@@ -75,6 +76,34 @@ describe("words", () => {
     expect(ago(new Date(2025, 0, 2).getTime(), now)).toBe("2 Jan 2025");
     expect([duration(4000), duration(125_000), duration(3_700_000)]).toEqual(["4 s", "2 min", "1 h 1 min"]);
     expect(list(["a", "b", "c"])).toBe("a, b and c");
+  });
+});
+
+describe("systems", () => {
+  const press = (key: string, held = "", code = "") => ({
+    key, code, ctrlKey: held.includes("ctrl"), shiftKey: held.includes("shift"), altKey: held.includes("alt"), metaKey: held.includes("cmd"),
+  });
+  it("uses Command on a Mac and leaves Ctrl to the shell", () => {
+    const mac = (...a: Parameters<typeof press>) => commandFor(press(...a), true);
+    expect([mac("k", "cmd"), mac("=", "cmd"), mac("+", "cmd shift"), mac("3", "cmd"), mac("Tab", "ctrl")]).toEqual(["palette", "zoom-in", "zoom-in", "tab-3", "next-tab"]);
+    expect([mac("d", "cmd"), mac("D", "cmd shift"), mac("]", "cmd"), mac("}", "cmd shift"), mac("\u0131", "cmd alt", "KeyI")]).toEqual(["split-right", "split-down", "next-pane", "next-tab", "type-in-all"]);
+    expect([mac("k", "ctrl"), mac("K", "ctrl shift"), mac("K", "cmd shift"), mac("k", "cmd alt", "KeyK"), mac("k")]).toEqual([null, null, null, null, null]);
+  });
+  it("uses Ctrl+Shift elsewhere, and never takes a key a shell understands", () => {
+    const pc = (...a: Parameters<typeof press>) => commandFor(press(...a), false);
+    expect([pc("K", "ctrl shift"), pc("G", "ctrl shift"), pc("}", "ctrl shift"), pc("Tab", "ctrl shift")]).toEqual(["palette", "new-key", "next-tab", "previous-tab"]);
+    expect([pc(",", "ctrl"), pc("-", "ctrl"), pc("+", "ctrl shift"), pc("2", "ctrl alt", "Digit2")]).toEqual(["settings", "zoom-out", "zoom-in", "tab-2"]);
+    expect([pc("D", "ctrl shift"), pc("E", "ctrl shift"), pc("ArrowRight", "ctrl alt", "ArrowRight"), pc("I", "ctrl alt shift", "KeyI"), pc("Enter", "ctrl shift")]).toEqual(["split-right", "split-down", "next-pane", "type-in-all", "enter-password"]);
+    // Ctrl with a letter, Ctrl+_ (undo), Ctrl+^ (leave a switch console), AltGr and the Windows key.
+    const shell: Parameters<typeof press>[] = [["r", "ctrl"], ["c", "ctrl"], ["d", "ctrl"], ["w", "ctrl"], ["Enter", "ctrl"], ["_", "ctrl shift"], ["^", "ctrl shift", "Digit6"], ["@", "", "Digit2"], ["k", "cmd"], ["ArrowUp", "ctrl shift"], ["ArrowRight", "ctrl"]];
+    for (const p of shell) expect(pc(...p), p.join(" ")).toBeNull();
+  });
+  it("reads paths written either way", () => {
+    expect([baseName("C:\\Users\\me\\.ssh\\id_rsa"), baseName("~/.ssh/id_rsa"), baseName("id_rsa")]).toEqual(["id_rsa", "id_rsa", "id_rsa"]);
+    expect(tilde("C:\\Users\\me\\.ssh\\id_rsa", "C:\\Users\\me\\.ssh")).toBe("~\\.ssh\\id_rsa");
+    expect(tilde("/Users/me/.ssh", "/Users/me/.ssh")).toBe("~/.ssh");
+    expect(tilde("/Users/mel/key", "/Users/me/.ssh")).toBe("/Users/mel/key");
+    expect(tilde("/keys/a", "")).toBe("/keys/a");
   });
 });
 

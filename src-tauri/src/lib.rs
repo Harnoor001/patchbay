@@ -1,7 +1,10 @@
 //! The app shell: one window, the menu bar, and a thin bridge from the UI to `patchbay-core`.
 
+#[cfg(not(windows))]
 mod menu;
 mod platform;
+#[cfg(windows)]
+mod win;
 
 use std::sync::Arc;
 
@@ -20,8 +23,26 @@ use tauri_plugin_window_state::StateFlags;
 type Engine<'a> = State<'a, Arc<Core>>;
 
 #[tauri::command]
-async fn rpc(core: Engine<'_>, name: String, args: Value) -> Result<Value> {
-    rpc::call(&core, &name, args).await
+async fn rpc(app: AppHandle, core: Engine<'_>, name: String, args: Value) -> Result<Value> {
+    let done = rpc::call(&core, &name, args).await;
+    if name == "save_settings" {
+        match_title_bar(&app, &core);
+    }
+    done
+}
+
+/// Windows draws the title bar, so it has to be told when the app does not follow the system's theme.
+fn match_title_bar(app: &AppHandle, core: &Core) {
+    #[cfg(windows)]
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.set_theme(match core.store.read(|db| db.settings.theme.clone()).as_str() {
+            "light" => Some(Theme::Light),
+            "dark" => Some(Theme::Dark),
+            _ => None,
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = (app, core);
 }
 
 #[tauri::command]
@@ -112,8 +133,12 @@ fn open_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
         .traffic_light_position(tauri::LogicalPosition::new(19.0, 26.0));
+    // Reload, print and the rest of the browser's shortcuts. Reloading would drop every session.
+    #[cfg(windows)]
+    let builder = builder.browser_accelerator_keys(false);
     let window = builder.build()?;
-    let (theme, finish) = app.state::<Core>().store.read(|db| (db.settings.theme.clone(), db.settings.finish.clone()));
+    match_title_bar(app, &app.state::<Arc<Core>>());
+    let (theme, finish) = app.state::<Arc<Core>>().store.read(|db| (db.settings.theme.clone(), db.settings.finish.clone()));
     let dark = theme == "dark" || (theme != "light" && window.theme()? == Theme::Dark);
     let (r, g, b) = case_colour(&finish, dark);
     window.set_background_color(Some(Color(r, g, b, 255)))?;
@@ -121,18 +146,23 @@ fn open_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
 }
 
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // On Windows the menu bar would sit inside the window, and its Ctrl shortcuts would take keys
+    // from the shell. Everything in it is also in the window or on a Ctrl+Shift shortcut.
+    #[cfg(not(windows))]
+    let builder = builder.menu(menu::build).on_menu_event(|app, e| menu::chosen(app, e.id().as_ref()));
+    builder
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(tauri_plugin_window_state::Builder::default().with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED).build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
-        .menu(menu::build)
-        .on_menu_event(|app, e| menu::chosen(app, e.id().as_ref()))
         .invoke_handler(tauri::generate_handler![rpc, open_session, test_connection, write_session, quit])
         .setup(|app| {
             let handle = app.handle().clone();
-            let paths = Paths::standard(app.path().app_data_dir()?).map_err(|e| e.message)?;
+            // On Windows the usual folder is one that a work account copies to other computers.
+            let data = if cfg!(windows) { app.path().app_local_data_dir()? } else { app.path().app_data_dir()? };
+            let paths = Paths::standard(data).map_err(|e| e.message)?;
             let secrets = Arc::new(Keychain { service: "Patchbay".into() });
             let core = Core::new(paths, secrets, Agent::from_env(), Arc::new(platform::Desktop(handle.clone()))).map_err(|e| e.message)?;
             app.manage(core);

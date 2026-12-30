@@ -1,4 +1,5 @@
 import { type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { VAULT, isMac, keyHint } from "../lib/platform";
 import { type Tab, useStore } from "../lib/store";
 import { session } from "../terminal/sessions";
 import { Button, Field, SecretInput, cx } from "./ui";
@@ -47,9 +48,9 @@ export function PasswordOffer({ tab, mine }: { tab: Tab; mine: boolean }) {
   if (!open) {
     return (
       <div ref={box} className="offer">
-        <button type="button" className={cx("offer-btn", asks.refused && "offer-bad")} aria-keyshortcuts="Meta+Enter" onClick={use}>
+        <button type="button" className={cx("offer-btn", asks.refused && "offer-bad")} aria-keyshortcuts={isMac ? "Meta+Enter" : "Control+Shift+Enter"} onClick={use}>
           {saved ? "Enter saved password" : asks.refused ? "Not accepted. Try another password\u2026" : "Save password\u2026"}
-          <kbd aria-hidden>{"\u2318\u23ce"}</kbd>
+          <kbd aria-hidden>{keyHint("enter-password")}</kbd>
         </button>
       </div>
     );
@@ -68,7 +69,7 @@ export function PasswordOffer({ tab, mine }: { tab: Tab; mine: boolean }) {
   };
   return (
     <div ref={box} className="offer offer-form" role="group" aria-label="Save a password" onKeyDown={keys}>
-      <Field label={`Password for ${profile.username} on ${host.name}`} hint="Kept in Keychain once the server accepts it. Next time, one click enters it.">
+      <Field label={`Password for ${profile.username} on ${host.name}`} hint={`Kept in ${VAULT} once the server accepts it. Next time, one click enters it.`}>
         {(id, d) => <SecretInput id={id} describedBy={d} value={value} autoFocus onChange={setValue} />}
       </Field>
       <div className="row">

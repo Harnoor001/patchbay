@@ -7,6 +7,7 @@ import { Button, Dialog, Field, MenuButton, Segmented, Switch, cx } from "../com
 import { duration, plural } from "../lib/format";
 import { byUse, defaultProfile } from "../lib/hosts";
 import { asError, ipc } from "../lib/ipc";
+import { COMPUTER } from "../lib/platform";
 import { type Task, attempt, get, refresh, set, toast, useStore } from "../lib/store";
 import { forget, portKey, switchPort } from "../lib/tasks";
 import type { AppError, Forward, ForwardKind, Host } from "../lib/types";
@@ -30,8 +31,8 @@ const there = (f: Forward) => (/^(localhost|127\.0\.0\.1|::1)$/.test(f.targetHos
 export function sentence(f: Forward, host: string): string {
   if (f.kind === "dynamic") return `Programs that use the SOCKS proxy localhost:${f.listenPort} reach the network through ${host}`;
   const target = there(f);
-  if (f.kind === "local") return `localhost:${f.listenPort} on this Mac leads to port ${f.targetPort} on ${target ? `${target}, through ${host}` : host}`;
-  return `Port ${f.listenPort} on ${host} leads to port ${f.targetPort} on ${target || "this Mac"}`;
+  if (f.kind === "local") return `localhost:${f.listenPort} on this ${COMPUTER} leads to port ${f.targetPort} on ${target ? `${target}, through ${host}` : host}`;
+  return `Port ${f.listenPort} on ${host} leads to port ${f.targetPort} on ${target || `this ${COMPUTER}`}`;
 }
 
 export function Ports() {
@@ -47,7 +48,7 @@ export function Ports() {
       {!groups.length ? (
         <div className="empty">
           <h2>No ports yet</h2>
-          <p>Open something that runs on a server, such as a notebook or a database, as if it ran on this Mac. It stays open while you look at other things.</p>
+          <p>Open something that runs on a server, such as a notebook or a database, as if it ran on this {COMPUTER}. It stays open while you look at other things.</p>
           <Button tone="primary" icon="plus" disabled={!snap.hosts.length} onClick={() => set({ portSheet: {} })}>New port</Button>
           {!snap.hosts.length && <p className="muted">Add a host first.</p>}
         </div>
@@ -121,8 +122,8 @@ function Row({ f, h, t }: { f: Forward; h: Host; t?: Task }) {
 }
 
 const KINDS: { value: ForwardKind; label: string }[] = [
-  { value: "local", label: "Server to Mac" },
-  { value: "remote", label: "Mac to server" },
+  { value: "local", label: `Server to ${COMPUTER}` },
+  { value: "remote", label: `${COMPUTER} to server` },
   { value: "dynamic", label: "Proxy" },
 ];
 
@@ -164,7 +165,7 @@ function Form({ id, hostId }: { id?: string; hostId?: string }) {
       setBusy(false);
     }
   };
-  const mac = <Field label={f.kind === "dynamic" ? "Port for the proxy on this Mac" : "Port on this Mac"}>{(i) => <input id={i} className="input mono" inputMode="numeric" value={f.listenPort || ""} onChange={(e) => { setOwn(true); edit({ listenPort: number(e.target.value) }); }} />}</Field>;
+  const mac = <Field label={f.kind === "dynamic" ? `Port for the proxy on this ${COMPUTER}` : `Port on this ${COMPUTER}`}>{(i) => <input id={i} className="input mono" inputMode="numeric" value={f.listenPort || ""} onChange={(e) => { setOwn(true); edit({ listenPort: number(e.target.value) }); }} />}</Field>;
   return (
     <Dialog
       title={old ? "Edit port" : "New port"}
@@ -189,7 +190,7 @@ function Form({ id, hostId }: { id?: string; hostId?: string }) {
         )}
         {f.kind === "remote" && (
           <>
-            <Field label="Port on this Mac">{(i) => <input id={i} className="input mono" inputMode="numeric" value={f.targetPort || ""} placeholder="3000" onChange={(e) => target(number(e.target.value))} />}</Field>
+            <Field label={`Port on this ${COMPUTER}`}>{(i) => <input id={i} className="input mono" inputMode="numeric" value={f.targetPort || ""} placeholder="3000" onChange={(e) => target(number(e.target.value))} />}</Field>
             <Field label="Port on the server">{(i) => <input id={i} className="input mono" inputMode="numeric" value={f.listenPort || ""} onChange={(e) => { setOwn(true); edit({ listenPort: number(e.target.value) }); }} />}</Field>
           </>
         )}

@@ -1,6 +1,7 @@
 import { type KeyboardEvent, type ReactNode, useState } from "react";
 import type { Answer, Key, Question, SessionEvent, Stage } from "../lib/types";
 import { ipc } from "../lib/ipc";
+import { VAULT } from "../lib/platform";
 import { attempt } from "../lib/store";
 import { Icon } from "./Icon";
 import { Jack, cordColor } from "./Jack";
@@ -123,7 +124,7 @@ function Secrets({ q, keys, answer, sent }: { q: Exclude<Question, HostKeyQuesti
           {(id) => <SecretInput id={id} visible={f.visible} value={values[i]} autoFocus={i === 0} onChange={(v) => setValues((old) => old.map((x, j) => (j === i ? v : x)))} />}
         </Field>
       ))}
-      {q.canSave && <Check checked={remember} onChange={setRemember}>Save in Keychain</Check>}
+      {q.canSave && <Check checked={remember} onChange={setRemember}>Save in {VAULT}</Check>}
       <div className="row">
         <Button tone="primary" disabled={!ready} onClick={submit}>{q.kind === "passphrase" ? "Unlock" : "Sign in"}</Button>
         <Button tone="ghost" disabled={sent} onClick={() => answer({ kind: "cancel" })}>Cancel</Button>

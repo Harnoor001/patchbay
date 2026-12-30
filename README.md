@@ -2,7 +2,7 @@
   <img src="src-tauri/icons/128x128@2x.png" width="128" alt="">
 </p>
 <h1 align="center">Patchbay</h1>
-<p align="center">A native macOS SSH manager that shows which key opens which server.</p>
+<p align="center">An SSH manager for macOS and Windows that shows which key opens which server.</p>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/overview-dark.png">
@@ -11,7 +11,7 @@
 
 A patchbay is the panel in a studio or telephone exchange where cords join one socket to another. Here, keys are the plugs and servers are the sockets. Click a server to get a terminal on it, and its cable plugs in. Drag a key to a server to use that key there, or to put it there first. When a server sends something, light runs along its cable.
 
-Everything stays on your Mac. There is no account, sync or analytics.
+Everything stays on your computer. There is no account, sync or analytics.
 
 ## Features
 
@@ -40,17 +40,17 @@ Everything stays on your Mac. There is no account, sync or analytics.
 - Reconnects by itself when the network drops, and keeps the scrollback
 - Keeps programs running on the server between visits, with `tmux`
 - Brings back your tabs next time, if you like
-- A terminal on your own Mac, if you allow it
-- Or open any server in iTerm, Terminal, Warp or kitty instead, once or always
+- A terminal on your own computer, if you allow it
+- Or open any server in another terminal instead, once or always: iTerm, Terminal, Warp or kitty on a Mac, and Windows Terminal, PowerShell or Command Prompt on Windows
 
 **Files, ports and commands**
 - Browse a server's files beside its terminal. Upload, download, rename, delete, or edit one in your own editor
-- Open a port with one switch: a notebook on the server in your browser, a page on your Mac for the server, or a SOCKS proxy
+- Open a port with one switch: a notebook on the server in your browser, a page on your computer for the server, or a SOCKS proxy
 - Save commands, and run one on several servers with the results side by side
 - See processor, memory, disk and GPU use as it changes, and open a shell in a Docker or Podman container
 
 **Protection**
-- Touch ID before a saved password is used
+- Touch ID or Windows Hello before a saved password is used
 - Encrypted backups, which never contain private keys
 - Trust a certificate authority once, and every server it vouches for is known
 
@@ -72,7 +72,11 @@ Everything stays on your Mac. There is no account, sync or analytics.
 
 ## Install
 
-There is no ready-made download yet, so build it from source. You need macOS 13 or later, [Rust](https://rustup.rs), Node 22 or later, and the Xcode command line tools (`xcode-select --install`).
+There is no ready-made download yet, so build it from source. You need [Rust](https://rustup.rs) and Node 22 or later. The first build takes several minutes.
+
+### macOS
+
+You need macOS 13 or later and the Xcode command line tools (`xcode-select --install`).
 
 ```sh
 git clone https://github.com/ips610/patchbay.git
@@ -82,33 +86,49 @@ scripts/release.sh
 cp -R target/release/bundle/macos/Patchbay.app /Applications/
 ```
 
-The first build takes several minutes. The script also makes a disk image in `target/release/bundle/dmg`.
+The script also makes a disk image in `target/release/bundle/dmg`.
 
 To sign with your own certificate, pass its name: `scripts/release.sh "My Certificate"`. Without an Apple Developer ID, macOS blocks the app on other Macs until the user allows it in System Settings, under Privacy & Security.
 
+### Windows
+
+You need Windows 10 or 11 and the [C++ build tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/), with "Desktop development with C++" ticked.
+
+```powershell
+git clone https://github.com/ips610/patchbay.git
+cd patchbay
+npm install
+npm run release:windows
+```
+
+Then run the installer in `target\release\bundle\nsis`. It installs for your account only and needs no administrator rights. It is not signed, so on another computer Windows shows "Windows protected your PC" until you choose More info, then Run anyway.
+
 ## Shortcuts
 
-| Keys | Action |
-|---|---|
-| `⌘K` | Find or connect |
-| `⌘N` / `⇧⌘N` | New host / new key |
-| `⌘1` to `⌘9`, `⌃Tab` | Switch tab |
-| `⌘D` / `⇧⌘D` | Split right / down |
-| `⌘]` / `⌘[` | Next / previous pane |
-| `⌥⌘I` | Type in all panes |
-| `⇧⌘F` / `⇧⌘I` | Files / server status |
-| `⇧⌘T` | Terminal on this Mac |
-| `⌘W` | Close pane |
-| `⌘R`, or `Enter` in an ended session | Reconnect |
-| `⌘⏎` | Enter the saved password where `sudo` asks |
-| `⌘F` | Find in the terminal or the host list |
-| `⌘+` / `⌘-` / `⌘0` | Bigger / smaller / usual text: the terminal's when one is in front, the interface's elsewhere |
-| `⌘B` | Show or hide the sidebar |
+| Mac | Windows | Action |
+|---|---|---|
+| `⌘K` | `Ctrl+Shift+K` | Find or connect |
+| `⌘N` / `⇧⌘N` | `Ctrl+Shift+N` / `Ctrl+Shift+G` | New host / new key |
+| `⌘1` to `⌘9`, `⌃Tab` | `Ctrl+Alt+1` to `Ctrl+Alt+9`, `Ctrl+Tab` | Switch tab |
+| `⌘D` / `⇧⌘D` | `Ctrl+Shift+D` / `Ctrl+Shift+E` | Split right / down |
+| `⌘]` / `⌘[` | `Ctrl+Alt+→` / `Ctrl+Alt+←` | Next / previous pane |
+| `⌥⌘I` | `Ctrl+Alt+Shift+I` | Type in all panes |
+| `⇧⌘F` / `⇧⌘I` | `Ctrl+Shift+O` / `Ctrl+Shift+I` | Files / server status |
+| `⇧⌘T` | `Ctrl+Shift+L` | Terminal on this computer |
+| `⌘W` | `Ctrl+Shift+W` | Close pane |
+| `⌘R` | `Ctrl+Shift+R` | Reconnect. `Enter` in an ended session does the same |
+| `⌘⏎` | `Ctrl+Shift+Enter` | Enter the saved password where `sudo` asks |
+| `⌘F` | `Ctrl+Shift+F` | Find in the terminal or the host list |
+| `⌘C` / `⌘V` | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy / paste in the terminal |
+| `⌘+` / `⌘-` / `⌘0` | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Bigger / smaller / usual text: the terminal's when one is in front, the interface's elsewhere |
+| `⌘B` | `Ctrl+Shift+B` | Show or hide the sidebar |
+
+On Windows, Ctrl with a letter always goes to the shell. The one exception is `Ctrl+C`, which copies when text is selected.
 
 ## Security
 
 - Private keys are read only to sign in. Nothing in the app can return their contents to the interface.
-- Passwords and passphrases are saved only in the macOS Keychain, and only when you ask.
+- Passwords and passphrases are saved only in the macOS Keychain or Windows Credential Manager, and only when you ask.
 - Servers are checked against `~/.ssh/known_hosts`. If a server's key changes, the connection stops with a clear warning.
 - The app keeps no log.
 
@@ -128,6 +148,7 @@ e2e/engine.sh                     # every engine test, most of them against that
 cargo build -p patchbay-bridge
 npx playwright-core install webkit
 npm run test:ui                   # the real interface against that server, headless
+                                  # (BROWSER=chromium for the engine Windows uses)
 npm run test:app                  # a session inside the real app window
 docker compose -f e2e/sshd/compose.yml down
 ```
@@ -136,7 +157,12 @@ The tests make their own throwaway keys in `e2e/.run`, which git ignores. They n
 
 ## Not supported yet
 
-X11 forwarding, remote desktops (RDP, VNC), FTP, Telnet and serial ports. Config entries that use an unsupported option are imported with a note saying what was left out. Files can be dropped in from the Finder but not dragged out to it. Only macOS has been built and tested.
+X11 forwarding, remote desktops (RDP, VNC), FTP, Telnet and serial ports. Config entries that use an unsupported option are imported with a note saying what was left out. Files can be dropped in from the Finder or File Explorer but not dragged out to it. The share sheet and "Update now" are only on macOS: on Windows, Patchbay says when there is a new version and shows it on GitHub. Linux has not been built as an app or tested.
+
+## Contributors
+
+- [Ishpuneet Singh](https://github.com/ips610): Patchbay, for macOS
+- [Harnoor Singh Khalsa](https://github.com/Harnoor001): the Windows version
 
 ## Licence
 

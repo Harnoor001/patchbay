@@ -7,6 +7,7 @@ import { date, list, plural } from "../lib/format";
 import { byUse, hostsUsing } from "../lib/hosts";
 import { asError, ipc } from "../lib/ipc";
 import { advice } from "../lib/keyAdvice";
+import { REVEAL, VAULT, baseName } from "../lib/platform";
 import { attempt, get, refresh, set, tidy, toast, useStore } from "../lib/store";
 import type { ImportCandidate, Key } from "../lib/types";
 
@@ -191,7 +192,7 @@ function Detail({ k }: { k: Key }) {
                 icon="download"
                 onClick={async () => {
                   const r = await attempt(ipc.call<string | null>("export_public_key", { id: k.id }));
-                  if (r.ok && r.value) toast(`Saved ${r.value.split("/").at(-1)}.`);
+                  if (r.ok && r.value) toast(`Saved ${baseName(r.value)}.`);
                 }}
               >
                 Export .pub file
@@ -239,7 +240,7 @@ function Detail({ k }: { k: Key }) {
         {k.hasPrivate && (
           <>
             <ul className="states">
-              <li>{k.hardware ? "Held on a security key" : k.encrypted ? "Protected by a passphrase" : "No passphrase"}{k.hasSavedPassphrase && ", saved in Keychain"}</li>
+              <li>{k.hardware ? "Held on a security key" : k.encrypted ? "Protected by a passphrase" : "No passphrase"}{k.hasSavedPassphrase && `, saved in ${VAULT}`}</li>
               <li>{k.inAgent ? "Loaded in the SSH agent" : "Not in the SSH agent"}</li>
               <li className={cx(k.tooOpen && "warn")}>{k.tooOpen ? "Other accounts on this computer can read it" : "Only you can read it"}</li>
             </ul>
@@ -249,7 +250,7 @@ function Detail({ k }: { k: Key }) {
                 ? <Button icon="agent" onClick={() => void act("remove_from_agent", `${k.name} is no longer in the agent.`)}>Remove from agent</Button>
                 : <Button icon="agent" onClick={() => void withPassphrase("agent")}>Add to agent</Button>)}
               {k.hasSavedPassphrase && <Button onClick={() => void act("forget_passphrase", "Forgot the saved passphrase.")}>Forget passphrase</Button>}
-              <Button icon="reveal" onClick={() => void act("reveal_key")}>Show in Finder</Button>
+              <Button icon="reveal" onClick={() => void act("reveal_key")}>{REVEAL}</Button>
             </div>
           </>
         )}
@@ -390,7 +391,7 @@ function Generate() {
         </Field>
         <Field label="Passphrase" hint="Optional, but it protects the key if someone copies the file.">{(id, d) => <SecretInput id={id} describedBy={d} value={pass} onChange={setPass} />}</Field>
         <Field label="Repeat passphrase" error={mismatch ? "The two passphrases differ." : null}>{(id, d) => <SecretInput id={id} describedBy={d} value={repeat} onChange={setRepeat} />}</Field>
-        {pass && <div className="field-wide"><Check checked={save} onChange={setSave}>Save the passphrase in Keychain</Check></div>}
+        {pass && <div className="field-wide"><Check checked={save} onChange={setSave}>Save the passphrase in {VAULT}</Check></div>}
         <Field label="Comment" hint="Public. Shown at the end of the public key." wide>{(id, d) => <input id={id} aria-describedby={d} className="input" value={comment} maxLength={200} onChange={(e) => setComment(e.target.value)} />}</Field>
         <button type="submit" hidden />
       </form>
@@ -424,7 +425,7 @@ function Import({ c, onClose }: { c: ImportCandidate; onClose: () => void }) {
     <Dialog title={c.isPrivate ? "Import a private key" : "Import a public key"} onClose={onClose} busy={busy} footer={<><Button onClick={onClose}>Cancel</Button><Button tone="primary" busy={busy} disabled={!name.trim()} onClick={go}>Import key</Button></>}>
       <form className="form" onSubmit={(e) => { e.preventDefault(); void go(); }}>
         <dl className="facts field-wide">
-          <div className="wide"><dt>File</dt><dd><code>{tidy(`${c.folder}/`)}{c.fileName}</code></dd></div>
+          <div className="wide"><dt>File</dt><dd><code>{tidy(c.folder + (c.folder.includes("\\") ? "\\" : "/"))}{c.fileName}</code></dd></div>
           <div><dt>Type</dt><dd>{keyType(c)}{c.encrypted && ", with a passphrase"}</dd></div>
           {c.fingerprint && <div className="wide"><dt>Fingerprint</dt><dd><code>{c.fingerprint}</code></dd></div>}
         </dl>

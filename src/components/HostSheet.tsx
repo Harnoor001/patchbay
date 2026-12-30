@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { AUTH_LABEL, address, allTags } from "../lib/hosts";
 import { asError, ipc } from "../lib/ipc";
+import { COMPUTER, VAULT, baseName } from "../lib/platform";
 import { parsePasted } from "../lib/sshCommand";
 import { refresh, set, toast, uid, useStore } from "../lib/store";
 import type { AppError, AuthMethod, ConnectionInfo, Host, Jump, Profile, Question, SessionEvent } from "../lib/types";
@@ -70,7 +71,7 @@ function Form({ original, startOn }: { original: Host | null; startOn?: string }
   const pasted = (text: string) => {
     const x = parsePasted(text);
     if (!x) return editProfile({ hostname: text });
-    const key = x.identityFile && keys.find((k) => k.privatePath?.endsWith(`/${x.identityFile!.split("/").at(-1)}`));
+    const key = x.identityFile && keys.find((k) => k.privatePath && baseName(k.privatePath) === baseName(x.identityFile!));
     editProfile({
       hostname: x.hostname ?? "",
       ...(x.username && { username: x.username }),
@@ -135,7 +136,7 @@ function Form({ original, startOn }: { original: Host | null; startOn?: string }
   const addressReady = p.hostname.trim() && p.username.trim() && (p.auth !== "key" || p.keyId);
 
   const passwordField = (
-    <Field label="Password" hint={passwords[p.id] ? "Will be saved in Keychain." : p.hasSavedPassword ? "A password is saved in Keychain. Type a new one to replace it." : p.auth === "password" ? "Leave empty to be asked each time." : "Optional. One click enters it where sudo asks. Also used to sign in if the key is not accepted."} wide>
+    <Field label="Password" hint={passwords[p.id] ? `Will be saved in ${VAULT}.` : p.hasSavedPassword ? `A password is saved in ${VAULT}. Type a new one to replace it.` : p.auth === "password" ? "Leave empty to be asked each time." : "Optional. One click enters it where sudo asks. Also used to sign in if the key is not accepted."} wide>
       {(id, d) => (
         <div className="row nowrap">
           <SecretInput id={id} describedBy={d} value={passwords[p.id] ?? ""} placeholder={p.hasSavedPassword && passwords[p.id] === undefined ? "Saved" : ""} onChange={(v) => { setTest(null); setPasswords((o) => { const n = { ...o, [p.id]: v }; if (!v) delete n[p.id]; return n; }); }} />
@@ -248,7 +249,7 @@ function Form({ original, startOn }: { original: Host | null; startOn?: string }
                   </Check>
                 </div>
                 {!p.jumps.length && (
-                  <Field label="Proxy command" hint="Runs on this Mac to reach the server, such as cloudflared. You are asked before it runs the first time. %h and %p stand for the address and port." wide>
+                  <Field label="Proxy command" hint={`Runs on this ${COMPUTER} to reach the server, such as cloudflared. You are asked before it runs the first time. %h and %p stand for the address and port.`} wide>
                     {(id, d) => <input id={id} aria-describedby={d} className="input mono" value={p.proxyCommand} placeholder="cloudflared access ssh --hostname %h" spellCheck={false} onChange={(e) => editProfile({ proxyCommand: e.target.value })} />}
                   </Field>
                 )}

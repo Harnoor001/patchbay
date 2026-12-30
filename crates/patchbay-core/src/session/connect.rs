@@ -13,7 +13,7 @@ use russh::keys::ssh_key::certificate::CertType;
 use russh::keys::{Algorithm, Certificate, EcdsaCurve, HashAlg, PublicKey, PublicKeyOrCertificate};
 use russh::{Channel, ChannelMsg, ChannelOpenFailure, Disconnect, Names, Preferred, SshId};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
-use tokio::net::{TcpStream, UnixStream};
+use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
 use tokio_util::sync::CancellationToken;
 
@@ -21,6 +21,7 @@ use super::auth::{self, AuthContext};
 use super::forward::Target;
 use super::prompt::{Answer, Question, Ui};
 use super::{ConnectionInfo, Event, Stage};
+use crate::agent::Agent;
 use crate::error::{AppError, Code, Result};
 use crate::known_hosts::{KnownHosts, Verdict, fingerprint, wildcard};
 use crate::model::{AuthMethod, KeyRecord};
@@ -64,7 +65,7 @@ pub struct Connection {
     pub identity: Identity,
     shared: Arc<Shared>,
     /// Killed when the connection is dropped.
-    _proxy: Option<Child>,
+    _proxy: Option<Proxy>,
 }
 
 /// What a finished command said.
@@ -374,13 +375,15 @@ impl client::Handler for Client {
     async fn server_channel_open_agent_forward(&mut self, channel: Channel<Msg>, reply: ChannelOpenHandle, _: &mut Session) -> Result<(), Self::Error> {
         let Some(path) = self.shared.agent_socket.lock().unwrap().clone() else { return Ok(()) };
         tokio::spawn(async move {
-            match UnixStream::connect(path).await {
-                Ok(mut agent) => {
-                    reply.accept().await;
-                    let _ = tokio::io::copy_bidirectional(&mut agent, &mut channel.into_stream()).await;
+            Agent::lend(&path, async |found| {
+                if !found {
+                    reply.reject(ChannelOpenFailure::ConnectFailed).await;
+                    return None;
                 }
-                Err(_) => reply.reject(ChannelOpenFailure::ConnectFailed).await,
-            }
+                reply.accept().await;
+                Some(channel.into_stream())
+            })
+            .await;
         });
         Ok(())
     }
@@ -579,15 +582,38 @@ pub fn expand_proxy(command: &str, hostname: &str, port: u16, username: &str) ->
     Ok(out)
 }
 
+/// A running proxy command.
+struct Proxy {
+    _child: Child,
+    /// On Windows a shell cannot hand over to the program, so both are ended.
+    #[cfg(windows)]
+    _all: crate::job::Job,
+}
+
 type ProxyStream = tokio::io::Join<tokio::process::ChildStdout, tokio::process::ChildStdin>;
 
-/// Starts the program and talks to the server through its input and output.
-fn start_proxy(command: &str) -> Result<(Child, ProxyStream, Arc<Mutex<String>>)> {
+/// The shell that runs a proxy command, as ssh would.
+#[cfg(not(windows))]
+fn proxy_shell(command: &str) -> Command {
     // An app opened from the Dock does not get the PATH that a terminal has.
     let path = format!("{}:/opt/homebrew/bin:/usr/local/bin", std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin:/usr/sbin:/sbin".into()));
-    let mut child = Command::new("/bin/sh")
-        .args(["-c", &format!("exec {command}")])
-        .env("PATH", path)
+    let mut c = Command::new("/bin/sh");
+    c.args(["-c", &format!("exec {command}")]).env("PATH", path);
+    c
+}
+
+#[cfg(windows)]
+fn proxy_shell(command: &str) -> Command {
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+    let mut c = Command::new(crate::external::windows::system("cmd.exe").unwrap_or_else(|| "cmd.exe".into()));
+    // With /s it takes off the outer quotes and nothing else.
+    c.raw_arg(format!("/d /s /c \"{command}\"")).creation_flags(CREATE_NO_WINDOW);
+    c
+}
+
+/// Starts the program and talks to the server through its input and output.
+fn start_proxy(command: &str) -> Result<(Proxy, ProxyStream, Arc<Mutex<String>>)> {
+    let mut child = proxy_shell(command)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -608,7 +634,12 @@ fn start_proxy(command: &str) -> Result<(Child, ProxyStream, Arc<Mutex<String>>)
             }
         }
     });
-    Ok((child, tokio::io::join(stdout, stdin), said))
+    let proxy = Proxy {
+        #[cfg(windows)]
+        _all: child.raw_handle().ok_or_else(|| std::io::ErrorKind::NotFound.into()).and_then(crate::job::Job::around).map_err(|e| AppError::io("start the proxy command", &e))?,
+        _child: child,
+    };
+    Ok((proxy, tokio::io::join(stdout, stdin), said))
 }
 
 /// Connects through every hop in turn. The last hop is the target.
@@ -733,5 +764,27 @@ mod tests {
         assert!(!p.key.contains(&Algorithm::Rsa { hash: None }));
         assert_eq!(preferred(&[], false).key[0], Algorithm::Ed25519);
         assert!(p.host_key_certificates.is_empty() && preferred(&[], true).host_key_certificates.len() == 6);
+    }
+
+    /// `findstr` stands in for a program that carries a connection: it hands back what it is given.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn proxy_commands_go_through_the_shell_and_end_with_the_connection() {
+        use tokio::io::AsyncWriteExt;
+        // The quotes and the second command only work if the shell gets the line as it was written.
+        let (proxy, mut stream, said) = start_proxy(r#"echo to the user>&2& findstr "one""#).unwrap();
+        stream.write_all(b"one a b\r\ntwo\r\n").await.unwrap();
+        stream.shutdown().await.unwrap();
+        let mut out = String::new();
+        stream.read_to_string(&mut out).await.unwrap();
+        assert_eq!(out.trim_end(), "one a b");
+        assert_eq!(said.lock().unwrap().trim(), "to the user");
+        drop(proxy);
+        // The program started by the shell has the other end of the output. It only closes with it.
+        let (proxy, mut stream, _) = start_proxy("ping -n 60 127.0.0.1").unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        drop(proxy);
+        let left = async { while stream.read(&mut [0; 1024]).await.is_ok_and(|n| n > 0) {} };
+        tokio::time::timeout(Duration::from_secs(5), left).await.expect("both have ended");
     }
 }

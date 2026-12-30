@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { address, byUse, filterHosts, NO_FILTERS, rank } from "../lib/hosts";
 import { ipc } from "../lib/ipc";
+import { COMPUTER, isMac } from "../lib/platform";
 import { attempt, go, saveSettings, set, toast, useStore } from "../lib/store";
 import { portKey, switchPort } from "../lib/tasks";
 import { closeTab, connectHost, isTerminal, openFor, openLocal, session } from "../terminal/sessions";
@@ -82,7 +83,7 @@ function Inner() {
       const host = snap.hosts.find((h) => h.id === f.hostId)?.name;
       command(`${on ? "Close" : "Open"} ${f.name || `port ${f.listenPort}`} on ${host}`, "ports", () => (go("ports"), switchPort(f.id, !on)), on ? "Close" : "Open");
     }
-    command("Terminal on this Mac", "laptop", () => void openLocal(), "Open");
+    command(`Terminal on this ${COMPUTER}`, "laptop", () => void openLocal(), "Open");
     command("Ports", "ports", () => go("ports"));
     command("Commands", "commands", () => go("commands"));
     command("New port", "ports", () => set({ portSheet: {} }), "Open");
@@ -101,7 +102,10 @@ function Inner() {
   }, [q, snap, tabs, active, tasks]);
 
   useEffect(() => setAt(0), [q]);
-  useEffect(() => list.current?.children[at]?.scrollIntoView({ block: "nearest" }), [at]);
+  useEffect(() => {
+    // Chromium gives back a promise here, which React would take for a clean-up function.
+    list.current?.children[at]?.scrollIntoView({ block: "nearest" });
+  }, [at]);
   const run = (i: Item | undefined, another: boolean) => {
     if (!i) return;
     close();
@@ -126,7 +130,7 @@ function Inner() {
             onKeyDown={(e) => {
               if (e.key === "ArrowDown") setAt((i) => Math.min(i + 1, items.length - 1));
               else if (e.key === "ArrowUp") setAt((i) => Math.max(i - 1, 0));
-              else if (e.key === "Enter") run(items[at], e.metaKey);
+              else if (e.key === "Enter") run(items[at], isMac ? e.metaKey : e.ctrlKey);
               else return;
               e.preventDefault();
             }}
@@ -135,7 +139,7 @@ function Inner() {
         {items.length ? (
           <ul id="palette-list" role="listbox" ref={list}>
             {items.map((i, n) => (
-              <li key={i.id} id={`p-${n}`} role="option" aria-selected={n === at} className={cx(n === at && "on")} onPointerMove={() => setAt(n)} onClick={(e) => run(i, e.metaKey)}>
+              <li key={i.id} id={`p-${n}`} role="option" aria-selected={n === at} className={cx(n === at && "on")} onPointerMove={() => setAt(n)} onClick={(e) => run(i, isMac ? e.metaKey : e.ctrlKey)}>
                 <span className="menu-mark">{i.mark}</span>
                 <span className="palette-label">{i.label}</span>
                 {i.note && <small>{i.note}</small>}

@@ -10,6 +10,7 @@ import { Terminal } from "@xterm/xterm";
 import { asError, ipc } from "../lib/ipc";
 import { type Layout, panes, resize, split, without } from "../lib/layout";
 import { Meter, placeOf, turn, waitAfter } from "../lib/link";
+import { commandFor, isMac } from "../lib/platform";
 import { type Group, type PaneKind, type Tab, attempt, get, set, toast, toastError, uid, useStore } from "../lib/store";
 import { asksPassword } from "../lib/sudo";
 import { isReport } from "../lib/text";
@@ -17,7 +18,6 @@ import type { Purpose, SessionEvent, TerminalSettings } from "../lib/types";
 import { terminalColours } from "./themes";
 
 export const DEFAULT_FONT = "Commit Mono";
-const isMac = navigator.platform.startsWith("Mac");
 
 const find = (id: string) => get().tabs.find((t) => t.id === id);
 const patch = (id: string, change: Partial<Tab> | ((t: Tab) => Partial<Tab>)) =>
@@ -31,7 +31,7 @@ export function terminalTheme(s: TerminalSettings): "dark" | "light" {
 }
 
 const colours = (s: TerminalSettings) => terminalColours(s.palette, terminalTheme(s), get().snap!.settings.finish);
-const fontStack = (s: TerminalSettings) => `${s.fontFamily ? `"${s.fontFamily.replace(/"/g, "")}", ` : ""}"${DEFAULT_FONT}", Menlo, monospace`;
+const fontStack = (s: TerminalSettings) => `${s.fontFamily ? `"${s.fontFamily.replace(/"/g, "")}", ` : ""}"${DEFAULT_FONT}", Menlo, "Cascadia Mono", Consolas, monospace`;
 
 /** Sends keystrokes in order: one request at a time, joining whatever is typed meanwhile. */
 class Writer {
@@ -244,6 +244,14 @@ export class Session extends Link {
       if (text && get().snap?.settings.terminal.copyOnSelect) void ipc.call("copy_text", { text }).catch(() => {});
     });
     this.term.attachCustomKeyEventHandler((e) => {
+      const act = !isMac && this.clipboardKey(e);
+      if (act) {
+        if (e.type === "keydown") {
+          e.preventDefault();
+          act();
+        }
+        return false;
+      }
       if (find(tabId)?.state === "ended") {
         if (e.type === "keydown" && e.key === "Enter" && !e.metaKey && !e.ctrlKey) void this.connect();
         return false;
@@ -257,8 +265,21 @@ export class Session extends Link {
         }
       }
       // Leave app shortcuts to the app.
-      return !(e.metaKey && isMac) && !(e.ctrlKey && e.key === "Tab");
+      return !(e.metaKey && isMac) && !commandFor(e);
     });
+  }
+
+  /** Copy and paste as Windows Terminal has them. Ctrl+C still interrupts when nothing is selected. */
+  private clipboardKey(e: KeyboardEvent): (() => void) | undefined {
+    if (!e.ctrlKey || e.altKey || e.metaKey) return;
+    const key = e.key.toLowerCase();
+    if (e.shiftKey) return { c: () => this.copy(), v: () => void this.paste(), a: () => this.term.selectAll() }[key];
+    if (key === "c" && this.term.hasSelection()) {
+      return () => {
+        this.copy();
+        this.term.clearSelection();
+      };
+    }
   }
 
   private openLink(e: MouseEvent, url: string) {

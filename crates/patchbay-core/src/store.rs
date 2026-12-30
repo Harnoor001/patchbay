@@ -95,11 +95,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(Store::open(d.path()).unwrap().read(|db| db.workspaces[0].name.clone()), "Lab");
-        #[cfg(unix)]
-        {
-            let m = std::fs::metadata(d.path().join("patchbay.json")).unwrap();
-            assert_eq!(files::mode(&m), Some(0o600));
-        }
+        assert_eq!(files::mode(&d.path().join("patchbay.json")), Some(0o600));
     }
 
     #[test]

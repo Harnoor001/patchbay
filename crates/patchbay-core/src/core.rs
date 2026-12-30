@@ -38,6 +38,7 @@ pub struct Paths {
     pub home: PathBuf,
     pub ssh_dir: PathBuf,
     pub data_dir: PathBuf,
+    pub downloads: PathBuf,
     pub system_known_hosts: Vec<PathBuf>,
 }
 
@@ -46,9 +47,16 @@ impl Paths {
         let home = dirs::home_dir().ok_or_else(|| AppError::new(Code::Io, "Your home folder could not be found."))?;
         Ok(Self {
             ssh_dir: home.join(".ssh"),
+            // On Windows people move this folder to another drive, and the system knows where.
+            downloads: dirs::download_dir().filter(|_| cfg!(windows)).unwrap_or_else(|| home.join("Downloads")),
             home,
             data_dir,
-            system_known_hosts: vec!["/etc/ssh/ssh_known_hosts".into()],
+            system_known_hosts: vec![if cfg!(windows) {
+                let shared = std::env::var_os("ProgramData").map_or_else(|| r"C:\ProgramData".into(), PathBuf::from);
+                shared.join(r"ssh\ssh_known_hosts")
+            } else {
+                "/etc/ssh/ssh_known_hosts".into()
+            }],
         })
     }
 }
@@ -74,7 +82,7 @@ pub trait Platform: Send + Sync {
     fn confirm(&self, _title: &str, _message: &str, _yes: &str) -> Later<bool> {
         Box::pin(async { false })
     }
-    /// Touch ID, or the login password.
+    /// Touch ID or the login password on a Mac, Windows Hello on Windows.
     fn can_prove_owner(&self) -> bool {
         false
     }
@@ -656,6 +664,9 @@ impl Core {
         if self.owner_seen.lock().unwrap().is_some_and(|t| t.elapsed() < OWNER_FOR) {
             return Ok(());
         }
+        if cfg!(windows) && !self.platform.can_prove_owner() {
+            return Err(AppError::new(Code::NotAllowed, "Windows Hello is not set up, so saved passwords stayed locked.").hint("Set it up in Windows Settings, under Accounts, Sign-in options."));
+        }
         if !self.platform.prove_owner("use a saved password").await {
             return Err(AppError::new(Code::NotAllowed, "You were not recognised, so saved passwords stayed locked."));
         }
@@ -688,7 +699,7 @@ impl Core {
             return Ok(());
         }
         let ask = "Patchbay will be able to open terminals on this computer, with everything your account can do. You can switch this off in Settings.";
-        if on && !self.platform.confirm("Allow terminals on this Mac?", ask, "Allow").await {
+        if on && !self.platform.confirm(if cfg!(windows) { "Allow terminals on this PC?" } else { "Allow terminals on this Mac?" }, ask, "Allow").await {
             return Err(AppError::new(Code::NotAllowed, "Terminals on this computer are switched off."));
         }
         self.store.write(|db| {

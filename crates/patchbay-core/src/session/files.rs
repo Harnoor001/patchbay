@@ -26,7 +26,7 @@ use super::shell::End;
 use super::{Event, Sink};
 use crate::error::{AppError, Code, Result};
 use crate::model::new_id;
-use crate::validate::printable;
+use crate::validate::{is_device, printable};
 
 const PART: &str = ".patchbay-part";
 const CHUNK: usize = 256 * 1024;
@@ -106,7 +106,7 @@ pub struct Files {
     sink: Arc<dyn Sink>,
     stop: CancellationToken,
     running: Mutex<HashMap<String, CancellationToken>>,
-    /// Where finished downloads went, so they can be shown in the Finder.
+    /// Where finished downloads went, so they can be shown to the user.
     places: Mutex<HashMap<String, PathBuf>>,
     /// Unfinished uploads to clear away.
     litter: Mutex<Vec<String>>,
@@ -139,8 +139,12 @@ fn base(path: &str) -> &str {
 
 /// A server's file name made safe to use on this computer.
 pub fn local_name(remote: &str) -> String {
-    let s: String = remote.chars().map(|c| if c.is_control() || matches!(c, '/' | '\\' | ':') { '_' } else { c }).collect();
-    let mut s = s.trim_end().to_string();
+    let s: String = remote.chars().map(|c| if c.is_control() || matches!(c, '/' | '\\' | ':') || cfg!(windows) && r#"<>"|?*"#.contains(c) { '_' } else { c }).collect();
+    // Windows drops dots and spaces from the end, so what is written would not be found again.
+    let mut s = s.trim_end_matches(|c: char| c.is_whitespace() || cfg!(windows) && c == '.').to_string();
+    if cfg!(windows) && is_device(&s) {
+        s.insert(0, '_');
+    }
     while s.len() > 200 {
         s.pop();
     }
@@ -821,6 +825,9 @@ mod tests {
             assert_eq!(Path::new("/x").join(local_name(from)).parent(), Some(Path::new("/x")));
         }
         assert!(local_name(&"é".repeat(300)).len() <= 200);
+        for (from, to) in [("a?.txt", "a_.txt"), ("ends.. ", "ends"), ("NUL.txt", "_NUL.txt"), ("com1", "_com1"), ("..", "file"), ("console", "console")] {
+            assert_eq!(local_name(from) == to, cfg!(windows) || from == to || from == "..", "{from}");
+        }
         for bad in ["", ".", "..", "a/b", "a\0"] {
             assert!(remote_name(bad).is_err());
         }

@@ -55,7 +55,8 @@ pub async fn remove(conn: &Connection, old: &str, new: &str) -> Result<usize> {
     }
 }
 
-#[cfg(test)]
+// What runs on the server is tried in this computer's own shell, which Windows does not have.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::io::Write;

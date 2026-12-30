@@ -5,9 +5,10 @@
 //! code signing requirement, so it was signed with the same key. The address, the checksum and
 //! the contents of the zip are looked at too, but those mostly catch mistakes. Whatever fails,
 //! the installed app stays as it was.
+//!
+//! Putting it in place is for the Mac app. On Windows the user is sent to the release instead.
 
 use std::fs;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -15,6 +16,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::error::{AppError, Code, Result};
+use crate::files;
 use crate::model::new_id;
 
 /// GitHub answers this with a redirect to the newest release. Unlike its API, it has no limit
@@ -109,7 +111,7 @@ pub fn install(u: &Update) -> Result<()> {
     let io = |e: std::io::Error| AppError::io("update Patchbay", &e).hint("Patchbay is as it was.");
     // Beside the app, so putting it in place is a single rename.
     let work = u.installed.parent().ok_or_else(|| stop("The app has no folder"))?.join(format!(".patchbay-update-{}", new_id()));
-    fs::DirBuilder::new().mode(0o700).create(&work).map_err(io)?;
+    files::create_private_dir(&work).map_err(io)?;
     let old = work.join("old");
     let done = (|| {
         let file = if u.apple_silicon { "patchbay-apple-silicon.zip" } else { "patchbay-intel.zip" };
@@ -166,7 +168,11 @@ pub fn install(u: &Update) -> Result<()> {
 /// Only the owner may change anything in the app.
 fn own(path: &Path) -> std::io::Result<()> {
     let m = fs::symlink_metadata(path)?;
-    fs::set_permissions(path, fs::Permissions::from_mode(m.permissions().mode() & 0o755))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(m.permissions().mode() & 0o755))?;
+    }
     if m.is_dir() {
         for f in fs::read_dir(path)? {
             own(&f?.path())?;

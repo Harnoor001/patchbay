@@ -282,6 +282,7 @@ mod tests {
 
     #[test]
     fn quoting_and_tmux() {
+        #[cfg(unix)]
         for s in ["plain", "it's; $(id) `x` \\ \"q\"", "''", ""] {
             let out = std::process::Command::new("/bin/sh").args(["-c", &format!("printf %s {}", sh_quote(s))]).output().unwrap();
             assert_eq!(String::from_utf8_lossy(&out.stdout), s);

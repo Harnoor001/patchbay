@@ -585,7 +585,7 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
                 let Some(d) = core.platform.pick_folder().await else { return Ok(Value::Null) };
                 d
             } else {
-                core.paths.home.join("Downloads")
+                core.paths.downloads.clone()
             };
             out(files.download(r.paths, into)?)
         }
@@ -797,7 +797,7 @@ impl Core {
         let (private, public) = (text(private), text(public));
         let id = self.store.write(|db| {
             let existing = db.keys.iter_mut().find(|k| {
-                (private.is_some() && k.private_path == private) || (public.is_some() && k.public_path == public)
+                keys::same_file(&k.private_path, &private) || keys::same_file(&k.public_path, &public)
             });
             let description = validate::printable(description.trim(), 300);
             if let Some(k) = existing {

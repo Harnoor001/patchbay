@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { asError, ipc } from "./ipc";
 import type { Layout } from "./layout";
+import { tilde } from "./platform";
 import type { AppError, ConfigStatus, ConnectionInfo, ForwardStatus, Host, ImportCandidate, Probe, Question, Settings, Snapshot, Stage, Stats, Transfer } from "./types";
 
 export type View = "overview" | "hosts" | "keys" | "sessions" | "ports" | "commands" | "settings";
@@ -268,8 +269,7 @@ export function liveHosts(tabs: Tab[]): Record<string, "connected" | "connecting
 
 /** Shortens a path in the home folder to ~, as shells do. */
 export function tidy(path: string | null | undefined): string {
-  const home = get().snap?.sshDir.replace(/\/\.ssh$/, "");
-  return home && path?.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : (path ?? "");
+  return tilde(path ?? "", get().snap?.sshDir ?? "");
 }
 
 export const uid = () => crypto.randomUUID();

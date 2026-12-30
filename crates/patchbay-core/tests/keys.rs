@@ -25,8 +25,18 @@ fn spec(name: &str, kind: NewKeyType, bits: u32, pass: &str) -> GenerateSpec {
 }
 
 fn mode(p: &Path) -> u32 {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    patchbay_core::files::mode(p).unwrap()
+}
+
+/// Lets every account on the computer read a file.
+fn open_up(p: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    #[cfg(windows)]
+    assert!(Command::new("icacls").arg(p).args(["/grant", "*S-1-1-0:R"]).stdout(std::process::Stdio::null()).status().unwrap().success());
 }
 
 #[test]
@@ -97,10 +107,7 @@ fn discovery_pairs_and_problems() {
     std::fs::write(dir.join("config"), "Host x\n").unwrap();
     std::fs::write(dir.join("known_hosts"), "").unwrap();
     std::fs::write(dir.join("notes.txt"), "not a key").unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&pem, std::fs::Permissions::from_mode(0o644)).unwrap();
-    }
+    open_up(&pem);
 
     let mut records: Vec<KeyRecord> = vec![];
     assert!(keys::reconcile(&mut records, dir, &[]));
@@ -116,6 +123,8 @@ fn discovery_pairs_and_problems() {
     assert!(!view("lonely").has_public && view("lonely").fingerprint.is_some());
     assert!(!view("orphan").has_private && view("orphan").has_public);
     assert!(view("aws.pem").too_open && view("aws.pem").format.as_deref() == Some("PEM") && view("aws.pem").bits == Some(2048));
+    patchbay_core::files::set_mode(&pem, 0o600).unwrap();
+    assert!(!view("aws.pem").too_open, "and that can be put right");
     assert!(view("pem_locked").encrypted && view("pem_locked").fingerprint.is_some());
     assert!(view("swapped").mismatched);
     // Colours are spread out before any is reused.

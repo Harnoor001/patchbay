@@ -3381,6 +3381,8 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-window-state",
  "tokio",
+ "windows",
+ "windows-future",
 ]
 
 [[package]]
@@ -3401,6 +3403,7 @@ name = "patchbay-core"
 version = "0.2.0"
 dependencies = [
  "argon2",
+ "aws-lc-rs",
  "base64 0.22.1",
  "bytes",
  "chacha20poly1305",
@@ -3409,6 +3412,7 @@ dependencies = [
  "glob",
  "hmac 0.12.1",
  "keyring",
+ "keyring-core",
  "portable-pty",
  "russh",
  "russh-sftp",
@@ -3421,6 +3425,7 @@ dependencies = [
  "tokio-util",
  "uuid",
  "whoami",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

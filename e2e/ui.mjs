@@ -1039,6 +1039,135 @@ const scenarios = {
     return a;
   },
 
+  async windows(step) {
+    const a = await app(browser, base, "windows", { system: "Win32" });
+    const { page } = a;
+    const term = page.locator(".pane:not(.pane-off) .term");
+    // Keys typed before the program has stopped would be thrown away with it.
+    const interrupt = async () => {
+      await page.keyboard.press("Control+c");
+      await until(async () => /\$$/.test((await a.screen()).trim()), "the prompt comes back", 5000, a);
+    };
+    await step("Windows gets its own words, not a Mac's", async () => {
+      await page.locator(".side-find", { hasText: "Ctrl+Shift+K" }).waitFor();
+      await a.shot("windows-overview");
+      await a.nav("SSH keys");
+      await page.locator(".key-list button", { hasText: "team_rsa" }).click();
+      await a.button("Show in File Explorer").waitFor();
+      await a.nav("Settings");
+      await page.getByText("go to Windows Credential Manager").waitFor();
+      same(await page.getByText("Option as the Meta key").count(), 0, "Mac-only settings");
+      same(await page.getByLabel("Font", { exact: true }).locator("option", { hasText: "Consolas" }).count(), 1, "Windows fonts");
+      await page.getByText("Ask for Windows Hello").waitFor();
+      const words = async () => ok(!/Keychain|Finder|Touch ID|\bMac\b|[\u2318\u21e7\u2325]/.test(await page.locator("body").innerText()), "no Mac words");
+      await words();
+      await a.nav("Ports");
+      await words();
+      await a.button("New port").first().click();
+      await page.getByLabel("Port on this PC").waitFor();
+      await words();
+      await page.keyboard.press("Escape");
+      await a.nav("Hosts");
+      await words();
+    });
+    await step("app shortcuts use Ctrl+Shift", async () => {
+      await page.keyboard.press("Control+Shift+K");
+      await page.getByLabel("Find a host, key or command").fill("dgx");
+      await page.keyboard.press("Enter");
+      await trust(a);
+      await a.state("Connected");
+    });
+    await step("Ctrl with a letter still reaches the shell", async () => {
+      await a.type("cat -v");
+      await page.keyboard.press("Control+v");
+      await page.keyboard.press("Control+k");
+      await page.keyboard.press("Enter");
+      await a.sees("^K");
+      // Ctrl+Shift+- is Ctrl+_, which undoes in a shell. It must not shrink the text instead.
+      const size = a.db().settings.terminal.fontSize;
+      await page.keyboard.press("Control+Shift+Minus");
+      await page.keyboard.press("Enter");
+      await a.sees("^_");
+      same(a.db().settings.terminal.fontSize, size, "text size");
+      await interrupt();
+      await a.type("echo alive-$((6*7))");
+      await a.sees("alive-42");
+    });
+    await step("Ctrl+C copies a selection, and interrupts without one", async () => {
+      await a.type("clear; echo pick-me-up; sleep 60");
+      await until(async () => /^pick-me-up/m.test(await a.screen()), "output");
+      await page.keyboard.press("Control+Shift+A");
+      await page.keyboard.press("Control+c");
+      await until(() => a.has("clipboard") && a.file("clipboard").includes("pick-me-up"), "clipboard");
+      await interrupt();
+      await a.type("echo stopped-$((6*7))");
+      await a.sees("stopped-42");
+    });
+    await step("Ctrl+Shift+V pastes once", async () => {
+      // On the clipboard since the step before.
+      const last = async () => (await a.screen()).trim().split("\n").at(-1);
+      await page.keyboard.press("Control+Shift+V");
+      await until(async () => (await last()).includes("$ pick-me-up"), "pasted text", 5000, a);
+      await sleep(300);
+      same((await last()).split("pick-me-up").length - 1, 1, "times pasted");
+      await interrupt();
+    });
+    await step("split panes, files and typing in all", async () => {
+      const count = (n, what) => until(async () => (await page.locator(".pane:not(.pane-off)").count()) === n, what);
+      await page.keyboard.press("Control+Shift+D");
+      await count(2, "two panes");
+      await a.state("Connected");
+      await a.type("echo right-$((1+1))");
+      await a.sees("right-2");
+      await page.keyboard.press("Control+Alt+Shift+KeyI");
+      await page.getByText("Typing in all 2 terminals").waitFor();
+      await page.waitForTimeout(150); // The same shortcut within 80 ms counts once.
+      await page.keyboard.press("Control+Alt+Shift+KeyI");
+      await page.getByText("Typing in all 2 terminals").waitFor({ state: "detached" });
+      await page.keyboard.press("Control+Shift+W");
+      await page.getByRole("dialog").getByRole("button", { name: "Disconnect" }).click();
+      await count(1, "one pane");
+      await page.keyboard.press("Control+Shift+O");
+      const files = page.locator(".files");
+      await files.locator(".files-list").waitFor();
+      await a.shot("windows-files");
+      await files.locator(".files-list").focus();
+      await page.keyboard.press("Alt+ArrowUp");
+      await files.locator(".file.on", { hasText: "tester" }).waitFor();
+      await page.keyboard.press("Control+a");
+      const [all, picked] = [files.locator(".file"), files.locator(".file.on")];
+      await until(async () => (await all.count()) > 0 && (await all.count()) === (await picked.count()), "all picked");
+      await page.keyboard.press("Control+Shift+O");
+      await files.waitFor({ state: "detached" });
+      await term.click();
+    });
+    await step("find, zoom, tabs and close", async () => {
+      await page.keyboard.press("Control+Shift+F");
+      await page.getByLabel("Find in terminal").fill("pick-me");
+      await page.getByText(/\d of \d/).waitFor();
+      await page.keyboard.press("Escape");
+      const size = a.db().settings.terminal.fontSize;
+      await page.keyboard.press("Control+=");
+      await until(() => a.db().settings.terminal.fontSize === size + 1, "zoom saved");
+      await page.keyboard.press("Control+0");
+      await term.click({ button: "right", position: { x: 300, y: 200 } });
+      await page.getByRole("menuitem", { name: /^Copy.*Ctrl\+Shift\+C/ }).waitFor();
+      await a.shot("windows-session");
+      await page.keyboard.press("Escape");
+      await openHost(a, "vault");
+      await page.locator(".pane:not(.pane-off)").getByRole("textbox").first().waitFor();
+      await page.keyboard.press("Control+Alt+1");
+      await page.getByRole("tab", { name: /dgx-h100/, selected: true }).waitFor();
+      await page.keyboard.press("Control+Tab");
+      await page.getByRole("tab", { name: /vault/, selected: true }).waitFor();
+      await page.keyboard.press("Control+Alt+1");
+      await page.keyboard.press("Control+Shift+W");
+      await page.getByRole("heading", { name: "Disconnect from dgx-h100?" }).waitFor();
+      await a.button("Cancel").click();
+    });
+    return a;
+  },
+
   async sudo(step) {
     const a = await app(browser, base, "sudo");
     const { page } = a;

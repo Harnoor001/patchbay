@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { webkit } from "playwright-core";
+import * as engines from "playwright-core";
 
 export const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const run = join(root, "e2e/.run");
@@ -83,7 +83,7 @@ export const cleanup = async () => {
   for (const f of cleanups.reverse()) await f();
 };
 
-export async function app(browser, base, name, { home = scratch(), theme = "light", size = { width: 1200, height: 780 } } = {}) {
+export async function app(browser, base, name, { home = scratch(), theme = "light", size = { width: 1200, height: 780 }, system = "MacIntel" } = {}) {
   const p = port++;
   const token = Math.random().toString(36).slice(2);
   const bridge = spawn(join(root, "target/debug/patchbay-bridge"), [home, String(p), token], { stdio: ["ignore", "pipe", "pipe"], env: { PATH: process.env.PATH } });
@@ -99,6 +99,8 @@ export async function app(browser, base, name, { home = scratch(), theme = "ligh
     await sleep(50);
   }
   const context = await browser.newContext({ viewport: size, colorScheme: theme, deviceScaleFactor: 2 });
+  // The interface behaves as on this system, whatever the tests run on.
+  await context.addInitScript((s) => Object.defineProperty(navigator, "platform", { get: () => s }), system);
   const page = await context.newPage();
   page.setDefaultTimeout(5000);
   page.on("pageerror", (e) => log.push(`PAGE ERROR ${e.message}`));
@@ -151,4 +153,9 @@ export function same(got, want, what) {
 export const ok = (v, what) => {
   if (!v) throw new Error(what);
 };
-export const launch = () => webkit.launch({ headless: true });
+/** WebKit is what the Mac app runs in. BROWSER=chromium stands in for WebView2, which the Windows app uses. */
+export const launch = () => {
+  const name = process.env.BROWSER ?? "webkit";
+  // Chromium measures the terminal's canvas by the real scale, not the one Playwright pretends.
+  return engines[name].launch({ headless: true, args: name === "chromium" ? ["--force-device-scale-factor=2"] : [] });
+};

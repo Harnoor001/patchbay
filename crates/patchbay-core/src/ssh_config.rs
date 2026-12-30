@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use sha1::{Digest, Sha1};
 
+use crate::files;
 use crate::known_hosts::wildcard;
 use crate::model::ForwardKind;
 
@@ -115,11 +116,12 @@ pub struct Reader<'a> {
 
 impl Reader<'_> {
     fn expand_home(&self, s: &str) -> PathBuf {
-        match s.strip_prefix("~/") {
+        let rest = s.strip_prefix("~/").or_else(|| s.strip_prefix(r"~\").filter(|_| cfg!(windows)));
+        files::native(&match rest {
             Some(rest) => self.home.join(rest),
             None if s == "~" => self.home.to_path_buf(),
             None => PathBuf::from(s),
-        }
+        })
     }
 
     fn load(&self, file: &Path, depth: u8, problems: &mut Vec<String>) -> Vec<Node> {
@@ -445,6 +447,18 @@ Host *
         assert_eq!((e[0].username.as_str(), e[0].port), ("a", 7));
         assert!(e[1].password_only);
         assert_eq!(p.len(), 1);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_paths() {
+        let d = tempfile::tempdir().unwrap();
+        let text = "Host a\r\n  IdentityFile ~\\.ssh\\one\r\nHost b\r\n  IdentityFile \"C:/Users/me/.ssh/two\"\r\nHost c\r\n  IdentityFile C:\\Users\\me\\.ssh\\three\r\n";
+        std::fs::write(d.path().join("config"), text).unwrap();
+        let r = Reader { home: Path::new(r"C:\Users\me"), ssh_dir: d.path(), local_user: "me" };
+        let (e, _) = r.read(&d.path().join("config"));
+        let files: Vec<_> = e.iter().map(|e| e.identity_files[0].display().to_string()).collect();
+        assert_eq!(files, [r"C:\Users\me\.ssh\one", r"C:\Users\me\.ssh\two", r"C:\Users\me\.ssh\three"]);
     }
 
     #[test]

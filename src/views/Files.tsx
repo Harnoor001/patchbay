@@ -5,6 +5,7 @@ import { Button, Dialog, IconButton, Menu, type MenuAt, MenuButton, type MenuIte
 import { list as sentence, plural, stamp } from "../lib/format";
 import { asError, ipc } from "../lib/ipc";
 import { panes } from "../lib/layout";
+import { REVEAL, isMac } from "../lib/platform";
 import { type Tab, attempt, get, set, toast, useStore } from "../lib/store";
 import { quote, size } from "../lib/text";
 import type { AppError, FileEntry, Listing, Transfer } from "../lib/types";
@@ -206,19 +207,21 @@ export function Files({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean 
       document.getElementById(`${tab.id}-${name}`)?.scrollIntoView({ block: "nearest" });
     };
     const one = shown[i];
-    if (e.key === "ArrowUp" && e.metaKey) up();
-    else if (e.key === "ArrowDown" && e.metaKey) one && open(one);
+    // As in the Finder, or in File Explorer.
+    const held = isMac ? e.metaKey : e.ctrlKey;
+    if (e.key === "ArrowUp" && (isMac ? e.metaKey : e.altKey)) up();
+    else if (e.key === "ArrowDown" && isMac && e.metaKey) one && open(one);
     else if (e.key === "ArrowDown") go(i + 1);
     else if (e.key === "ArrowUp") go(i < 0 ? names.length - 1 : i - 1);
     else if (e.key === "Home") go(0);
     else if (e.key === "End") go(names.length - 1);
     else if (e.key === "Enter") one && open(one);
     else if (e.key === "F2") one && !one.odd && setNaming(one.name);
-    else if (e.key === "Backspace" && e.metaKey) remove();
+    else if (e.key === "Backspace" && isMac && e.metaKey) remove();
     else if (e.key === "Backspace") up();
     else if (e.key === "Delete") remove();
     else if (e.key === "Escape") setPicked(new Set());
-    else if (e.key === "a" && e.metaKey) setPicked(new Set(names));
+    else if (e.key === "a" && held) setPicked(new Set(names));
     else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && e.key !== " ") {
       const after = [...names.slice(i + 1), ...names.slice(0, i + 1)];
       const hit = after.find((n) => n.toLowerCase().startsWith(e.key.toLowerCase()));
@@ -421,7 +424,7 @@ function Transfers({ tab, list }: { tab: Tab; list: Transfer[] }) {
                 {t.state === "cancelled" && "Stopped"}
               </small>
             </span>
-            {t.state === "done" && !t.upload && <Button small tone="ghost" onClick={() => void attempt(ipc.call("files_reveal", { id: id(), transfer: t.id }))}>Show in Finder</Button>}
+            {t.state === "done" && !t.upload && <Button small tone="ghost" onClick={() => void attempt(ipc.call("files_reveal", { id: id(), transfer: t.id }))}>{REVEAL}</Button>}
             {busy(t) ? (
               <IconButton icon="close" size={13} label={`Stop copying ${t.name}`} onClick={() => void attempt(ipc.call("files_cancel", { id: id(), transfer: t.id }))} />
             ) : (

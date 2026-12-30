@@ -1,5 +1,5 @@
 // Collects the licence of every library that ends up in the app into src-tauri/licences.txt,
-// which is packed into it. Their authors ask for that. Run by scripts/release.sh.
+// which is packed into it. Their authors ask for that. Run by scripts/release.sh, and by `npm run release:windows`.
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";

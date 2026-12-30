@@ -25,7 +25,7 @@ export function Hosts() {
 
   useEffect(() => {
     const find = (e: KeyboardEvent) => {
-      if (((e.metaKey || e.ctrlKey) && e.key === "f") || (e.key === "/" && !(e.target as HTMLElement).closest("input, textarea, select, dialog"))) {
+      if (((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") || (e.key === "/" && !(e.target as HTMLElement).closest("input, textarea, select, dialog"))) {
         e.preventDefault();
         search.current?.focus();
         search.current?.select();

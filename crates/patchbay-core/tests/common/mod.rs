@@ -100,7 +100,7 @@ pub fn lab_with(agent: Agent) -> Lab {
         std::fs::copy(f.path(), ssh.join(f.file_name())).unwrap();
     }
     let os = Arc::new(Fake::default());
-    let paths = Paths { home: d.path().into(), ssh_dir: ssh, data_dir: d.path().join("data"), system_known_hosts: vec![] };
+    let paths = Paths { home: d.path().into(), ssh_dir: ssh, data_dir: d.path().join("Application Support"), downloads: d.path().join("Downloads"), system_known_hosts: vec![] };
     let core = Core::new(paths, Arc::new(MemoryStore::default()), agent, os.clone()).unwrap();
     core.rescan_keys().unwrap();
     Lab { core, os, _dir: d }

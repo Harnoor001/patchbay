@@ -1,11 +1,12 @@
 //! Turning `~/.ssh/config` entries into hosts, and keeping up with later changes to the file.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
 use crate::core::Core;
 use crate::error::Result;
+use crate::files::same_path;
 use crate::model::*;
 use crate::ssh_config::{ConfigEntry, Reader, parse_destination};
 
@@ -194,10 +195,11 @@ fn sign_in(db: &mut Database, e: &ConfigEntry) -> (AuthMethod, Option<String>) {
     if e.password_only {
         return (AuthMethod::Password, None);
     }
-    let find = |db: &Database, p: &str| {
-        db.keys.iter().find(|k| k.private_path.as_deref() == Some(p) || k.public_path.as_deref() == Some(p)).map(|k| k.id.clone())
+    let find = |p: &Path| {
+        let is = |saved: &Option<String>| saved.as_ref().is_some_and(|s| same_path(Path::new(s), p));
+        db.keys.iter().find(|k| is(&k.private_path) || is(&k.public_path)).map(|k| k.id.clone())
     };
-    let found = e.identity_files.iter().find_map(|p| find(db, &p.display().to_string()));
+    let found = e.identity_files.iter().find_map(|p| find(p));
     if found.is_some() {
         return (AuthMethod::Key, found);
     }
@@ -217,7 +219,7 @@ fn sign_in(db: &mut Database, e: &ConfigEntry) -> (AuthMethod, Option<String>) {
         return (AuthMethod::Key, Some(id));
     }
     let usual = ["id_ed25519", "id_ecdsa", "id_rsa"].iter().find_map(|n| {
-        db.keys.iter().find(|k| k.private_path.as_deref().is_some_and(|p| p.ends_with(&format!("/.ssh/{n}")))).map(|k| k.id.clone())
+        db.keys.iter().find(|k| k.private_path.as_deref().is_some_and(|p| Path::new(p).ends_with(Path::new(".ssh").join(n)))).map(|k| k.id.clone())
     });
     match usual {
         Some(id) => (AuthMethod::Key, Some(id)),

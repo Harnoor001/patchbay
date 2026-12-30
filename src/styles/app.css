@@ -41,7 +41,7 @@
   --shadow: 0 2px 4px oklch(var(--shade) / 0.08), 0 18px 44px -12px oklch(var(--shade) / 0.36);
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --sans: "National Park Variable", system-ui, sans-serif;
-  --mono: "Commit Mono", Menlo, monospace;
+  --mono: "Commit Mono", Menlo, Consolas, monospace;
   color-scheme: light;
 }
 [data-finish="oxblood"] { --h: 14; --c: 0.95; }
@@ -133,13 +133,16 @@ h3 { font-size: 16.5px; line-height: 1.32; font-weight: 680; text-wrap: balance;
 
 /* ---- frame ---- */
 .app { display: grid; grid-template-columns: 208px minmax(0, 1fr); height: 100%; }
+/* Shortcuts are longer to write there. */
+[data-os="windows"] .app:not(.app-wide) { grid-template-columns: 230px minmax(0, 1fr); }
 .app-wide { grid-template-columns: minmax(0, 1fr); }
 /* Small words on the case itself need more ink than on a sheet. */
 .side, .tabs, .status, .pane-head { --ink-2: oklch(0.34 calc(0.075 * var(--c)) var(--h)); --ink-3: oklch(0.42 calc(0.07 * var(--c)) var(--h)); }
 .side { display: flex; flex-direction: column; padding: 0 10px 12px; min-height: 0; }
 :root[data-theme="dark"] :is(.side, .tabs, .status, .pane-head) { --ink-2: oklch(0.83 calc(0.035 * var(--c)) var(--h)); --ink-3: oklch(0.71 calc(0.045 * var(--c)) var(--h)); }
 .side-top { height: max(50PX, 50px); flex: none; }
-.side-find { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; margin-bottom: 14px; border-radius: 9px; background: color-mix(in oklch, var(--case-lit) 55%, transparent); color: var(--ink-3); }
+[data-os="windows"] .side-top { height: 10px; }
+.side-find { display: flex; white-space: nowrap; align-items: center; gap: 8px; height: 34px; padding: 0 10px; margin-bottom: 14px; border-radius: 9px; background: color-mix(in oklch, var(--case-lit) 55%, transparent); color: var(--ink-3); }
 .side-find:hover { background: var(--case-lit); color: var(--ink-2); }
 kbd { margin-left: auto; font: 560 12px var(--sans); color: inherit; }
 .side ul { display: grid; gap: 2px; }
@@ -415,6 +418,7 @@ button.bay-plug:hover .jack { transform: scale(1.14); }
 .sessions { container: sessions / inline-size; display: flex; flex-direction: column; height: 100%; }
 .tabs { display: flex; align-items: center; gap: 4px; height: 44px; padding: 0 8px; background: var(--case); flex: none; border-bottom: 1px solid var(--line); }
 .tabs-inset { padding-left: 84PX; }
+[data-os="windows"] .tabs-inset { padding-left: 8px; }
 .tabs [role="tablist"] { display: flex; gap: 4px; padding: 1px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .tab { display: flex; align-items: center; flex: 0 1 auto; width: 190px; min-width: 96px; height: 31px; padding-right: 3px; border-radius: 7px; color: var(--ink-2); }
 .tab > button:first-child { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; height: 100%; padding: 0 4px 0 9px; border-radius: 7px; font-weight: 560; }
