@@ -179,7 +179,7 @@ async fn passwords_are_shown_only_to_the_owner_and_go_when_their_place_goes() {
     // No state that the interface gets has them.
     let all = rpc::call(&l.core, "snapshot", json!({})).await.unwrap().to_string();
     assert!(all.contains("\"hasSavedSudo\":true") && !all.contains("my secret") && !all.contains(PASS));
-    let file = std::fs::read_to_string(l._dir.path().join("data/patchbay.json")).unwrap();
+    let file = std::fs::read_to_string(l.core.paths.data_dir.join("patchbay.json")).unwrap();
     assert!(!file.contains("my secret") && !file.contains(PASS));
     // Without a password sign-in there is nothing to keep.
     let d = l.core.save_database(SavedDatabase { sign_in: DbSignIn::None, ..d }, None).unwrap();

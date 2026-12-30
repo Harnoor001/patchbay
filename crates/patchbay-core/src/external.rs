@@ -110,7 +110,9 @@ pub fn prepare(dir: &Path, config: &str) -> Result<PathBuf> {
     let launch = dir.join(format!("{id}.command"));
     files::write_new(&conf, config.as_bytes(), 0o600).map_err(|e| oops(&e))?;
     let ssh = if cfg!(target_os = "macos") { "/usr/bin/ssh" } else { "ssh" };
-    let script = format!("#!/bin/sh\nclear\nexec {ssh} -F {} {TARGET}\n", sh_quote(&conf));
+    // For a jump host, ssh starts itself again with the same `-F`, and does not quote it. The folder
+    // has a space in its name, so ssh runs inside it and gets only the name of the file.
+    let script = format!("#!/bin/sh\nclear\ncd {} && exec {ssh} -F {id}.conf {TARGET}\n", sh_quote(dir));
     files::write_new(&launch, script.as_bytes(), 0o700).map_err(|e| oops(&e))?;
     Ok(launch)
 }

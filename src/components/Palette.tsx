@@ -111,7 +111,7 @@ function Inner() {
   }, [q, snap, tabs, active, tasks]);
 
   useEffect(() => setAt(0), [q]);
-  useEffect(() => list.current?.children[at]?.scrollIntoView({ block: "nearest" }), [at]);
+  useEffect(() => void list.current?.children[at]?.scrollIntoView({ block: "nearest" }), [at]);
   const run = (i: Item | undefined, another: boolean) => {
     if (!i) return;
     close();
