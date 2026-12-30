@@ -9,7 +9,7 @@
   <img src="docs/overview-light.png" alt="The Overview: keys on the left, servers on the right, joined by coloured cords">
 </picture>
 
-A patchbay is the panel in a studio or telephone exchange where cords join one socket to another. Here, keys are the plugs and servers are the sockets. Click a server to get a terminal on it. Drag a key to a server to use that key there, or to put it there first.
+A patchbay is the panel in a studio or telephone exchange where cords join one socket to another. Here, keys are the plugs and servers are the sockets. Click a server to get a terminal on it, and its cable plugs in. Drag a key to a server to use that key there, or to put it there first. When a server sends something, light runs along its cable.
 
 Everything stays on your Mac. There is no account, sync or analytics.
 
@@ -30,11 +30,13 @@ Everything stays on your Mac. There is no account, sync or analytics.
 - Puts a key on a server and checks that it works before using it
 - Warns about weak and old keys, and replaces one everywhere it is used
 - Copies, exports and shares public keys. Private keys cannot be shown, copied or shared
+- Uses a certificate that lies beside a key, and says when it has expired
 
 **Sessions**
 - Several terminals at once in tabs and split panes, with find, resize and full colour
 - Type in all panes at once
 - Sign in with a key, a passphrase, the SSH agent, a password, or a one-time code
+- Where `sudo` asks for your password, a button enters the saved one
 - Reconnects by itself when the network drops, and keeps the scrollback
 - Keeps programs running on the server between visits, with `tmux`
 - Brings back your tabs next time, if you like
@@ -50,6 +52,11 @@ Everything stays on your Mac. There is no account, sync or analytics.
 **Protection**
 - Touch ID before a saved password is used
 - Encrypted backups, which never contain private keys
+- Trust a certificate authority once, and every server it vouches for is known
+
+**Looks**
+- Four finishes: ultramarine, oxblood, evergreen and graphite, each light and dark
+- One setting for the size of the whole interface, and another for the terminal
 
 **~/.ssh/config**
 - Imported on first launch, including aliases, `IdentityFile`, `ProxyJump`, `ProxyCommand`, forwarded ports and more
@@ -93,7 +100,9 @@ To sign with your own certificate, pass its name: `scripts/release.sh "My Certif
 | `⇧⌘T` | Terminal on this Mac |
 | `⌘W` | Close pane |
 | `⌘R`, or `Enter` in an ended session | Reconnect |
+| `⌘⏎` | Enter the saved password where `sudo` asks |
 | `⌘F` | Find in the terminal or the host list |
+| `⌘+` / `⌘-` / `⌘0` | Bigger / smaller / usual text: the terminal's when one is in front, the interface's elsewhere |
 | `⌘B` | Show or hide the sidebar |
 
 ## Security
@@ -127,7 +136,7 @@ The tests make their own throwaway keys in `e2e/.run`, which git ignores. They n
 
 ## Not supported yet
 
-X11 forwarding, host certificates, remote desktops (RDP, VNC), Telnet and serial ports. Config entries that use an unsupported option are imported with a note saying what was left out. Files can be dropped in from the Finder but not dragged out to it. New versions are announced, not installed. Only macOS has been built and tested.
+X11 forwarding, remote desktops (RDP, VNC), FTP, Telnet and serial ports. Config entries that use an unsupported option are imported with a note saying what was left out. Files can be dropped in from the Finder but not dragged out to it. Only macOS has been built and tested.
 
 ## Licence
 
