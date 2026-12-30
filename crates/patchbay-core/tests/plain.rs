@@ -98,7 +98,7 @@ async fn what_needs_ssh_says_so() {
     let h = l.host(p.clone());
     let kept = &h.profiles[0];
     assert!(kept.key_id.is_none() && kept.auth == AuthMethod::Password && !kept.advanced.forward_agent && kept.advanced.startup_command.is_empty());
-    for purpose in [Purpose::Files, Purpose::Stats, Purpose::Run { command: "ls".into() }] {
+    for purpose in [Purpose::Files, Purpose::Stats { every: None }, Purpose::Run { command: "ls".into() }] {
         let rec = std::sync::Arc::new(Recorder { events: Default::default(), text: Default::default(), script: std::sync::Mutex::new(Box::new(silent)), prompts: l.core.prompts.clone(), ack: Default::default() });
         let req = patchbay_core::core::OpenRequest { session_id: new_id(), host_id: h.id.clone(), purpose, cols: 80, rows: 24, ..Default::default() };
         let e = l.core.open_session(req, rec).unwrap_err();

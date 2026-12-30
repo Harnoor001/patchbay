@@ -122,6 +122,9 @@ export interface Settings {
   offerPasswords: boolean;
   localTerminal: boolean;
   updates: "ask" | "on" | "off";
+  /** Tell when a command ends that ran for this many seconds. Zero is never. */
+  tellAfter: number;
+  tellOffered: boolean;
 }
 
 export type ForwardKind = "local" | "remote" | "dynamic";
@@ -350,7 +353,18 @@ export interface Stats {
   netIn: number | null;
   netOut: number | null;
   disks: { mount: string; used: number; total: number }[];
-  gpus: { index: number; name: string; percent: number | null; memoryUsed: number | null; memoryTotal: number | null; degrees: number | null }[];
+  gpus: Gpu[];
+  /** The user's own programs that have run for a while. Null if the server did not say. */
+  programs: { pid: number; secs: number; percent: number; command: string }[] | null;
+}
+
+export interface Gpu {
+  index: number;
+  name: string;
+  percent: number | null;
+  memoryUsed: number | null;
+  memoryTotal: number | null;
+  degrees: number | null;
 }
 
 export interface Container {
@@ -376,7 +390,7 @@ export type Purpose =
   | { kind: "run"; command: string }
   | { kind: "files" }
   | { kind: "filesAs"; user: string; via: Via }
-  | { kind: "stats" }
+  | { kind: "stats"; every?: number }
   | { kind: "database"; id: string }
   | { kind: "forward"; id: string }
   | { kind: "access"; remove?: string; restore?: string }

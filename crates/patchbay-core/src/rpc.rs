@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::containers;
-use crate::core::{Core, Touch, unlock_error};
+use crate::core::{Core, Note, Touch, unlock_error};
 use crate::error::{AppError, Code, Result};
 use crate::files;
 use crate::keys;
@@ -847,6 +847,17 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
             // Asked again here, so the UI cannot choose what is installed.
             let found = core.newer_version().await?.ok_or_else(|| AppError::invalid("This is already the newest version."))?;
             core.platform.update(found.version).await?;
+            Ok(Value::Null)
+        }
+        "notifications" => out(core.platform.notifications().await),
+        "allow_notifications" => out(core.platform.allow_notifications().await),
+        "notify" => {
+            let n: Note = args(a)?;
+            let n = Note { title: validate::printable(&n.title, 120), body: validate::printable(&n.body, 300), about: validate::printable(&n.about, 120) };
+            out(core.platform.notify(n).await)
+        }
+        "open_notification_settings" => {
+            core.platform.open_notification_settings()?;
             Ok(Value::Null)
         }
         _ => Err(AppError::invalid("That request was not understood.")),

@@ -1,13 +1,14 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { Icon } from "../components/Icon";
 import { Cursor } from "../components/Cursor";
 import { Page } from "../components/Page";
 import { lookForUpdate, lookToday, updateNow } from "../components/updates";
 import { Button, Check, Dialog, Field, IconButton, SecretInput, Segmented } from "../components/ui";
-import { list, plural } from "../lib/format";
+import { duration, list, plural } from "../lib/format";
 import { SIZES, nextSize } from "../lib/sizes";
 import { asError, ipc } from "../lib/ipc";
 import { attempt, choose, refresh, saveSettings, toast, useStore } from "../lib/store";
+import { type Allowed, allowed, permit } from "../lib/tell";
 import type { TerminalSettings } from "../lib/types";
 import { PALETTES, terminalColours } from "../terminal/themes";
 import { terminalTheme } from "../terminal/sessions";
@@ -24,6 +25,7 @@ export function Settings() {
     { id: "look", name: "Appearance", page: () => <Look /> },
     { id: "terminal", name: "Terminal", page: () => <TerminalPage /> },
     { id: "open", name: "Opening a host", page: () => <OpenIn /> },
+    { id: "notifications", name: "Notifications", page: () => <Notifications /> },
     { id: "protection", name: "Protection", page: () => <Protection /> },
     { id: "authorities", name: "Authorities", page: () => <Authorities /> },
     { id: "config", name: "SSH config", page: () => <ConfigImport /> },
@@ -59,6 +61,39 @@ function OpenIn() {
           ))}
         </div>
         <p className="muted">For a single connection, choose from the host’s own menu instead.</p>
+    </>
+  );
+}
+
+function Notifications() {
+  const s = useStore((x) => x.snap!.settings);
+  const [state, setState] = useState<Allowed | null>(null);
+  useEffect(() => {
+    const look = () => void allowed().then(setState);
+    look();
+    // The user may come back from System Settings.
+    addEventListener("focus", look);
+    return () => removeEventListener("focus", look);
+  }, []);
+  const times = [{ value: "0", label: "Never" }, { value: "30", label: "30 s" }, { value: "60", label: "1 min" }, { value: "300", label: "5 min" }, { value: "1800", label: "30 min" }];
+  if (!times.some((t) => t.value === String(s.tellAfter))) times.push({ value: String(s.tellAfter), label: duration(s.tellAfter * 1000) });
+  return (
+    <>
+      <div className="tell-after">
+        <h2>Tell me when a command is done that ran for more than</h2>
+        <Segmented label="Tell me after" value={String(s.tellAfter)} onChange={(t) => saveSettings((x) => ({ ...x, tellAfter: Number(t) }))} options={times} />
+        <p className="muted">Only while you are doing something else. Copies count too, and so do programs that ask the terminal for a notification.</p>
+      </div>
+      {state === "ask" && <div className="row"><Button tone="primary" onClick={() => void permit().then(() => allowed().then(setState))}>Allow notifications</Button><span className="muted">macOS asks you once.</span></div>}
+      {state === "off" && (
+        <div className="failure">
+          <h3>macOS does not let Patchbay show notifications</h3>
+          <p>Until you allow them, you see everything here in the window only.</p>
+          <div className="row"><Button small tone="primary" onClick={() => void attempt(ipc.call("open_notification_settings"))}>Open System Settings</Button></div>
+        </div>
+      )}
+      {state === "on" && <div className="row"><Button onClick={() => void attempt(ipc.call("notify", { title: "This is how it looks", body: "Patchbay tells you when something is done.", about: "" }))}>Show me one</Button></div>}
+      <p className="muted">The status page of a server can also tell you when a GPU is free, when a disk is nearly full, or when a program ends that you started earlier.</p>
     </>
   );
 }

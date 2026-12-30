@@ -19,6 +19,7 @@
 | No command injection | Addresses, usernames and jump hosts are checked, and values starting with `-` are refused. The only thing a shell on this Mac ever reads is a proxy command you allowed, and only plain characters are filled into it. |
 | Ports stay private | Ports open on this Mac listen on `127.0.0.1` only, so other computers on the network cannot use them. |
 | Files are not lost | Generating and importing never overwrite. Copies ask before they replace anything, and never move or delete the original. Removing a key from Patchbay leaves its files alone. |
+| Notifications give little away | They can be read on a locked screen, so they name a command without its options, where passwords and tokens tend to be. What a server's own program wants to say appears under the name of that server, at most every five seconds. |
 | Backups are encrypted | Argon2id and XChaCha20-Poly1305, with a passphrase only you know. Saved passwords go in only if you tick the box. |
 | No contact without asking | Patchbay talks to your servers, and to GitHub only when you look for a new version or switch on the daily check. That request carries nothing about you. |
 | Updates are the real thing | "Update now" downloads the release from GitHub, checks it against its published checksum, and then against the signature of the app that is running. An app signed with any other key is refused, and so is an older version. The replaced app goes to the Trash. |

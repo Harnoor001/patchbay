@@ -18,6 +18,7 @@ e2e/                   Test server and interface tests
 - **Tabs are groups of panes.** `src/lib/layout.ts` decides where each one goes, without knowing what is in it.
 - **Who can get in is what the server says** (`session/access.rs`). One script reads the account's `authorized_keys` and, where it may, the server's own log of sign-ins. If the server is set to look for keys in other places as well, the page says so instead of guessing.
 - **Databases are opened by their own clients** (`databases.rs`). The client runs on the server in a terminal, so nothing has to be installed on the Mac, and everything the client can do works. `Answering` stands between it and the screen, and answers the password prompt.
+- **A command is done when its prompt is back** (`src/terminal/doing.ts`). The line up to the cursor is remembered when someone starts to type, and compared once the output has been quiet for a moment. This works in any shell, in tmux, in containers and in databases, and needs nothing on the server. `src/lib/watch.ts` looks at a server's status every 20 seconds for GPUs, disks and programs. Both live in the page, so the window asks macOS not to put it to sleep while it is hidden.
 - **Dragging is done with pointer events** (`src/lib/copies.ts`). The browser's own drag and drop is not available, because the window uses it for files from the Finder.
 - **Terminals live outside React** in `src/terminal/sessions.ts`, so switching pages never disturbs one.
 

@@ -7,7 +7,9 @@ import { parseDestination, parsePasted } from "./sshCommand";
 import { advice } from "./keyAdvice";
 import { type Layout, panes, place, resize, split, without } from "./layout";
 import { isReport, memory, plainText, quote, size } from "./text";
-import type { Access, Holder, Host, Key, Profile } from "./types";
+import { Doing, brief, isPrompt, samePrompt } from "../terminal/doing";
+import { type Watch, judge, nothingSeen } from "./watch";
+import type { Access, Holder, Host, Key, Profile, Stats } from "./types";
 
 const profile = (p: Partial<Profile>): Profile => ({
   id: "p", name: "Direct", hostname: "h", port: 22, username: "u", auth: "key", keyId: null, jumps: [], proxyCommand: "", hasSavedPassword: false, hasSavedSudo: false, lastAddress: null, users: [],
@@ -161,5 +163,136 @@ describe("who can get in", () => {
     const hosts = [host({ name: "a" }), host({ name: "b" })];
     const seen = (hostId: string, profileId: string) => ({ hostId, profileId, keys: [k("SHA256:b")] }) as unknown as Access;
     expect(seenOn("SHA256:b", hosts, [seen("a", "p"), seen("b", "other")]).map((h) => h.name)).toEqual(["a"]);
+  });
+});
+
+describe("noticing that a command is done", () => {
+  /** A terminal that prints what it is given and echoes what is typed. */
+  const terminal = () => {
+    let lines = [""];
+    let time = 0;
+    const doing = new Doing({ before: () => lines.at(-1)!, above: (n) => [...lines].reverse().slice(0, n) }, () => time);
+    const print = (s: string) => {
+      const parts = s.split("\n");
+      lines = [...lines.slice(0, -1), lines.at(-1)! + parts[0], ...parts.slice(1)];
+      doing.heard();
+    };
+    return {
+      doing, print,
+      wait: (s: number) => void (time += s * 1000),
+      type: (s: string, echo = true) => {
+        for (const c of s) {
+          doing.typed(c);
+          if (c === "\r") print("\n");
+          else if (echo) print(c);
+        }
+      },
+    };
+  };
+
+  it("knows a prompt when it sees one", () => {
+    for (const yes of ["ada@web:~$ ", "root@web:/# ", "web% ", "node3% ", "\u276f ", "\u279c  ~ git:(main) ", "\u279c  repo git:(main) \u2717 ", ">>> ", "mysql> ", "In [3]: ", "(base) ada@web:~$ ", " ~/x \ue0b0 "]) expect(isPrompt(yes), yes).toBe(true);
+    for (const no of ["", "   ", "Password: ", "Epoch 3/100: loss 0.2", "Epoch 2 45%", "[100%", "12.5 %", "Continue? [Y/n] ", "ada@web:~$ make"]) expect(isPrompt(no), no).toBe(false);
+  });
+  it("knows the same prompt in another folder, but not on another server", () => {
+    expect(samePrompt("ada@web:~$ ", "ada@web:/srv/app$ ")).toBe(true);
+    expect(samePrompt("[12:01:59] ~ $ ", "[14:33:01] ~ $ ")).toBe(true);
+    expect(samePrompt("\u279c  a git:(main) ", "\u279c  b ")).toBe(true);
+    expect(samePrompt("ada@web:~$ ", "ada@db:~$ ")).toBe(false);
+    expect(samePrompt("ada@web:~$ ", "ada@web:~# ")).toBe(false);
+    expect(samePrompt("$ ", ">>> ")).toBe(false);
+    expect(samePrompt("web% ", "Downloading 45%")).toBe(false);
+  });
+  it("says what ran and for how long", () => {
+    const t = terminal();
+    t.print("ada@web:~$ ");
+    t.type("python train.py --lr 0.1\r");
+    expect(t.doing.rest()).toBeNull();
+    t.wait(50);
+    t.print("Epoch 1\nEpoch 2 45%");
+    expect(t.doing.current()?.command).toBe("python train.py --lr 0.1");
+    expect(t.doing.rest()).toBeNull();
+    t.wait(50);
+    t.print("\nada@web:~/runs$ ");
+    t.wait(9);
+    expect(t.doing.rest()).toEqual({ command: "python train.py --lr 0.1", took: 100_000, asked: false, status: null });
+    expect([t.doing.rest(), t.doing.current(), t.doing.busy]).toEqual([null, null, false]);
+  });
+  it("does not take the old prompt for the new one", () => {
+    const t = terminal();
+    t.print("$ ");
+    // Pasted at once, and the server has not echoed it yet.
+    t.doing.typed("sleep 40\r");
+    expect(t.doing.rest()).toBeNull();
+    for (const piece of ["sl", "eep ", "40", "\n"]) t.print(piece);
+    expect(t.doing.rest()).toBeNull();
+    t.wait(40);
+    t.print("$ ");
+    expect(t.doing.rest()).toMatchObject({ command: "sleep 40", took: 40_000 });
+  });
+  it("follows into another server, and answers to questions change nothing", () => {
+    const t = terminal();
+    t.print("ada@web:~$ ");
+    t.type("ssh db\r");
+    t.print("Password: ");
+    t.type("secret\r", false);
+    t.print("ada@db:~$ ");
+    expect(t.doing.rest()).toBeNull();
+    t.type("sudo apt upgrade\r");
+    t.print("Continue? [Y/n] ");
+    t.type("y\r");
+    t.wait(60);
+    t.print("done\nada@db:~$ ");
+    expect(t.doing.rest()).toMatchObject({ command: "sudo apt upgrade", took: 60_000 });
+    t.type("exit\r");
+    t.print("ada@web:~$ ");
+    expect(t.doing.rest()).toMatchObject({ command: "ssh db" });
+    expect(t.doing.busy).toBe(false);
+  });
+  it("tells about a short one if asked, and how it went if the shell says so", () => {
+    const t = terminal();
+    t.print("$ ");
+    t.type("make\r");
+    t.doing.ask(true);
+    t.doing.ended(2);
+    t.print("$ ");
+    expect(t.doing.rest()).toMatchObject({ asked: true, status: 2 });
+  });
+  it("names a command without its options and secrets", () => {
+    const cases: [string, string][] = [
+      ["python train.py --lr 0.1", "python train.py"], ["TOKEN=abc /usr/bin/python3 scripts/train.py x", "python3 train.py x"], ["sudo apt upgrade", "apt upgrade"], ["mysql -uroot -phunter2", "mysql"],
+      ["curl -H 'Authorization: x' https://a", "curl"], ["git clone https://me:tok@host/x", "git clone"], ["make; ./run", "make"], ["sleep 3; echo x", "sleep 3"], ["make -j8 && ./run", "make"], ["export KEY=abc", "export"], ["", "The command"], ["(sleep 3)", "The command"],
+    ];
+    for (const [from, to] of cases) expect(brief(from), from).toBe(to);
+  });
+});
+
+describe("watching a server", () => {
+  const gpu = (index: number, percent: number, memoryUsed: number) => ({ index, name: "NVIDIA H100", percent, memoryUsed, memoryTotal: 80 * 1024 ** 3, degrees: 40 });
+  const s = (x: Partial<Stats>) => ({ gpus: [], disks: [], programs: null, ...x }) as unknown as Stats;
+  const w = (x: Partial<Watch>): Watch => ({ profileId: "p", gpu: false, disk: false, programs: [], ...x });
+  const G = 1024 ** 3;
+  it("waits until a GPU has rested for a while, and tells once", () => {
+    const seen = nothingSeen();
+    const look = (a: number, now = w({ gpu: true })) => judge("dgx", now, seen, s({ gpus: [gpu(0, a, a ? 40 * G : 0), gpu(1, 0, 0)] }));
+    expect(look(90).notes).toEqual([]);
+    for (const a of [0, 0, 0, 50, 0, 0, 0]) expect(look(a).notes).toEqual([]);
+    const { notes, next } = look(0);
+    expect(notes).toEqual([{ title: "GPU 0 on dgx is free", body: "H100 with 80 GB of memory. Nothing has used it for a minute." }]);
+    expect(next.gpu).toBe(false);
+  });
+  it("tells about a disk once, and again after there was room", () => {
+    const seen = nothingSeen();
+    const look = (used: number) => judge("dgx", w({ disk: true }), seen, s({ disks: [{ mount: "/data", used: used * G, total: 1000 * G }] })).notes.length;
+    expect([50, 940, 960, 970, 900, 960].map(look)).toEqual([0, 0, 1, 0, 0, 1]);
+    // One that was full from the start is no news.
+    expect(judge("dgx", w({ disk: true }), nothingSeen(), s({ disks: [{ mount: "/", used: 99, total: 100 }] })).notes).toEqual([]);
+  });
+  it("tells when a program has ended, but not when the server did not say", () => {
+    const want = w({ programs: [{ pid: 7, name: "python train.py", secs: 3600 }] });
+    const p = (pid: number, secs: number) => ({ pid, secs, percent: 1, command: "x" });
+    expect(judge("dgx", want, nothingSeen(), s({})).next.programs).toHaveLength(1);
+    expect(judge("dgx", want, nothingSeen(), s({ programs: [p(7, 7300)] })).next.programs).toEqual([{ pid: 7, name: "python train.py", secs: 7300 }]);
+    for (const programs of [[], [p(7, 60)], [p(8, 9000)]]) expect(judge("dgx", want, nothingSeen(), s({ programs })).notes).toEqual([{ title: "python train.py has ended", body: "On dgx, after 1 h 0 min." }]);
   });
 });

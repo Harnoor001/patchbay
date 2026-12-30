@@ -15,9 +15,12 @@ RUN echo 'root:over the top' | chpasswd && useradd -m -s /bin/bash -G sudo picky
  && printf '#!/bin/busybox sh\nexport PATH=/opt/router\nexec /bin/busybox sh "$@"\n' > /usr/local/bin/routersh && chmod 755 /usr/local/bin/routersh \
  && useradd -m -s /usr/local/bin/routersh router && echo 'router:small box' | chpasswd
 # `keeper` has a key file that tests take keys out of, and may read when each was last used.
-RUN useradd -m -s /bin/bash keeper && echo 'keeper:under the mat' | chpasswd
+# `pilot` is watched by the interface tests, which say what its GPU, disk and programs do.
+RUN for u in keeper pilot; do useradd -m -s /bin/bash $u && echo "$u:under the mat" | chpasswd; done
 COPY fake-docker /usr/local/bin/docker
 COPY fake-nvidia-smi /usr/local/bin/nvidia-smi
-RUN chmod 755 /usr/local/bin/docker /usr/local/bin/nvidia-smi
+COPY fake-df /usr/local/bin/df
+COPY fake-ps /usr/local/bin/ps
+RUN chmod 755 /usr/local/bin/docker /usr/local/bin/nvidia-smi /usr/local/bin/df /usr/local/bin/ps
 COPY start.sh /start.sh
 CMD ["/bin/bash", "/start.sh"]

@@ -1,5 +1,5 @@
 import {
-  ArrowDownToLine, ArrowUp, Box, Check, ChevronDown, ChevronRight, CircleAlert, Copy, CornerDownLeft, Database, Download, Ellipsis, Eye, EyeOff, FileKey, Folder, FolderPlus,
+  ArrowDownToLine, ArrowUp, Bell, Box, Check, ChevronDown, ChevronRight, CircleAlert, Copy, CornerDownLeft, Database, Download, Ellipsis, Eye, EyeOff, FileKey, Folder, FolderPlus,
   KeyRound, ListFilter, Lock, Pencil, Pin, PinOff, Plus, Radar, RotateCw, Search, Share, Trash2, TriangleAlert, Unplug, X, ExternalLink, CopyPlus, FolderSearch, Terminal, UserKey, Columns2, File, Gauge, Globe,
   House, Keyboard, Laptop, Play, Rows2, ScrollText, Square, Upload,
 } from "lucide-react";
@@ -7,7 +7,7 @@ import type { ReactNode } from "react";
 import { rem } from "../lib/sizes";
 
 const lucide = {
-  import: ArrowDownToLine, check: Check, down: ChevronDown, right: ChevronRight, alert: CircleAlert, copy: Copy, database: Database, enter: CornerDownLeft, download: Download,
+  import: ArrowDownToLine, bell: Bell, check: Check, down: ChevronDown, right: ChevronRight, alert: CircleAlert, copy: Copy, database: Database, enter: CornerDownLeft, download: Download,
   more: Ellipsis, eye: Eye, eyeOff: EyeOff, fileKey: FileKey, folder: Folder, folderPlus: FolderPlus, key: KeyRound, filter: ListFilter, lock: Lock,
   edit: Pencil, pin: Pin, unpin: PinOff, plus: Plus, probe: Radar, reload: RotateCw, search: Search, share: Share, trash: Trash2, warn: TriangleAlert,
   unplug: Unplug, close: X, external: ExternalLink, duplicate: CopyPlus, reveal: FolderSearch, terminal: Terminal, agent: UserKey,

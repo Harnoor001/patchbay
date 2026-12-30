@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { asError, ipc } from "./ipc";
 import type { Layout } from "./layout";
+import type { Watch } from "./watch";
 import type { AppError, ConfigStatus, ConnectionInfo, ForwardStatus, Host, ImportCandidate, Probe, Question, Release, Settings, Snapshot, Stage, Stats, Transfer, Via, Workspace } from "./types";
 
 export type View = "hosts" | "files" | "keys" | "access" | "sessions" | "ports" | "commands" | "settings";
@@ -114,6 +115,8 @@ interface State {
   /** By purpose: `port:<id>`, `run:<run>:<host>` or `key:<host>`. */
   tasks: Record<string, Task>;
   runs: Run[];
+  /** What the user wants to be told about, by host. */
+  watches: Record<string, Watch>;
   /** Files being dragged: from one list to another, or from the Finder, which has no `from`. */
   carrying: { from: string | null; names: string[]; x: number; y: number } | null;
   /** The list they would land in, and the folder in it if they are over one. */
@@ -164,6 +167,7 @@ export const useStore = create<State>(() => ({
   stats: {},
   tasks: {},
   runs: [],
+  watches: {},
   carrying: null,
   over: null,
   clash: null,
@@ -196,7 +200,10 @@ let nextToast = 1;
 export function toast(message: string, extra: Partial<Omit<Toast, "id" | "message">> = {}) {
   const t: Toast = { id: nextToast++, tone: "plain", message, ...extra };
   set((s) => ({ toasts: [...s.toasts.slice(-2), t] }));
-  setTimeout(() => dismissToast(t.id), t.tone === "error" || t.action ? 9000 : 4000);
+  const leave = () => setTimeout(() => dismissToast(t.id), t.tone === "error" || t.action ? 9000 : 4000);
+  // Nobody reads it while they are in another app, so it waits for them.
+  if (document.hasFocus()) leave();
+  else addEventListener("focus", leave, { once: true });
 }
 
 export const dismissToast = (id: number) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));

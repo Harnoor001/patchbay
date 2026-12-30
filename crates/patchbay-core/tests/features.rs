@@ -371,7 +371,7 @@ async fn panes_commands_status_and_containers_share_one_sign_in() {
     // Everything below would ask for the password if it signed in again.
     let pane = l.purpose(&h, Purpose::Shell, silent);
     pane.connected().await;
-    let stats = l.purpose(&h, Purpose::Stats, silent);
+    let stats = l.purpose(&h, Purpose::Stats { every: None }, silent);
     let got = stats.until("two readings", |e, _| e.iter().find_map(|e| match e { Event::Stats { stats } if stats.cpu.is_some() => Some(stats.clone()), _ => None })).await;
     assert!(got.cores > 0 && got.memory_total > got.memory_used && got.memory_used > 0 && got.uptime_secs > 0, "{got:?}");
     assert_eq!((got.gpus.len(), got.gpus[0].percent, got.gpus[1].memory_used), (2, Some(87.0), Some(1024 * 1024 * 1024)));
@@ -622,6 +622,33 @@ async fn a_terminal_on_this_computer() {
     assert_eq!(s.closed().await, (None, true));
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(!Command::new("kill").args(["-0", &pid]).stderr(std::process::Stdio::null()).status().unwrap().success(), "the shell ends with its tab");
+}
+
+/// The program has to have run for a minute, so right after the server has started this takes that long.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs e2e/sshd"]
+async fn programs_that_have_run_for_a_while() {
+    let l = lab();
+    let mut p = l.profile(2201, Some("id_ed25519"));
+    p.username = "keeper".into();
+    let h = l.host(p);
+    let s = l.purpose(&h, Purpose::Stats { every: Some(1) }, trust);
+    let find = |e: &[Event]| {
+        e.iter().rev().find_map(|e| match e {
+            Event::Stats { stats } => stats.programs.clone(),
+            _ => None,
+        })
+    };
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(80);
+    let found = loop {
+        let now = s.until("a reading", |e, _| find(e)).await;
+        if !now.is_empty() || std::time::Instant::now() > end {
+            break now;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    };
+    assert_eq!(found.iter().map(|p| p.command.as_str()).collect::<Vec<_>>(), ["python train.py infinity"], "only what someone may wait for");
+    assert!(found[0].secs >= 60 && found[0].pid > 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

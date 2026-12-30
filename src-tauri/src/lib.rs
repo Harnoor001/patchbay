@@ -74,7 +74,7 @@ pub(crate) fn ask_to_quit(app: &AppHandle) {
     }
 }
 
-fn show(app: &AppHandle) {
+pub(crate) fn show(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
@@ -94,6 +94,9 @@ fn open_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .inner_size(1240.0, 780.0)
         .min_inner_size(820.0, 520.0)
         .visible(false)
+        // Otherwise macOS puts the page to sleep once it has been out of sight for some minutes, and
+        // nobody is told that a command is done.
+        .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
         // Nothing in the app is a web page, so nothing may navigate to one.
         .on_navigation(|url| matches!(url.scheme(), "tauri") || matches!(url.host_str(), Some("tauri.localhost" | "127.0.0.1")))
         .on_page_load(|w, _| {
@@ -127,6 +130,7 @@ pub fn run() {
             let secrets = Arc::new(Keychain { service: "Patchbay".into() });
             let core = Core::new(paths, secrets, Agent::from_env(), Arc::new(platform::Desktop(handle.clone()))).map_err(|e| e.message)?;
             app.manage(core);
+            platform::listen_for_clicks(&handle);
             open_window(&handle)?;
             Ok(())
         })

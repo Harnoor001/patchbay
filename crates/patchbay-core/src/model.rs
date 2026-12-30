@@ -453,6 +453,10 @@ pub struct Settings {
     pub local_terminal: bool,
     /// "ask", "on" or "off": whether to look for a new version once a day.
     pub updates: String,
+    /// Tell when a command ends that ran for this many seconds. Zero is never.
+    pub tell_after: u32,
+    /// The user has been offered notifications, so it does not come up again.
+    pub tell_offered: bool,
 }
 
 impl Default for Settings {
@@ -470,6 +474,8 @@ impl Default for Settings {
             offer_passwords: true,
             local_terminal: false,
             updates: "ask".into(),
+            tell_after: 30,
+            tell_offered: false,
         }
     }
 }

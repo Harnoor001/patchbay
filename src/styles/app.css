@@ -477,6 +477,16 @@ progress:indeterminate { background: repeating-linear-gradient(90deg, var(--quie
 .server > * { max-width: 760px; }
 .server.stale { color: var(--quiet); }
 .server h2 { display: flex; align-items: center; gap: 6px; margin-bottom: 9px; min-height: 24px; }
+.tell { display: inline-flex; align-items: center; gap: 6px; flex: none; min-height: 24px; font-size: 13px; font-weight: 450; color: var(--quiet); border-radius: 4px; }
+.tell:hover { color: var(--ink); }
+.tell-after { display: grid; justify-items: start; gap: 10px; }
+.watching::first-letter { text-transform: uppercase; }
+.watching { display: inline-block; }
+.tell-on { color: var(--ink); font-weight: 560; }
+.with-tell .tell { margin-left: auto; }
+.programs li { display: flex; align-items: center; gap: 16px; padding: 7px 0; }
+.programs .grow { display: grid; min-width: 0; }
+.programs strong { font-weight: 560; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .meters { display: grid; gap: 11px 28px; }
 @container server (min-width: 560px) { .meters { grid-template-columns: 1fr 1fr; } }
 .meter { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; align-items: baseline; }

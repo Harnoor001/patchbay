@@ -14,6 +14,8 @@ import { advice } from "../lib/keyAdvice";
 import { lookToday } from "../components/updates";
 import { attempt, choose, liveHosts, refresh, saveSettings, set, tidy, useStore } from "../lib/store";
 import type { AuthMethod, Host, Key, Probe, Workspace } from "../lib/types";
+import { PromptCard } from "../components/Connecting";
+import { reasons, unwatch, watchKey } from "../lib/watch";
 import { connectHost, openFiles, openStatus, tailOf } from "../terminal/sessions";
 import { keyType } from "./Keys";
 
@@ -168,6 +170,8 @@ function Details({ h, status, onOpen }: { h: Host; status: Status; onOpen: () =>
   const { keys, hosts, history } = useStore((s) => s.snap)!;
   const probe = useStore((s) => s.probes[h.id]);
   const since = useStore((s) => s.tabs.find((t) => t.hostId === h.id && t.state === "connected")?.since);
+  const watch = useStore((s) => s.watches[h.id]);
+  const asking = useStore((s) => s.tasks[watchKey(h.id)]?.prompts[0]);
   const p = defaultProfile(h);
   const { key, name, missing } = signIn(h, keys);
   const on = status === "connected" || status === "connecting";
@@ -218,9 +222,11 @@ function Details({ h, status, onOpen }: { h: Host; status: Status; onOpen: () =>
         )}
         <Fact name="Last used">{since ? <Since at={since} /> : ago(h.lastConnectedAt)}</Fact>
         {probe && <Fact name="Reachable"><Reach p={probe} behind={p.jumps.length > 0} /></Fact>}
+        {watch && <Fact name="Watching for"><span className="watching">{list(reasons(watch))}</span> <span className="secret-acts"><button type="button" className="link" onClick={() => unwatch(h.id)}>Stop</button></span></Fact>}
         {h.tags.length > 0 && <Fact name="Tags">{h.tags.join(", ")}</Fact>}
         {h.notes && <Fact name="Notes"><span className="server-text">{h.notes}</span></Fact>}
       </Facts>
+      {asking && <PromptCard key={asking.id} id={asking.id} q={asking.question} keys={keys} />}
       <Databases h={h} />
       {status === "connected" && <Peek hostId={h.id} name={h.name} onOpen={onOpen} />}
       {past.length > 0 && (

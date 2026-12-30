@@ -71,6 +71,11 @@ Everything stays on your Mac. There is no account, sync or analytics.
 - Save commands, and run one on several servers with the results side by side
 - See processor, memory, disk and GPU use as it changes, and open a shell in a Docker or Podman container
 
+**Telling you when it's done**
+- When a command has run for a while and you are doing something else, a notification says that it is done. Click it to go there. Nothing has to be installed on the server
+- Watch a server for a free GPU, a disk that is nearly full, or the end of a program you started earlier, even in `nohup` or `tmux`
+- Copies and commands on several servers count too, and scripts can send a notification themselves: `printf '\e]9;Model saved\a'`
+
 **Protection**
 - Touch ID before a saved password is used, if you like, and always before one is shown or copied
 - Encrypted backups, which never contain private keys

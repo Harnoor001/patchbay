@@ -1,6 +1,6 @@
 #!/bin/sh
 # Stands in for Docker: enough to list, enter, read and stop two containers.
-S=/tmp/fake-docker-state; [ -f $S ] || echo running > $S
+S=/tmp/fake-docker-state-$(id -un); [ -f $S ] || echo running > $S
 A=aaaaaaaaaaaabbbbbbbbbbbbccccccccccccddddddddddddeeeeeeeeeeeeffff
 case "$1" in
   ps) printf '%s\tweb\tnginx:1.27\t%s\tUp 3 days\t0.0.0.0:8080->80/tcp\n' $A "$(cat $S)"

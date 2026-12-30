@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use patchbay_core::core::{Core, Later, Platform, TerminalApp};
+use patchbay_core::core::{Core, Later, Note, Platform, TerminalApp};
 use patchbay_core::error::{AppError, Code, Result};
 use patchbay_core::updates;
 use tauri::{AppHandle, Emitter, Manager};
@@ -254,6 +254,39 @@ impl Platform for Desktop {
         })
     }
 
+    fn notifications(&self) -> Later<&'static str> {
+        #[cfg(target_os = "macos")]
+        if mac::has_notifications() {
+            let state = answer(mac::notifications);
+            return Box::pin(async move { state.await.unwrap_or("none") });
+        }
+        Box::pin(async { "none" })
+    }
+
+    fn allow_notifications(&self) -> Later<bool> {
+        #[cfg(target_os = "macos")]
+        if mac::has_notifications() {
+            return answer(mac::allow_notifications);
+        }
+        Box::pin(async { false })
+    }
+
+    fn notify(&self, note: Note) -> Later<bool> {
+        #[cfg(target_os = "macos")]
+        if mac::has_notifications() {
+            // If nobody has asked the user yet, this does, and the note follows once they agree.
+            let allowed = self.allow_notifications();
+            return Box::pin(async move { allowed.await && answer(move |tx| mac::notify(&note, tx)).await });
+        }
+        let _ = note;
+        Box::pin(async { false })
+    }
+
+    fn open_notification_settings(&self) -> Result<()> {
+        let page = "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=app.patchbay.desktop";
+        if open(Command::new("/usr/bin/open").arg(page)) { Ok(()) } else { Err(failed("Opening System Settings")) }
+    }
+
     fn terminals(&self) -> Vec<TerminalApp> {
         #[cfg(target_os = "macos")]
         return TERMINALS.iter().filter(|(id, _)| mac::installed(id)).map(|(id, name)| TerminalApp { id: (*id).into(), name: (*name).into() }).collect();
@@ -272,18 +305,38 @@ impl Platform for Desktop {
     }
 }
 
+/// Clicking a notification brings the window to the front, and the page to what it was about.
+pub fn listen_for_clicks(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    if mac::has_notifications() {
+        let app = app.clone();
+        mac::when_clicked(Box::new(move |about| {
+            crate::show(&app);
+            let _ = app.emit("notified", about);
+        }));
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
     use std::cell::{Cell, RefCell};
+    use std::ptr::NonNull;
     use std::sync::Mutex;
 
-    use block2::RcBlock;
+    use block2::{DynBlock, RcBlock};
     use objc2::rc::Retained;
-    use objc2::runtime::{AnyObject, Bool};
-    use objc2::{AnyThread, MainThreadMarker};
+    use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject};
+    use objc2::{AnyThread, DefinedClass, MainThreadMarker, define_class, msg_send};
     use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSModalResponse, NSPasteboard, NSPasteboardTypeString, NSSharingServicePicker, NSView, NSWindow, NSWorkspace};
-    use objc2_foundation::{NSArray, NSError, NSFileManager, NSPoint, NSRect, NSRectEdge, NSSize, NSString, NSURL};
+    use objc2_foundation::{NSArray, NSBundle, NSError, NSFileManager, NSPoint, NSRect, NSRectEdge, NSSize, NSString, NSURL};
     use objc2_local_authentication::{LAContext, LAPolicy};
+    use objc2_user_notifications::{
+        UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification, UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse, UNNotificationSettings,
+        UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+    };
+    use patchbay_core::core::Note;
     use tauri::WebviewWindow;
     use tokio::sync::oneshot::Sender;
 
@@ -357,6 +410,94 @@ mod mac {
             });
             context.evaluatePolicy_localizedReason_reply(OWNER, &NSString::from_str(reason), &done);
         }
+    }
+
+    // ---- notifications ----
+
+    type Clicked = Box<dyn Fn(String) + Send + Sync>;
+
+    define_class!(
+        // SAFETY: NSObject asks nothing of its subclasses, and this one does not implement Drop.
+        #[unsafe(super(NSObject))]
+        #[name = "PatchbayNotified"]
+        #[ivars = Clicked]
+        struct Notified;
+
+        unsafe impl NSObjectProtocol for Notified {}
+
+        unsafe impl UNUserNotificationCenterDelegate for Notified {
+            /// The page only sends one while it is not in front, but the user may just have come back.
+            #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
+            fn will_present(&self, _: &UNUserNotificationCenter, _: &UNNotification, done: &DynBlock<dyn Fn(UNNotificationPresentationOptions)>) {
+                done.call((UNNotificationPresentationOptions::Banner | UNNotificationPresentationOptions::List | UNNotificationPresentationOptions::Sound,));
+            }
+
+            #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
+            fn clicked(&self, _: &UNUserNotificationCenter, response: &UNNotificationResponse, done: &DynBlock<dyn Fn()>) {
+                let id = response.notification().request().identifier().to_string();
+                (self.ivars())(id.split('\n').next().unwrap_or_default().into());
+                done.call(());
+            }
+        }
+    );
+
+    /// macOS has them only for apps in a bundle, and ends any other program that asks.
+    pub fn has_notifications() -> bool {
+        NSBundle::mainBundle().bundleIdentifier().is_some()
+    }
+
+    pub fn when_clicked(clicked: Clicked) {
+        let this = Notified::alloc().set_ivars(clicked);
+        // SAFETY: the plain initialiser of NSObject.
+        let this: Retained<Notified> = unsafe { msg_send![super(this), init] };
+        UNUserNotificationCenter::currentNotificationCenter().setDelegate(Some(ProtocolObject::from_ref(&*this)));
+        // The centre does not keep it, and it is needed for as long as the app runs.
+        std::mem::forget(this);
+    }
+
+    pub fn notifications(tx: Sender<Option<&'static str>>) {
+        let tx = Mutex::new(Some(tx));
+        let done = RcBlock::new(move |s: NonNull<UNNotificationSettings>| {
+            // SAFETY: the system passes a live object.
+            let state = match unsafe { s.as_ref() }.authorizationStatus() {
+                UNAuthorizationStatus::NotDetermined => "ask",
+                UNAuthorizationStatus::Denied => "off",
+                _ => "on",
+            };
+            if let Some(tx) = tx.lock().ok().and_then(|mut t| t.take()) {
+                let _ = tx.send(Some(state));
+            }
+        });
+        UNUserNotificationCenter::currentNotificationCenter().getNotificationSettingsWithCompletionHandler(&done);
+    }
+
+    /// Shows the question of the system the first time, and later only repeats the answer.
+    pub fn allow_notifications(tx: Sender<bool>) {
+        let tx = Mutex::new(Some(tx));
+        let done = RcBlock::new(move |ok: Bool, _: *mut NSError| {
+            if let Some(tx) = tx.lock().ok().and_then(|mut t| t.take()) {
+                let _ = tx.send(ok.as_bool());
+            }
+        });
+        let what = UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound;
+        UNUserNotificationCenter::currentNotificationCenter().requestAuthorizationWithOptions_completionHandler(what, &done);
+    }
+
+    pub fn notify(note: &Note, tx: Sender<bool>) {
+        let content = UNMutableNotificationContent::new();
+        content.setTitle(&NSString::from_str(&note.title));
+        content.setBody(&NSString::from_str(&note.body));
+        content.setSound(Some(&UNNotificationSound::defaultSound()));
+        // A later note about the same thing takes the place of this one.
+        let id = NSString::from_str(&format!("{}\n{}", note.about, note.title));
+        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &content, None);
+        let tx = Mutex::new(Some(tx));
+        let done = RcBlock::new(move |e: *mut NSError| {
+            if let Some(tx) = tx.lock().ok().and_then(|mut t| t.take()) {
+                let _ = tx.send(e.is_null());
+            }
+        });
+        UNUserNotificationCenter::currentNotificationCenter().addNotificationRequest_withCompletionHandler(&request, Some(&done));
     }
 
     pub fn trash(path: &std::path::Path) -> bool {

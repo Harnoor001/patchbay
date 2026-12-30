@@ -164,6 +164,13 @@ await Promise.all(
     await a.nav("Keys");
     await a.name("Lab H100").click();
     await shot("keys");
+    await a.nav("Access");
+    await a.name("Cloud Development Machine").click();
+    await a.button("Check who can get in", page.locator(".panel")).click();
+    await page.locator(".panel").getByText(/keys? opens? tester/).waitFor();
+    await page.mouse.move(600, 740);
+    await sleep(500);
+    await shot("access");
     await a.nav("Settings");
     await shot("settings");
     await a.name("Terminal").click();

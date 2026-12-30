@@ -9,6 +9,7 @@ import { duration, list, plural } from "../lib/format";
 import { address, byUse, defaultProfile } from "../lib/hosts";
 import { type Divider, panes, place } from "../lib/layout";
 import { type Group, type Tab, get, set, useStore } from "../lib/store";
+import { permit } from "../lib/tell";
 import type { Host, Snapshot } from "../lib/types";
 import {
   closeTab, connectHost, eachSession, focusPane, isTerminal, link, openLocal, resizePanes, session, showTab, sideOf, splitPane, terminalTheme, togglePane, typeInAll,
@@ -275,6 +276,7 @@ function Term({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean }) {
     return () => removeEventListener("patchbay:find", find);
   }, [on, mine]);
 
+  const now = menu && s.running();
   return (
     <>
       {finding && <Find tabId={tab.id} onClose={() => { setFinding(false); s.search.clearDecorations(); s.term.focus(); }} />}
@@ -298,6 +300,7 @@ function Term({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean }) {
             { label: "Select all", note: "\u2318A", run: () => s.term.selectAll() },
             "line",
             { label: "Find\u2026", icon: "search", note: "\u2318F", run: () => setFinding(true) },
+            ...(now ? [{ label: `Tell me when ${now.name} is done`, icon: "bell" as const, checked: now.asked, run: () => { s.askWhenDone(!now.asked); if (!now.asked) void permit(); s.term.focus(); } }] : []),
             { label: "Clear scrollback", run: () => { s.term.clear(); s.term.focus(); } },
             "line",
             { label: "Split right", icon: "splitRight", note: "\u2318D", run: () => splitPane("row") },

@@ -1616,6 +1616,119 @@ const scenarios = {
     return a;
   },
 
+  async telling(step) {
+    const entry = (name, user) => `Host ${name}\n  HostName 127.0.0.1\n  Port 2201\n  User ${user}\n  IdentityFile ~/.ssh/id_ed25519\n`;
+    const a = await app(browser, base, "telling", { home: scratch({ config: entry("lab", "tester") + entry("dgx", "pilot") }) });
+    const { page } = a;
+    const panel = page.locator(".panel");
+    const inside = (command) => execFileSync("docker", ["exec", "-u", "pilot", "patchbay-test-sshd", "sh", "-c", `export HOME=/home/pilot; cd; ${command}`]);
+    const told = () => (a.has("notified") ? a.file("notified").trim().split("\n").map((l) => JSON.parse(l)) : []);
+    const away = (yes) => page.evaluate((y) => { document.hasFocus = () => !y; if (!y) dispatchEvent(new Event("focus")); }, yes);
+    const terminal = (text) => until(async () => (await page.evaluate(() => window.terminalText())).includes(text), `"${text}" in the terminal`);
+    inside("rm -f gpu-free disk programs");
+    await a.engine("save_settings", { ...a.db().settings, tellAfter: 2 });
+    await page.evaluate(() => { window.watchEvery = 2; window.emit("changed"); });
+    await step("the first long command offers to tell, and macOS is asked only then", async () => {
+      await openHost(a, "lab");
+      await trust(a);
+      await a.state("Connected");
+      await terminal("$");
+      await a.type("sleep 3");
+      await page.getByText("Want to know when sleep 3 is done?").waitFor();
+      ok(!a.has("notifications"), "nothing was asked before");
+      await a.button("Tell me").click();
+      await until(() => a.has("notifications"), "macOS is asked");
+      await until(() => a.db().settings.tellOffered, "never offered again");
+    });
+    await step("a command that takes long is announced while the user is elsewhere, and a click leads back", async () => {
+      await sleep(1800);
+      same(told(), [], "said about a command in plain sight");
+      await a.type("sleep 3; echo all of it");
+      await sleep(400);
+      await away(true);
+      await until(() => told().length === 1, "a notification");
+      const [n] = told();
+      same([n.title, n.body], ["sleep 3 is done", "On lab, after 3 s."], "what it says");
+      await a.nav("Keys");
+      await page.evaluate((about) => window.emit("notified", about), n.about);
+      await terminal("all of it");
+      await a.type("true");
+      await sleep(700);
+      same(told().length, 1, "notes about a short command");
+    });
+    await step("with Patchbay in front it is a line in the window", async () => {
+      await away(false);
+      await a.type("sleep 3");
+      await sleep(300);
+      await a.nav("Keys");
+      await page.getByText("sleep 3 is done").waitFor();
+      same(told().length, 1, "system notifications");
+      await a.button("Show").click();
+      await terminal("sleep 3");
+    });
+    await step("a program can say something itself", async () => {
+      await away(true);
+      await a.type("printf '\\033]9;Model saved\\007'");
+      await until(() => told().length === 2, "a notification");
+      same([told()[1].title, told()[1].body], ["lab says", "Model saved"], "what it says");
+      await away(false);
+    });
+    await step("a command is announced however short it is, if asked", async () => {
+      await a.engine("save_settings", { ...a.db().settings, tellAfter: 0 });
+      await page.evaluate(() => window.emit("changed"));
+      await a.type("sleep 2");
+      await sleep(300);
+      await page.locator(".term:visible").click({ button: "right" });
+      await page.getByRole("menuitemradio", { name: "Tell me when sleep 2 is done" }).click();
+      await away(true);
+      await until(() => told().length === 3, "a notification");
+      await away(false);
+    });
+    await step("a server is watched for a free GPU, a full disk and the end of a program", async () => {
+      inside(`printf '  4242       1   7300 98.5 python train.py --lr 0.1\\n' > programs; echo 40 > disk`);
+      await a.nav("Hosts");
+      await a.name("dgx").click();
+      await a.button("Status", panel).click();
+      await page.getByText("python train.py", { exact: true }).waitFor();
+      for (const n of ["Tell me when python train.py ends", "Tell me when a GPU is free", "Tell me when a disk is nearly full"]) await a.button(n).click();
+      await a.shot("telling-status");
+      await a.dark("telling-status-dark");
+      await sleep(2500);
+      await away(true);
+      inside("rm programs; touch programs gpu-free; echo 99 > disk");
+      await until(() => told().length === 6, "three notifications", 20_000);
+      const said = told().slice(3).map((n) => `${n.title}: ${n.body}`).sort();
+      same(said, [
+        "A disk on dgx is nearly full: /data has 20 GB left of 2.0 TB.",
+        "GPU 0 on dgx is free: H100 80GB HBM3 with 80 GB of memory. Nothing has used it for a minute.",
+        "python train.py has ended: On dgx, after 2 h 2 min.",
+      ], "what they say");
+      await away(false);
+      inside("rm -f gpu-free disk programs");
+    });
+    await step("watching goes on when the page is closed, and stops when told", async () => {
+      await page.keyboard.press("Meta+w");
+      await a.nav("Hosts");
+      await panel.getByText("a full disk").waitFor();
+      await a.shot("telling-host");
+      await a.button("Stop", panel).click();
+      await until(async () => !(await panel.getByText("a full disk").count()), "it is gone");
+    });
+    await step("settings say when to tell, and what to do if macOS does not allow it", async () => {
+      await settings(a, "Notifications");
+      await panel.getByText("5 min", { exact: true }).click();
+      await until(() => a.db().settings.tellAfter === 300, "saved");
+      await a.button("Show me one").click();
+      await until(() => told().length === 7, "an example");
+      await a.shot("settings-notifications");
+      a.write("notifications", "off");
+      await page.evaluate(() => dispatchEvent(new Event("focus")));
+      await a.button("Open System Settings").click();
+      await until(() => a.has("opened-url") && a.file("opened-url").includes("notification settings"), "opened");
+    });
+    return a;
+  },
+
   async certificates(step) {
     const home = scratch({ config: CONFIG.replaceAll("2201", "2207") });
     copyFileSync(join(root, "e2e/.run/certs/lab_ecdsa-cert.pub"), join(home, ".ssh/lab_ecdsa-cert.pub"));

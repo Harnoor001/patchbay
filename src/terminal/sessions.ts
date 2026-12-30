@@ -10,10 +10,13 @@ import { Terminal } from "@xterm/xterm";
 import { asError, ipc } from "../lib/ipc";
 import { type Layout, panes, resize, split, without } from "../lib/layout";
 import { Meter, placeOf, turn, waitAfter } from "../lib/link";
-import { type Group, type PaneKind, type SideName, type Tab, attempt, get, set, toast, toastError, uid, useStore } from "../lib/store";
+import { type Group, type PaneKind, type SideName, type Tab, attempt, choose, get, set, toast, toastError, uid, useStore } from "../lib/store";
 import { asksPassword } from "../lib/sudo";
+import { duration } from "../lib/format";
 import { isReport } from "../lib/text";
-import type { Purpose, SessionEvent, TerminalSettings } from "../lib/types";
+import type { Purpose, SessionEvent, TerminalSettings, Transfer } from "../lib/types";
+import { offer, tell } from "../lib/tell";
+import { Doing, brief } from "./doing";
 import { terminalColours } from "./themes";
 
 export const DEFAULT_FONT = "Commit Mono";
@@ -88,6 +91,8 @@ export class Link {
   protected connected(_id: string) {}
   protected ended() {}
   protected said(_text: string) {}
+  /** The connection broke, and nobody asked for that. */
+  protected lost() {}
 
   /** Connects a pane that is on screen for the first time. */
   wake() {
@@ -145,6 +150,7 @@ export class Link {
       case "notice":
         return toast(e.message);
       case "transfer":
+        copied(this.tabId, e.transfer);
         return set((s) => {
           // Saving the same file again replaces the line about the last time.
           const old = (s.transfers[this.tabId] ?? []).filter((t) => t.id === e.transfer.id || t.name !== e.transfer.name || t.state !== "done" || !t.upload);
@@ -163,6 +169,7 @@ export class Link {
         return patch(this.tabId, { state: "ended", exitStatus: e.exitStatus, byUser: e.byUser, prompts: [], again: null });
       case "failed": {
         this.settle();
+        if (e.wasConnected) this.lost();
         this.ended();
         const tab = find(this.tabId);
         const tries = tab?.again?.tries ?? 0;
@@ -219,6 +226,9 @@ export class Session extends Link {
   private answered: number | null = null;
   /** Runs while a password that was just entered may yet be refused. */
   private entered = 0;
+  private doing: Doing;
+  private quiet = 0;
+  private offering = 0;
 
   constructor(tabId: string) {
     super(tabId);
@@ -242,6 +252,14 @@ export class Session extends Link {
     this.term.loadAddon(new Unicode11Addon());
     this.term.unicode.activeVersion = "11";
     this.term.loadAddon(new WebLinksAddon((e, url) => this.openLink(e, url)));
+    this.doing = new Doing({ before: () => this.line(0, true), above: (most) => Array.from({ length: most }, (_, i) => this.line(i)) });
+    // Programs and shells that say something themselves, in the ways that iTerm and others understand too.
+    this.term.parser.registerOscHandler(9, (text) => /^\d+(;|$)/.test(text) || this.says(text));
+    this.term.parser.registerOscHandler(777, (text) => text.startsWith("notify;") && this.says(text.slice(7).replace(";", ": ")));
+    this.term.parser.registerOscHandler(133, (text) => {
+      if (text[0] === "D") this.doing.ended(/^D;\d+/.test(text) ? Number.parseInt(text.slice(2)) : null);
+      return true;
+    });
     this.term.onData((d) => this.typed(d));
     // Only the oldest mouse protocol uses this. Current programs send plain text reports instead.
     this.term.onBinary((d) => void this.writer?.send(d));
@@ -292,7 +310,90 @@ export class Session extends Link {
     if (asks && !isReport(d)) this.dismiss();
     // A new command, so the password before it was fine. A refusal asks again by itself.
     else if (d.includes("\r")) this.settled(true);
+    if (!isReport(d) && this.writer && this.doing.typed(d)) this.began();
     void this.writer?.send(d);
+  }
+
+  /** One line of the screen, counted up from the cursor. */
+  private line(up: number, toCursor = false) {
+    const b = this.term.buffer.active;
+    let y = b.baseY + b.cursorY - up;
+    let text = b.getLine(y)?.translateToString(!toCursor, 0, toCursor ? b.cursorX : undefined) ?? "";
+    // A long line continues on the next row.
+    while (y > 0 && b.getLine(y)?.isWrapped) text = (b.getLine(--y)?.translateToString(false) ?? "") + text;
+    return text;
+  }
+
+  // ---- telling when a command is done ----
+
+  private get after() {
+    return (get().snap?.settings.tellAfter ?? 0) * 1000;
+  }
+
+  private began() {
+    // What is on the screen now is still the prompt from before.
+    clearTimeout(this.quiet);
+    clearTimeout(this.offering);
+    if (this.after) {
+      this.offering = window.setTimeout(() => {
+        const now = this.doing.current();
+        if (now) void offer(brief(now.command));
+      }, this.after);
+    }
+  }
+
+  private heard() {
+    if (!this.doing.busy) return;
+    this.doing.heard();
+    clearTimeout(this.quiet);
+    this.quiet = window.setTimeout(() => {
+      const done = this.doing.rest();
+      if (!done) return;
+      if (!this.doing.busy) clearTimeout(this.offering);
+      const long = this.after > 0 && done.took >= this.after;
+      if (!done.asked && !(long && !looking(this.tabId))) return;
+      const bad = done.status !== null && done.status !== 0;
+      void tell(`${brief(done.command)} ${bad ? "failed" : "is done"}`, `${this.where()}, after ${duration(done.took)}${bad ? `, with exit status ${done.status}` : ""}.`, `pane ${this.tabId}`);
+    }, 300);
+  }
+
+  /** At the start of a sentence. */
+  private where() {
+    const tab = find(this.tabId);
+    return tab?.hostId ? `On ${get().snap?.hosts.find((h) => h.id === tab.hostId)?.name ?? "a deleted host"}` : "On this Mac";
+  }
+
+  /** tmux keeps programs running while nothing is connected. */
+  private get kept() {
+    const tab = find(this.tabId);
+    return tab?.pane.kind === "shell" && !!get().snap?.hosts.find((h) => h.id === tab.hostId)?.profiles.find((p) => p.id === tab.profileId)?.advanced.tmux;
+  }
+
+  /** What is running here, if the terminal is not waiting for a command. */
+  running() {
+    const now = this.doing.current();
+    return now && { name: brief(now.command), asked: now.asked };
+  }
+
+  askWhenDone(on: boolean) {
+    this.doing.ask(on);
+  }
+
+  private saidAt = 0;
+  /** A program asks for a notification. The title says where it comes from, so it cannot pose as something else. */
+  private says(text: string) {
+    const now = Date.now();
+    if (!text.trim() || !this.after || looking(this.tabId) || now - this.saidAt < 5000) return true;
+    this.saidAt = now;
+    void tell(`${this.where().slice(3).replace(/^this/, "This")} says`, text.slice(0, 300), `pane ${this.tabId}`);
+    return true;
+  }
+
+  protected override lost() {
+    const now = this.doing.current();
+    if (!now || this.kept || looking(this.tabId)) return;
+    const took = Date.now() - now.since;
+    if (now.asked || (this.after && took >= this.after)) void tell(`${brief(now.command)} was cut off`, `${this.where()}, after ${duration(took)}. The connection was lost.`, `pane ${this.tabId}`);
   }
 
   private dismiss() {
@@ -357,6 +458,7 @@ export class Session extends Link {
 
   protected override starting(id: string) {
     this.writer = null;
+    if (!this.kept) this.doing.clear();
     this.meter = new Meter(id);
     if (!this.used) return;
     this.used = false;
@@ -368,7 +470,10 @@ export class Session extends Link {
 
   protected override data(b: Uint8Array) {
     const { meter } = this;
-    this.term.write(b, () => meter?.drawn(b.length));
+    this.term.write(b, () => {
+      meter?.drawn(b.length);
+      this.heard();
+    });
     const tab = find(this.tabId);
     if (tab && get().view === "hosts") dispatchEvent(new CustomEvent("patchbay:traffic", { detail: tab.hostId }));
     if (tab && !tab.unread && (get().view !== "sessions" || tab.group !== activeGroup()?.id)) patch(this.tabId, { unread: true });
@@ -444,6 +549,8 @@ export class Session extends Link {
   override dispose() {
     super.dispose();
     clearTimeout(this.entered);
+    clearTimeout(this.quiet);
+    clearTimeout(this.offering);
     this.webgl?.dispose();
     this.term.dispose();
   }
@@ -468,6 +575,25 @@ export class Session extends Link {
 }
 
 const links = new Map<string, Link>();
+
+/** Whether the user has this pane in front of them. */
+function looking(id: string) {
+  const tab = find(id);
+  if (!tab || !document.hasFocus()) return false;
+  return sideOf(tab) ? get().view === "files" : get().view === "sessions" && tab.group === activeGroup()?.id;
+}
+
+const begun = new Map<string, number>();
+/** Says when a copy that took long has arrived, or has not. */
+function copied(tabId: string, t: Transfer) {
+  const after = (get().snap?.settings.tellAfter ?? 0) * 1000;
+  if (t.state === "running" || t.state === "counting") return void begun.set(t.id, begun.get(t.id) ?? Date.now());
+  const took = Date.now() - (begun.get(t.id) ?? Date.now());
+  begun.delete(t.id);
+  if (!after || took < after || t.state === "cancelled" || looking(tabId)) return;
+  const place = t.to || "this Mac";
+  void tell(t.state === "done" ? `${t.name} is copied` : `${t.name} was not copied`, t.state === "done" ? `To ${place}, after ${duration(took)}.` : (t.note ?? "Something went wrong."), `pane ${tabId}`);
+}
 
 export function link(tabId: string): Link {
   let l = links.get(tabId);
@@ -672,6 +798,17 @@ export function openDatabase(id: string, o: { another?: boolean } = {}) {
   // One that has ended is in the way, unless there is something to read in it.
   same.filter((t) => t.state === "ended" && (!t.opened || t.error)).forEach((t) => closeTab(t.id));
   openPane({ pane: { kind: "database", id, name: d.name }, hostId: host.id, profileId: host.defaultProfileId });
+}
+
+/** Where a notification leads to. */
+export function openAbout(about: string) {
+  const [kind, id] = about.split(" ");
+  if (kind === "run") return choose("commands", id);
+  if (kind === "server") return openStatus(id);
+  const tab = find(id);
+  if (!tab) return;
+  if (sideOf(tab)) return set({ view: "files", palette: false });
+  showTab(id);
 }
 
 export const openLocal = () => openPane({ pane: { kind: "local" } });

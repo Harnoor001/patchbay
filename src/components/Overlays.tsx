@@ -68,7 +68,7 @@ function Toasts() {
     ref.current.showPopover();
   }, [newest]);
   return (
-    <div className={cx("toasts", top && "toasts-top")} ref={ref} popover="manual" role="status" aria-live="polite">
+    <div className={cx("toasts", top && "toasts-top")} ref={ref} popover="manual" role="status" aria-live="polite" onMouseDown={(e) => e.preventDefault() /* The keyboard stays in the terminal. */}>
       {toasts.map((t) => (
         <div key={t.id} className={`toast toast-${t.tone}`}>
           {t.tone === "error" && <Icon name="alert" />}

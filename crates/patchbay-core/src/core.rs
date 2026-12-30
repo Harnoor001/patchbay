@@ -116,6 +116,21 @@ pub trait Platform: Send + Sync {
     fn update(&self, _version: String) -> Later<Result<()>> {
         Box::pin(async { Err(AppError::not_found("installed app")) })
     }
+    /// "on", "off", "ask" if the user has not been asked yet, or "none" where there are none.
+    fn notifications(&self) -> Later<&'static str> {
+        Box::pin(async { "none" })
+    }
+    /// Has the system ask the user. It does so once, and after that only its settings can change it.
+    fn allow_notifications(&self) -> Later<bool> {
+        Box::pin(async { false })
+    }
+    /// Says whether it was shown.
+    fn notify(&self, _note: Note) -> Later<bool> {
+        Box::pin(async { false })
+    }
+    fn open_notification_settings(&self) -> Result<()> {
+        Err(AppError::not_found("notification settings"))
+    }
     /// Where programs on a server can show their windows.
     fn display(&self) -> Option<x11::Display> {
         x11::Display::from_env()
@@ -130,6 +145,15 @@ pub trait Platform: Send + Sync {
     }
     /// Tells the UI that saved state changed.
     fn changed(&self);
+}
+
+/// A notification of the system.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Note {
+    pub title: String,
+    pub body: String,
+    /// Comes back to the UI when the user clicks it.
+    pub about: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -208,7 +232,11 @@ pub enum Purpose {
     Files,
     /// The files of a server the way another of its users sees them, such as root.
     FilesAs { user: String, via: Via },
-    Stats,
+    /// How busy it is, read every few seconds.
+    Stats {
+        #[serde(default)]
+        every: Option<u64>,
+    },
     /// A saved database, in its own client on the server.
     Database { id: String },
     Forward { id: String },
@@ -1070,7 +1098,7 @@ impl Core {
                 }
             }
             (Purpose::Files, Some(ch)) => files::run(&conn, ch, (&plan.host.id, &plan.host.name), &controls.files, stop, sink, ready).await,
-            (Purpose::Stats, Some(ch)) => stats::run(&conn, ch, stop, sink, ready).await,
+            (Purpose::Stats { every }, Some(ch)) => stats::run(&conn, ch, *every, stop, sink, ready).await,
             (Purpose::Database { id }, Some(ch)) => self.open_database(plan, id, (&conn, ch), controls, input, &ui, ready).await,
             (purpose, Some(ch)) => {
                 let advanced = &plan.profile.advanced;
