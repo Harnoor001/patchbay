@@ -1030,7 +1030,7 @@ const scenarios = {
       a.write("pick-files", join(a.home, "report.txt"));
       await upload();
       await a.button("Replace").click();
-      await copied("report.txt", `In ${dir.slice(5)} on dgx-h100`);
+      await copied("report.txt", `In ${dir.slice(5)} on dgx-h100, 5 bytes`);
       await inTerminal("cat report.txt; echo read-$((2+2))");
       await a.sees("mine\nread-4");
     });
@@ -1606,7 +1606,30 @@ const scenarios = {
       await until(() => a.db().settings.terminal.palette === "gruvbox", "saved");
       await a.shot("settings-gruvbox");
     });
-    await step("looking for a new version happens only on request", async () => {
+    await step("it asks once whether to look every day, and a new version stays in sight at the top", async () => {
+      await a.nav("Hosts");
+      same(await page.getByText("Tell you when a new version").count(), 0, "questions before the welcome is read");
+      await a.button("Dismiss", page.locator(".notices")).click();
+      await page.getByText("Tell you when a new version of Patchbay is out?").waitFor();
+      a.write("release", "https://github.com/ips610/patchbay/releases/tag/v99.0.0");
+      await a.shot("updates-ask");
+      await a.button("Yes, tell me").click();
+      await page.getByText("Patchbay 99.0.0 is out.").waitFor();
+      await until(() => a.db().settings.updates === "on", "saved");
+      await page.reload();
+      await a.button("Update to 99.0.0").waitFor();
+      same(await page.getByText("Tell you when a new version").count(), 0, "asked again");
+      await a.shot("updates-bar");
+      await a.button("Update to 99.0.0").click();
+      await page.getByText("Version 99.0.0 is out.").waitFor();
+      await page.getByText("Look once a day and tell me").click();
+      await until(() => a.db().settings.updates === "off", "switched off");
+      execFileSync("rm", [join(a.home, "release")]);
+    });
+    await step("otherwise it looks for a new version only on request", async () => {
+      await page.reload();
+      await a.nav("Hosts");
+      same(await page.getByRole("button", { name: /^Update to/ }).count(), 0, "looked by itself");
       await settings(a, "Updates");
       await a.button("Look for a new version").click();
       await page.getByText("GitHub could not be reached.").waitFor();

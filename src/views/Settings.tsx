@@ -2,7 +2,7 @@ import { type ReactNode, useState } from "react";
 import { Icon } from "../components/Icon";
 import { Cursor } from "../components/Cursor";
 import { Page } from "../components/Page";
-import { type Release, updateNow } from "../components/updates";
+import { lookForUpdate, lookToday, updateNow } from "../components/updates";
 import { Button, Check, Dialog, Field, IconButton, SecretInput, Segmented } from "../components/ui";
 import { list, plural } from "../lib/format";
 import { SIZES, nextSize } from "../lib/sizes";
@@ -148,23 +148,24 @@ const resize = (by: number) => saveSettings((x) => ({ ...x, interfaceSize: nextS
 function Updates() {
   const snap = useStore((x) => x.snap)!;
   const [busy, setBusy] = useState(false);
-  const [found, setFound] = useState<Release | null | undefined>(undefined);
+  const found = useStore((x) => x.newer);
+  const [latest, setLatest] = useState(false);
   const look = async () => {
     setBusy(true);
-    const r = await attempt(ipc.call<Release | null>("check_updates"));
+    const r = await attempt(lookForUpdate());
     setBusy(false);
-    setFound(r.ok ? r.value : undefined);
+    setLatest(r.ok && !r.value);
   };
   return (
     <>
       <p role="status">
-        This is version {snap.version}. {found ? <>Version {found.version} is out. <button type="button" className="link" onClick={() => void attempt(ipc.call("open_url", { text: found.url }))}>See what is new</button></> : found === null ? "There is no newer one." : "GitHub is asked for the version number of the newest release. Nothing about you or your servers is sent."}
+        This is version {snap.version}. {found ? <>Version {found.version} is out. <button type="button" className="link" onClick={() => void attempt(ipc.call("open_url", { text: found.url }))}>See what is new</button></> : latest ? "There is no newer one." : "GitHub is asked for the version number of the newest release. Nothing about you or your servers is sent."}
       </p>
       <div className="row">
         {found && snap.canUpdate && <Button tone="primary" icon="download" busy={busy} onClick={() => updateNow(found, setBusy)}>Update now</Button>}
         <Button icon="reload" busy={busy && !found} disabled={busy} onClick={() => void look()}>Look for a new version</Button>
       </div>
-      <div className="checks"><Check checked={snap.settings.updates === "on"} onChange={(on) => saveSettings((x) => ({ ...x, updates: on ? "on" : "off" }))}>Look once a day and tell me</Check></div>
+      <div className="checks"><Check checked={snap.settings.updates === "on"} onChange={(on) => { saveSettings((x) => ({ ...x, updates: on ? "on" : "off" })); void lookToday(); }}>Look once a day and tell me</Check></div>
     </>
   );
 }

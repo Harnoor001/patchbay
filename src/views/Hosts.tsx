@@ -10,7 +10,8 @@ import { leave } from "../lib/glide";
 import { AUTH_LABEL, type Filters, NO_FILTERS, STATUS_LABEL, type Status, address, allTags, byUse, defaultProfile, filterHosts, hostsUsing, rank, statusOf } from "../lib/hosts";
 import { ipc } from "../lib/ipc";
 import { advice } from "../lib/keyAdvice";
-import { attempt, choose, liveHosts, refresh, set, tidy, useStore } from "../lib/store";
+import { lookToday } from "../components/updates";
+import { attempt, choose, liveHosts, refresh, saveSettings, set, tidy, useStore } from "../lib/store";
 import type { AuthMethod, Host, Key, Probe, Workspace } from "../lib/types";
 import { connectHost, openFiles, openStatus, tailOf } from "../terminal/sessions";
 import { keyType } from "./Keys";
@@ -309,7 +310,13 @@ function Notices() {
   const fresh = settings.watchSshConfig ? (config?.items.filter((i) => i.state === "new" || i.state === "changed") ?? []) : [];
   const open = keys.filter((k) => k.tooOpen);
   const weak = keys.filter((k) => advice(k)?.weak && hostsUsing(k.id, hosts).length);
-  if (!welcome && !fresh.length && !open.length && !weak.length) return null;
+  // One question at a time, and never the first thing someone reads.
+  const askUpdates = settings.updates === "ask" && hosts.length > 0 && !welcome && !fresh.length && !open.length && !weak.length;
+  if (!welcome && !fresh.length && !open.length && !weak.length && !askUpdates) return null;
+  const answer = (updates: "on" | "off") => {
+    saveSettings((s) => ({ ...s, updates }));
+    void lookToday();
+  };
   return (
     <div className="notices">
       {welcome && (
@@ -338,6 +345,13 @@ function Notices() {
           <button type="button" className="link" onClick={() => set({ replacing: k.id })}>Replace</button>
         </div>
       ))}
+      {askUpdates && (
+        <div className="notice">
+          <p>Tell you when a new version of Patchbay is out? It asks GitHub once a day and sends nothing about you.</p>
+          <button type="button" className="link" onClick={() => answer("on")}>Yes, tell me</button>
+          <button type="button" className="link" onClick={() => answer("off")}>No</button>
+        </div>
+      )}
     </div>
   );
 }

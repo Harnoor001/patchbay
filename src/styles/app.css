@@ -93,6 +93,8 @@ kbd { font: inherit; color: var(--quiet); }
 .bar nav { display: flex; flex: none; }
 .bar nav button { height: 32px; padding: 0 10px; border-radius: 6px; font-weight: 500; color: var(--quiet); white-space: nowrap; }
 .bar nav button:first-child { margin-left: -4px; }
+.bar nav .newer { color: var(--ink); font-weight: 600; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 4px; }
+.bar nav .newer:hover { text-decoration-color: currentColor; }
 .bar nav button:hover, .bar nav [aria-current] { color: var(--ink); }
 main { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
 .boot { height: 100%; display: grid; align-content: center; justify-items: start; gap: 10px; padding: 40px 132px; }

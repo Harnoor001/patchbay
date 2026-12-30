@@ -8,7 +8,7 @@ import { CORDS } from "./lib/cords";
 import { listAt, upload, within } from "./lib/copies";
 import { plural } from "./lib/format";
 import { ipc } from "./lib/ipc";
-import { type View, get, go, saveSettings, set, toast, toastError, useStore } from "./lib/store";
+import { type View, choose, get, go, openSessions, saveSettings, set, toast, toastError, useStore } from "./lib/store";
 import { nextSize } from "./lib/sizes";
 import { openPorts } from "./lib/tasks";
 import type { Dropped } from "./lib/types";
@@ -160,6 +160,7 @@ function useTheme() {
 export function App() {
   const snap = useStore((s) => s.snap);
   const fatal = useStore((s) => s.fatal);
+  const newer = useStore((s) => s.newer);
   const view = useStore((s) => s.view);
   useTheme();
   const tasks = useStore((s) => s.tasks);
@@ -187,7 +188,7 @@ export function App() {
       else if (d.error) toastError(d.error);
     }) as never);
     ipc.on("close-requested", (() => {
-      const n = get().tabs.filter((t) => t.state !== "ended" && !(t.pane.kind === "files" && !t.hostId)).length;
+      const n = openSessions(get().tabs);
       const p = openPorts(get().tasks);
       if (!(n + p) || !get().snap?.settings.confirmClose) return void ipc.quit();
       ask({
@@ -229,6 +230,7 @@ export function App() {
               </button>
             );
           })}
+          {newer && <button type="button" className="newer" onClick={() => choose("settings", "updates")}>Update to {newer.version}</button>}
         </nav>
         <Tabs />
       </header>

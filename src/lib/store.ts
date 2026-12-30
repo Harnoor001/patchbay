@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { asError, ipc } from "./ipc";
 import type { Layout } from "./layout";
-import type { AppError, ConfigStatus, ConnectionInfo, ForwardStatus, Host, ImportCandidate, Probe, Question, Settings, Snapshot, Stage, Stats, Transfer, Via, Workspace } from "./types";
+import type { AppError, ConfigStatus, ConnectionInfo, ForwardStatus, Host, ImportCandidate, Probe, Question, Release, Settings, Snapshot, Stage, Stats, Transfer, Via, Workspace } from "./types";
 
 export type View = "hosts" | "files" | "keys" | "sessions" | "ports" | "commands" | "settings";
 
@@ -124,6 +124,8 @@ interface State {
   palette: boolean;
   /** The theme in use, after "match system" is worked out. */
   look: "light" | "dark";
+  /** A newer version that is out, once it is known. */
+  newer: Release | null;
   /** The name that is chosen on each page. */
   chosen: Partial<Record<View, string>>;
   keyDialog: "generate" | null;
@@ -165,6 +167,7 @@ export const useStore = create<State>(() => ({
   sheet: null,
   palette: false,
   look: "light",
+  newer: null,
   chosen: {},
   keyDialog: null,
   naming: null,
@@ -276,6 +279,9 @@ export function go(view: View) {
 
 /** Opens a page on one of its names. */
 export const choose = (view: View, id: string) => set((s) => ({ view, palette: false, chosen: { ...s.chosen, [view]: id } }));
+
+/** Connections that quitting would end. The files of this computer are not one. */
+export const openSessions = (tabs: Tab[]) => tabs.filter((t) => t.state !== "ended" && (t.hostId || t.pane.kind === "local")).length;
 
 /** Which hosts have an open connection, for status everywhere in the app. */
 export function liveHosts(tabs: Tab[]): Record<string, "connected" | "connecting"> {

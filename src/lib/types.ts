@@ -359,3 +359,9 @@ export interface Dropped {
   /** Where on the page. */
   at?: { x: number; y: number } | null;
 }
+
+/** A version of Patchbay on GitHub that is newer than this one. */
+export interface Release {
+  version: string;
+  url: string;
+}

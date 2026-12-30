@@ -104,7 +104,7 @@ You need macOS 13 or newer.
 5. **Open it the first time.** Double-click Patchbay in Applications. macOS says it can't check the app for malware, because I haven't paid Apple to notarise it. Click **Done** (not Move to Trash). Then open System Settings → Privacy & Security, scroll down to Security, and next to "Patchbay was blocked" click **Open Anyway**. Enter your password and click **Open Anyway** once more. You only do this once per download.
 6. **Use it.** Patchbay lists the keys in `~/.ssh` and the servers in `~/.ssh/config`. Click a name, and click it again to connect. If you have neither, press **New host**. The first time you open Desktop, Documents or Downloads on the Files page, macOS asks whether Patchbay may read that folder.
 
-**Updating:** open Settings → Updates, press **Look for a new version**, then **Update now**. Patchbay looks by itself only if you switch that on.
+**Updating:** Patchbay asks once whether it may look for new versions every day. If you say yes, **Update to …** appears at the top when there is one. You can also look yourself in Settings → Updates.
 
 ## Build it yourself
 
@@ -115,7 +115,7 @@ git clone https://github.com/ips610/patchbay.git
 cd patchbay
 npm install
 scripts/release.sh
-cp -R target/release/bundle/macos/Patchbay.app /Applications/
+cp -R target/app.noindex/Patchbay.app /Applications/
 ```
 
 The first build takes several minutes. To sign with your own certificate, pass its name: `scripts/release.sh "My Certificate"`. `scripts/package.sh` makes the two zips of a release.
