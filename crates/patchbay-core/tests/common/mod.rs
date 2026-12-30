@@ -120,6 +120,8 @@ impl Lab {
 
     pub fn profile(&self, port: u16, key: Option<&str>) -> Profile {
         Profile {
+            protocol: Protocol::Ssh,
+            line: Line::default(),
             id: new_id(),
             name: "Direct".into(),
             hostname: "127.0.0.1".into(),

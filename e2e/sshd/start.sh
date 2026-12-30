@@ -3,6 +3,7 @@
 #        2204 same as 2201 with different host keys | 2205 RSA host key only | 2206 key only
 #        2207 host certificate | 2208 one for another name | 2209 one that has expired. All three
 #        also take user certificates.
+#        2301 Telnet | 2302 FTP | 2303 FTP with TLS | 2304 RDP | 2305 VNC | 6087 an X server
 #        2299 on the container's loopback, so only reachable through a jump host
 set -e
 for set in a b; do
@@ -38,10 +39,48 @@ for c in good:2207 other:2208 stale:2209; do
   k=/etc/ssh/${c%:*}/ed25519-cert.pub
   serve ${c#*:} "${c%:*}/ed25519" HostCertificate=$k TrustedUserCAKeys=/etc/ssh/ca.pub PasswordAuthentication=yes KbdInteractiveAuthentication=no
 done
-# A screen: an X server on 6087, published for X11 tests, and VNC on the inside with a password.
-xauth -q -f /etc/ssh/screen add :87 . 0123456789abcdef0123456789abcdef
+# A screen: an X server, which is also a VNC server, which RDP shows as well.
+touch /etc/ssh/screen && xauth -q -f /etc/ssh/screen add :87 . 0123456789abcdef0123456789abcdef
 echo screen87 | vncpasswd -f > /etc/ssh/vnc && chmod 600 /etc/ssh/vnc
-Xvnc :87 -listen tcp -auth /etc/ssh/screen -geometry 640x480 -depth 24 -localhost -rfbport 5987 -SecurityTypes VncAuth -PasswordFile /etc/ssh/vnc -AlwaysShared >/dev/null 2>&1 &
+Xvnc :87 -listen tcp -auth /etc/ssh/screen -geometry 640x480 -depth 24 -rfbport 2305 -SecurityTypes VncAuth -PasswordFile /etc/ssh/vnc -AlwaysShared >/dev/null 2>&1 &
+openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=test.lab -keyout /etc/ssh/tls.key -out /etc/ssh/tls.crt 2>/dev/null
+cat > /etc/xrdp/test.ini <<'X'
+[Globals]
+ini_version=1
+fork=true
+port=2304
+tcp_nodelay=true
+security_layer=tls
+certificate=/etc/ssh/tls.crt
+key_file=/etc/ssh/tls.key
+autorun=screen
+max_bpp=32
+allow_channels=true
+[Logging]
+EnableSyslog=false
+EnableConsole=true
+ConsoleLevel=INFO
+[Channels]
+cliprdr=true
+[screen]
+name=screen
+lib=libvnc.so
+username=na
+password=ask
+ip=127.0.0.1
+port=2305
+X
+xrdp --nodaemon --config /etc/xrdp/test.ini > /var/log/xrdp-test.log 2>&1 &
+echo "2301 stream tcp nowait root /usr/sbin/telnetd telnetd" > /etc/inetd-test.conf
+inetd -i /etc/inetd-test.conf &
+mkdir -p /run/vsftpd/empty
+ftp() { # port extra-options...
+  printf '%s\n' listen=YES listen_port=$1 background=NO local_enable=YES write_enable=YES local_umask=022 pasv_min_port=2310 pasv_max_port=2319 \
+    pasv_address=127.0.0.1 seccomp_sandbox=NO utf8_filesystem=YES secure_chroot_dir=/run/vsftpd/empty pam_service_name=vsftpd "${@:2}" > /etc/vsftpd-$1.conf
+  vsftpd /etc/vsftpd-$1.conf &
+}
+ftp 2302
+ftp 2303 ssl_enable=YES force_local_logins_ssl=YES force_local_data_ssl=YES rsa_cert_file=/etc/ssh/tls.crt rsa_private_key_file=/etc/ssh/tls.key
 # A small web page on the inside, for port forwards.
 mkdir -p /srv/web && echo "hello from the inside" > /srv/web/index.html
 (cd /srv/web && exec python3 -m http.server 8099 --bind 127.0.0.1 >/dev/null 2>&1) &

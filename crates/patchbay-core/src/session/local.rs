@@ -71,11 +71,12 @@ pub async fn run(home: &Path, controls: &Arc<Controls>, mut input: mpsc::Receive
     let typing = async move {
         while let Some(i) = input.recv().await {
             match i {
-                Input::Data(b) => {
+                Input::Data(b) | Input::Secret(b) => {
                     if in_tx.send(b).await.is_err() {
                         break;
                     }
                 }
+                Input::Break => {}
                 Input::Resize => {
                     let _ = master.resize(size());
                 }

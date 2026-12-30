@@ -10,7 +10,7 @@ one() {
   (cd crates/patchbay-core && "$bin" "${@:2}") > "$OUT/$1" 2>&1 || touch "$OUT/failed"
 }
 one patchbay_core & one keys & one config_import &
-one features --include-ignored & one live --ignored &
+one features --include-ignored & one live --ignored & one plain --include-ignored &
 [ -z "${KEYCHAIN:-}" ] || one keychain --ignored &
 wait
 for f in "$OUT"/*; do

@@ -55,6 +55,10 @@ impl Backlog {
 
 pub enum Input {
     Data(Bytes),
+    /// A password that Patchbay types. It is never shown, even where typing is.
+    Secret(Bytes),
+    /// The long pause that gets the attention of a router or a boot loader. Not for SSH.
+    Break,
     Resize,
 }
 
@@ -197,7 +201,8 @@ pub async fn run(
         let mut sent = (cols, rows);
         while let Some(i) = input.recv().await {
             let ok = match i {
-                Input::Data(b) => write.data_bytes(b).await.is_ok(),
+                Input::Data(b) | Input::Secret(b) => write.data_bytes(b).await.is_ok(),
+                Input::Break => true,
                 Input::Resize => {
                     let now = *controls.size.lock().unwrap();
                     let changed = now != sent;

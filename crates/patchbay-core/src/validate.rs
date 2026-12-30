@@ -2,7 +2,7 @@
 //! early so the user gets a clear message instead of a protocol error.
 
 use crate::error::{AppError, Result};
-use crate::model::{Advanced, Forward, ForwardKind, Host, Jump, Profile, SavedCommand};
+use crate::model::{Advanced, AuthMethod, Forward, ForwardKind, Host, Jump, Profile, Protocol, SavedCommand};
 
 fn has_control(s: &str) -> bool {
     s.chars().any(|c| c.is_control())
@@ -107,11 +107,52 @@ fn advanced(a: &mut Advanced) -> Result<()> {
     Ok(())
 }
 
+/// A serial port, and no other kind of file.
+fn serial_port(raw: &str) -> Result<String> {
+    let s = raw.trim();
+    let name = s.strip_prefix("/dev/").unwrap_or(s);
+    let ok = (name.starts_with("cu.") || name.starts_with("tty") || name.starts_with("pts/"))
+        && name.len() <= 120
+        && !name.contains("..")
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/'));
+    if !ok {
+        return Err(AppError::invalid("Choose a serial port.").hint("On a Mac its name starts with /dev/cu, for example /dev/cu.usbserial-110."));
+    }
+    Ok(format!("/dev/{name}"))
+}
+
+/// What only SSH has is dropped, so that nothing stays in force out of sight.
+fn plain(p: &mut Profile) -> Result<()> {
+    (p.auth, p.key_id) = (AuthMethod::Password, None);
+    p.proxy_command.clear();
+    p.advanced.env.clear();
+    p.advanced.startup_command.clear();
+    (p.advanced.tmux, p.advanced.forward_agent, p.advanced.forward_x11) = (false, false, false);
+    p.username = if p.username.trim().is_empty() { String::new() } else { username(&p.username)? };
+    if p.protocol == Protocol::Serial {
+        p.jumps.clear();
+        p.port = 0;
+        p.hostname = serial_port(&p.hostname)?;
+        let l = &p.line;
+        if !(50..=4_000_000).contains(&l.speed) || !(5..=8).contains(&l.data_bits) || !(1..=2).contains(&l.stop_bits) {
+            return Err(AppError::invalid("Those serial settings are not possible.").hint("115200 with 8 data bits, no parity and 1 stop bit suits most equipment."));
+        }
+    } else {
+        p.hostname = hostname(&p.hostname)?;
+        port(p.port)?;
+    }
+    Ok(())
+}
+
 pub fn profile(p: &mut Profile) -> Result<()> {
     p.name = label(&p.name, "profile", 60)?;
-    p.hostname = hostname(&p.hostname)?;
-    p.username = username(&p.username)?;
-    port(p.port)?;
+    if p.protocol == Protocol::Ssh {
+        p.hostname = hostname(&p.hostname)?;
+        p.username = username(&p.username)?;
+        port(p.port)?;
+    } else {
+        plain(p)?;
+    }
     if p.jumps.len() > 8 {
         return Err(AppError::invalid("A connection can pass through at most 8 machines."));
     }

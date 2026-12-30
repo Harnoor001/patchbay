@@ -3,6 +3,7 @@
 //! `connect` builds a verified, authenticated connection (through jump hosts if needed),
 //! `auth` proves who the user is, `prompt` asks questions, `shell` runs the terminal. One
 //! connection can also carry `files`, `forward` (ports), `stats` and `install` (keys).
+//! `reach` finds the way to a server that does not speak SSH, for `telnet`. `serial` needs no way.
 
 pub mod auth;
 pub mod connect;
@@ -11,8 +12,11 @@ pub mod forward;
 pub mod install;
 pub mod local;
 pub mod prompt;
+pub mod reach;
+pub mod serial;
 pub mod shell;
 pub mod stats;
+pub mod telnet;
 pub mod x11;
 
 use bytes::Bytes;

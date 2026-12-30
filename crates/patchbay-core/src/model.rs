@@ -73,6 +73,61 @@ pub struct EnvVar {
     pub value: String,
 }
 
+/// What the other side speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Protocol {
+    #[default]
+    Ssh,
+    Telnet,
+    Serial,
+}
+
+impl Protocol {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ssh => "SSH",
+            Self::Telnet => "Telnet",
+            Self::Serial => "a serial port",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Parity {
+    #[default]
+    None,
+    Odd,
+    Even,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Flow {
+    #[default]
+    None,
+    Software,
+    Hardware,
+}
+
+/// How a serial port is set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Line {
+    pub speed: u32,
+    pub data_bits: u8,
+    pub parity: Parity,
+    pub stop_bits: u8,
+    pub flow: Flow,
+}
+
+impl Default for Line {
+    fn default() -> Self {
+        Self { speed: 115_200, data_bits: 8, parity: Parity::None, stop_bits: 1, flow: Flow::None }
+    }
+}
+
 /// One way of reaching a host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -80,8 +135,12 @@ pub struct Profile {
     #[serde(default)]
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub protocol: Protocol,
+    /// For a serial port, its path.
     pub hostname: String,
     pub port: u16,
+    /// May be empty where nobody asks for one.
     pub username: String,
     #[serde(default)]
     pub auth: AuthMethod,
@@ -94,6 +153,8 @@ pub struct Profile {
     pub proxy_command: String,
     #[serde(default)]
     pub advanced: Advanced,
+    #[serde(default)]
+    pub line: Line,
     #[serde(default)]
     pub has_saved_password: bool,
 }
