@@ -1,0 +1,12 @@
+#!/bin/sh
+# Stands in for Docker: enough to list, enter, read and stop two containers.
+S=/tmp/fake-docker-state; [ -f $S ] || echo running > $S
+A=aaaaaaaaaaaabbbbbbbbbbbbccccccccccccddddddddddddeeeeeeeeeeeeffff
+case "$1" in
+  ps) printf '%s\tweb\tnginx:1.27\t%s\tUp 3 days\t0.0.0.0:8080->80/tcp\n' $A "$(cat $S)"
+      printf '%s\told-job\tbusybox\texited\tExited (0) 2 days ago\t\n' 0123456789ab ;;
+  exec) shift 3; echo "inside the container"; exec "$@" ;;
+  logs) echo "GET / 200"; echo "GET /favicon.ico 404"; exec sleep 600 ;;
+  stop) echo exited > $S; echo "$2" ;;
+  start|restart) echo running > $S; echo "$2" ;;
+esac

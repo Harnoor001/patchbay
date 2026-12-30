@@ -130,8 +130,27 @@ impl Core {
                 if let Some(c) = &e.remote_command {
                     p.advanced.startup_command = c.clone();
                 }
+                p.proxy_command = e.proxy_command.clone().unwrap_or_default();
+                p.advanced.forward_agent = e.forward_agent;
                 p.advanced.env = e.env.iter().map(|(name, value)| EnvVar { name: name.clone(), value: value.clone() }).collect();
                 h.updated_at = now_ms();
+                let host_id = h.id.clone();
+                // A forward that is still in the file keeps its id and name.
+                let (kept, others): (Vec<_>, Vec<_>) = std::mem::take(&mut db.forwards).into_iter().partition(|f| f.from_config && f.host_id == host_id);
+                db.forwards = others;
+                for c in &e.forwards {
+                    let old = kept.iter().find(|f| (f.kind, f.listen_port) == (c.kind, c.listen_port));
+                    db.forwards.push(Forward {
+                        id: old.map_or_else(new_id, |f| f.id.clone()),
+                        name: old.map(|f| f.name.clone()).unwrap_or_default(),
+                        host_id: host_id.clone(),
+                        kind: c.kind,
+                        listen_port: c.listen_port,
+                        target_host: c.target_host.clone(),
+                        target_port: c.target_port,
+                        from_config: true,
+                    });
+                }
             }
             Ok(entries.len())
         })
@@ -148,6 +167,7 @@ fn new_host(e: &ConfigEntry) -> Host {
         auth: AuthMethod::Agent,
         key_id: None,
         jumps: vec![],
+        proxy_command: String::new(),
         advanced: Advanced::default(),
         has_saved_password: false,
     };

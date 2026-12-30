@@ -1,12 +1,18 @@
 //! Live SSH connections.
 //!
 //! `connect` builds a verified, authenticated connection (through jump hosts if needed),
-//! `auth` proves who the user is, `prompt` asks questions, `shell` runs the terminal.
+//! `auth` proves who the user is, `prompt` asks questions, `shell` runs the terminal. One
+//! connection can also carry `files`, `forward` (ports), `stats` and `install` (keys).
 
 pub mod auth;
 pub mod connect;
+pub mod files;
+pub mod forward;
+pub mod install;
+pub mod local;
 pub mod prompt;
 pub mod shell;
+pub mod stats;
 
 use bytes::Bytes;
 use serde::Serialize;
@@ -49,6 +55,13 @@ pub enum Event {
     /// Something worth knowing that did not stop the connection.
     Notice { message: String },
     Connected { info: ConnectionInfo },
+    /// A copy has moved on, finished or failed.
+    Transfer { transfer: files::Transfer },
+    /// How a port forward is doing.
+    Forward { status: forward::Status },
+    Stats { stats: stats::Stats },
+    /// A key was put on the server, tried, and chosen for this host.
+    Installed { added: bool, removed: usize },
     /// The shell ended or the user disconnected.
     Closed { exit_status: Option<u32>, by_user: bool },
     /// The connection could not be made, or was lost.

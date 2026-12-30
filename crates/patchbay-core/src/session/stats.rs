@@ -1,0 +1,222 @@
+//! How busy a server is: processor, memory, disks and GPUs. Linux only.
+//!
+//! One small script waits for a line of input, prints a reading, and waits again. When the
+//! channel closes its input ends and so does the script, so nothing is left running.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use russh::client::Msg;
+use russh::{Channel, ChannelMsg};
+use serde::Serialize;
+use tokio_util::sync::CancellationToken;
+
+use super::connect::Connection;
+use super::shell::End;
+use super::{Event, Sink};
+use crate::error::{AppError, Code, Result};
+use crate::validate::printable;
+
+const EVERY: Duration = Duration::from_secs(2);
+const END: &str = "@end";
+const SCRIPT: &str = r#"sh -c 'LC_ALL=C; export LC_ALL; [ -r /proc/stat ] || { echo @none; uname -s; exit 0; }; g=$(command -v nvidia-smi 2>/dev/null); echo "@cores $(grep -c ^processor /proc/cpuinfo)"; while IFS= read -r _; do grep "^cpu " /proc/stat; echo "@load $(cat /proc/loadavg)"; echo "@up $(cat /proc/uptime)"; grep -E "^(MemTotal|MemAvailable|MemFree|Buffers|Cached|SwapTotal|SwapFree):" /proc/meminfo; sed -n "s/^ *\([^ :]*\): */@net \1 /p" /proc/net/dev; df -kP 2>/dev/null | sed -n "s/^\/dev/@disk \/dev/p"; [ -n "$g" ] && "$g" --query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits 2>/dev/null | sed "s/^/@gpu /"; echo @end; done'"#;
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Stats {
+    pub cores: u32,
+    /// Percent, across all cores. Missing in the first reading.
+    pub cpu: Option<f32>,
+    pub load: [f32; 3],
+    pub uptime_secs: u64,
+    /// Bytes.
+    pub memory_used: u64,
+    pub memory_total: u64,
+    pub swap_used: u64,
+    pub swap_total: u64,
+    /// Bytes each second.
+    pub net_in: Option<u64>,
+    pub net_out: Option<u64>,
+    pub disks: Vec<Disk>,
+    pub gpus: Vec<Gpu>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Disk {
+    pub mount: String,
+    pub used: u64,
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Gpu {
+    pub index: u32,
+    pub name: String,
+    pub percent: Option<f32>,
+    pub memory_used: Option<u64>,
+    pub memory_total: Option<u64>,
+    pub degrees: Option<f32>,
+}
+
+/// Running totals from the last reading, to work out rates.
+#[derive(Default)]
+struct Before {
+    busy: u64,
+    all: u64,
+    net: Option<(u64, u64)>,
+}
+
+fn reading(lines: &[String], cores: u32, before: &mut Before, secs: f32) -> Stats {
+    const MIB: u64 = 1024 * 1024;
+    let mut s = Stats { cores, ..Stats::default() };
+    let num = |t: Option<&&str>| t.and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
+    let (mut available, mut loose, mut swap_free) = (None, 0, 0);
+    let (mut rx, mut tx) = (0u64, 0u64);
+    for line in lines {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        match w.first().copied().unwrap_or_default() {
+            "cpu" => {
+                let n: Vec<u64> = w[1..].iter().take(8).map(|x| x.parse().unwrap_or(0)).collect();
+                let all: u64 = n.iter().sum();
+                // Idle and waiting for the disk both count as free.
+                let busy = all - n.get(3).unwrap_or(&0) - n.get(4).unwrap_or(&0);
+                if before.all > 0 && all > before.all {
+                    s.cpu = Some((busy.saturating_sub(before.busy) as f32 * 100.0 / (all - before.all) as f32).clamp(0.0, 100.0));
+                }
+                (before.busy, before.all) = (busy, all);
+            }
+            "@load" => (0..3).for_each(|i| s.load[i] = w.get(i + 1).and_then(|x| x.parse().ok()).unwrap_or(0.0)),
+            "@up" => s.uptime_secs = w.get(1).and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0) as u64,
+            "MemTotal:" => s.memory_total = num(w.get(1)) * 1024,
+            "MemAvailable:" => available = Some(num(w.get(1)) * 1024),
+            "MemFree:" | "Buffers:" | "Cached:" => loose += num(w.get(1)) * 1024,
+            "SwapTotal:" => s.swap_total = num(w.get(1)) * 1024,
+            "SwapFree:" => swap_free = num(w.get(1)) * 1024,
+            // Bridges and containers would count the same bytes twice.
+            "@net" if !["lo", "docker", "veth", "br-", "virbr", "tun", "tap"].iter().any(|p| w.get(1).is_some_and(|n| n.starts_with(p))) => {
+                rx += num(w.get(2));
+                tx += num(w.get(10));
+            }
+            "@disk" if w.len() >= 7 => {
+                let d = Disk { mount: printable(&w[6..].join(" "), 100), used: num(w.get(3)) * 1024, total: num(w.get(2)) * 1024 };
+                let boring = d.total == 0 || ["/boot", "/snap/", "/var/lib/docker/", "/etc/"].iter().any(|p| d.mount.starts_with(p));
+                if !boring && s.disks.len() < 12 {
+                    s.disks.push(d);
+                }
+            }
+            "@gpu" => {
+                let f: Vec<&str> = line["@gpu".len()..].split(',').map(str::trim).collect();
+                if let [index, name, percent, used, total, degrees] = f[..] {
+                    s.gpus.push(Gpu {
+                        index: index.parse().unwrap_or(0),
+                        name: printable(name, 80),
+                        percent: percent.parse().ok(),
+                        memory_used: used.parse::<u64>().ok().map(|m| m * MIB),
+                        memory_total: total.parse::<u64>().ok().map(|m| m * MIB),
+                        degrees: degrees.parse().ok(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    s.memory_used = s.memory_total.saturating_sub(available.unwrap_or(loose));
+    s.swap_used = s.swap_total.saturating_sub(swap_free);
+    if let Some((r, t)) = before.net.filter(|_| secs > 0.0) {
+        let rate = |now: u64, then: u64| Some((now.saturating_sub(then) as f32 / secs) as u64);
+        (s.net_in, s.net_out) = (rate(rx, r), rate(tx, t));
+    }
+    before.net = Some((rx, tx));
+    s
+}
+
+pub async fn run(conn: &Arc<Connection>, mut channel: Channel<Msg>, stop: &CancellationToken, sink: &Arc<dyn Sink>, ready: impl FnOnce()) -> Result<End> {
+    channel.exec(true, SCRIPT).await.map_err(|_| AppError::new(Code::ChannelRefused, "The server refused to run a command."))?;
+    ready();
+    let mut buf = String::new();
+    let (mut lines, mut cores, mut before): (Vec<String>, u32, Before) = (vec![], 0, Before::default());
+    let mut last = std::time::Instant::now();
+    // Asks for the next reading only once the last one has arrived, so a slow server is not flooded.
+    let mut ask = Some(tokio::time::Instant::now());
+    loop {
+        let at = ask.unwrap_or_else(tokio::time::Instant::now);
+        tokio::select! {
+            () = tokio::time::sleep_until(at), if ask.is_some() => {
+                ask = None;
+                if channel.data_bytes(Bytes::from_static(b"\n")).await.is_err() {
+                    return Ok(End::Lost(conn.end_reason().unwrap_or_else(|| "The connection was lost.".into())));
+                }
+            }
+            m = channel.wait() => match m {
+                Some(ChannelMsg::Data { data }) => {
+                    buf.push_str(&String::from_utf8_lossy(&data));
+                    if buf.len() > 256 * 1024 {
+                        return Err(AppError::new(Code::Internal, "The server sent far more than expected."));
+                    }
+                    while let Some(i) = buf.find('\n') {
+                        let line: String = buf.drain(..=i).collect();
+                        let line = line.trim_end();
+                        if line == END {
+                            // A quick first reading, so there is something to compare with.
+                            let first = before.all == 0;
+                            sink.event(Event::Stats { stats: reading(&lines, cores, &mut before, last.elapsed().as_secs_f32()) });
+                            last = std::time::Instant::now();
+                            lines.clear();
+                            ask = Some(tokio::time::Instant::now() + if first { Duration::from_millis(500) } else { EVERY });
+                        } else if line == "@none" {
+                            return Err(AppError::new(Code::ChannelRefused, "Live status works on Linux servers only."));
+                        } else if let Some(n) = line.strip_prefix("@cores ") {
+                            cores = n.trim().parse().unwrap_or(0);
+                        } else {
+                            lines.push(line.to_string());
+                        }
+                    }
+                }
+                Some(ChannelMsg::Failure | ChannelMsg::Close | ChannelMsg::ExitStatus { .. }) => {
+                    return Err(AppError::new(Code::ChannelRefused, "This server did not say how busy it is."));
+                }
+                None => return Ok(End::Lost(conn.ended().await)),
+                Some(_) => {}
+            },
+            () = stop.cancelled() => {
+                let _ = channel.close().await;
+                return Ok(End::ByUser);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reading() {
+        assert_eq!(SCRIPT.matches('\'').count(), 2);
+        let text = |cpu: &str, rx: u64| -> Vec<String> {
+            format!(
+                "cpu  {cpu}\n@load 1.50 2.25 3.00 4/999 12345\n@up 93784.21 100.0\nMemTotal: 1000 kB\nMemFree: 100 kB\nMemAvailable: 400 kB\nSwapTotal: 50 kB\nSwapFree: 20 kB\n\
+                 @net lo 999999 0 0 0 0 0 0 0 999999 0\n@net eth0 {rx} 5 0 0 0 0 0 0 77 1\n@net veth12 5000 0 0 0 0 0 0 0 1 1\n\
+                 @disk /dev/sda1 100 40 60 40% /\n@disk /dev/sda2 9 1 8 9% /boot\n@disk /dev/sdb 200 20 180 10% /mnt/my data\n\
+                 @gpu 0, NVIDIA H100, 87, 40000, 81559, 61\n@gpu 1, NVIDIA H100, [N/A], 0, 81559, 30\n@gpu broken"
+            )
+            .lines()
+            .map(str::to_owned)
+            .collect()
+        };
+        let mut b = Before::default();
+        let s = reading(&text("100 0 100 800 0 0 0 0 50 0", 1000), 8, &mut b, 1.0);
+        assert_eq!((s.cpu, s.net_in, s.cores, s.uptime_secs), (None, None, 8, 93784));
+        let s = reading(&text("150 0 150 900 0 0 0 0 50 0", 3000), 8, &mut b, 2.0);
+        assert_eq!((s.cpu, s.net_in, s.net_out), (Some(50.0), Some(1000), Some(0)));
+        assert_eq!((s.memory_used, s.memory_total, s.swap_used), (600 * 1024, 1000 * 1024, 30 * 1024));
+        assert_eq!(s.disks.iter().map(|d| d.mount.as_str()).collect::<Vec<_>>(), ["/", "/mnt/my data"]);
+        assert_eq!((s.gpus.len(), s.gpus[0].percent, s.gpus[1].percent, s.gpus[0].memory_total), (2, Some(87.0), None, Some(81559 * 1024 * 1024)));
+        assert_eq!(s.load, [1.5, 2.25, 3.0]);
+        // Nonsense does no harm.
+        reading(&["cpu".into(), "@gpu".into(), "@disk".into(), "@net".into(), String::new()], 0, &mut b, 0.0);
+    }
+}

@@ -1,210 +1,20 @@
 //! Real connections to the throwaway server in `e2e/sshd`. Start it with `e2e/sshd/up.sh`, then:
 //! `cargo test -p patchbay-core --test live -- --ignored`
 
-use std::path::{Path, PathBuf};
+mod common;
+
 use std::process::Command;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use bytes::Bytes;
+use common::*;
+use patchbay_core::Code;
 use patchbay_core::agent::Agent;
-use patchbay_core::core::{Later, OpenRequest, TerminalApp, TestRequest};
+use patchbay_core::core::TestRequest;
 use patchbay_core::model::*;
-use patchbay_core::secrets::{MemoryStore, password_account, secret_for_tests as secret};
-use patchbay_core::session::prompt::{Answer, Prompts, Question};
-use patchbay_core::session::{Event, Sink};
-use patchbay_core::{Code, Core, Paths, Platform, Result};
-
-struct NoPlatform;
-impl Platform for NoPlatform {
-    fn pick_key_file(&self, _: &Path) -> Later<Option<PathBuf>> { Box::pin(async { None }) }
-    fn save_file(&self, _: &str) -> Later<Option<PathBuf>> { Box::pin(async { None }) }
-    fn copy_text(&self, _: &str) -> Result<()> { Ok(()) }
-    fn read_text(&self) -> Result<String> { Ok(String::new()) }
-    fn share_text(&self, _: &str, _: (f64, f64)) -> Result<()> { Ok(()) }
-    fn can_share(&self) -> bool { false }
-    fn reveal(&self, _: &Path) -> Result<()> { Ok(()) }
-    fn open_url(&self, _: &str) -> Result<()> { Ok(()) }
-    fn terminals(&self) -> Vec<TerminalApp> { vec![TerminalApp { id: "t".into(), name: "Test".into() }] }
-    fn open_in_terminal(&self, _: &str, launch: &Path) -> Result<()> {
-        *OPENED.lock().unwrap() = Some(launch.to_path_buf());
-        Ok(())
-    }
-    fn changed(&self) {}
-}
-
-static OPENED: Mutex<Option<PathBuf>> = Mutex::new(None);
-
-type Script = Box<dyn FnMut(&Question) -> Answer + Send>;
-
-struct Recorder {
-    events: Mutex<Vec<Event>>,
-    text: Mutex<Vec<u8>>,
-    script: Mutex<Script>,
-    prompts: Arc<Prompts>,
-    /// Set false to stop acknowledging output, like a terminal that has frozen.
-    ack: Mutex<Option<(Arc<Core>, String)>>,
-}
-
-impl Sink for Recorder {
-    fn event(&self, e: Event) {
-        if let Event::Prompt { id, question } = &e {
-            let answer = (self.script.lock().unwrap())(question);
-            self.prompts.answer(id, answer).ok().unwrap();
-        }
-        self.events.lock().unwrap().push(e);
-    }
-    fn data(&self, b: Bytes) {
-        self.text.lock().unwrap().extend_from_slice(&b);
-        if let Some((core, id)) = &*self.ack.lock().unwrap() {
-            core.drawn(id, b.len());
-        }
-    }
-}
-
-struct Lab {
-    core: Arc<Core>,
-    _dir: tempfile::TempDir,
-}
-
-fn keys_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../e2e/.run/ssh")
-}
-
-fn lab_with(agent: Agent) -> Lab {
-    let d = tempfile::tempdir().unwrap();
-    let ssh = d.path().join(".ssh");
-    std::fs::create_dir(&ssh).unwrap();
-    for f in std::fs::read_dir(keys_dir()).expect("run e2e/sshd/up.sh first").flatten() {
-        std::fs::copy(f.path(), ssh.join(f.file_name())).unwrap();
-    }
-    let paths = Paths { home: d.path().into(), ssh_dir: ssh, data_dir: d.path().join("data"), system_known_hosts: vec![] };
-    let core = Core::new(paths, Arc::new(MemoryStore::default()), agent, Arc::new(NoPlatform)).unwrap();
-    core.rescan_keys().unwrap();
-    Lab { core, _dir: d }
-}
-
-fn lab() -> Lab {
-    lab_with(Agent::default())
-}
-
-impl Lab {
-    fn key(&self, name: &str) -> Option<String> {
-        self.core.store.read(|db| db.keys.iter().find(|k| k.name == name).map(|k| k.id.clone()))
-    }
-
-    fn profile(&self, port: u16, key: Option<&str>) -> Profile {
-        Profile {
-            id: new_id(),
-            name: "Direct".into(),
-            hostname: "127.0.0.1".into(),
-            port,
-            username: "tester".into(),
-            auth: if key.is_some() { AuthMethod::Key } else { AuthMethod::Password },
-            key_id: key.map(|k| self.key(k).expect("test key")),
-            jumps: vec![],
-            advanced: Advanced { connect_timeout_secs: 8, ..Default::default() },
-            has_saved_password: false,
-        }
-    }
-
-    fn host(&self, p: Profile) -> Host {
-        let h: Host = serde_json::from_value(serde_json::json!({ "name": format!("box {}", new_id()), "profiles": [p] })).unwrap();
-        self.core.save_host(h, Default::default()).unwrap()
-    }
-
-    fn open(&self, h: &Host, script: impl FnMut(&Question) -> Answer + Send + 'static) -> Live {
-        self.open_with(h, None, true, script)
-    }
-
-    fn open_with(&self, h: &Host, key_id: Option<String>, ack: bool, script: impl FnMut(&Question) -> Answer + Send + 'static) -> Live {
-        let id = new_id();
-        let rec = Arc::new(Recorder {
-            events: Mutex::default(),
-            text: Mutex::default(),
-            script: Mutex::new(Box::new(script)),
-            prompts: self.core.prompts.clone(),
-            ack: Mutex::new(ack.then(|| (self.core.clone(), id.clone()))),
-        });
-        let req = OpenRequest { session_id: id.clone(), host_id: h.id.clone(), profile_id: None, key_id, cols: 100, rows: 30 };
-        self.core.open_session(req, rec.clone()).unwrap();
-        Live { core: self.core.clone(), id, rec }
-    }
-
-    fn known_hosts(&self) -> String {
-        std::fs::read_to_string(&self.core.known.user_file).unwrap_or_default()
-    }
-}
-
-struct Live {
-    core: Arc<Core>,
-    id: String,
-    rec: Arc<Recorder>,
-}
-
-impl Live {
-    async fn until<T>(&self, what: &str, mut f: impl FnMut(&[Event], &str) -> Option<T>) -> T {
-        let start = Instant::now();
-        loop {
-            {
-                let ev = self.rec.events.lock().unwrap();
-                let text = String::from_utf8_lossy(&self.rec.text.lock().unwrap()).into_owned();
-                if let Some(t) = f(&ev, &text) {
-                    return t;
-                }
-                assert!(start.elapsed() < Duration::from_secs(20), "waiting for {what}\nevents: {ev:?}\ntext: {}", &text[text.len().saturating_sub(800)..]);
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }
-
-    async fn connected(&self) -> patchbay_core::session::ConnectionInfo {
-        self.until("connected", |e, _| {
-            e.iter().find_map(|e| match e {
-                Event::Connected { info } => Some(info.clone()),
-                Event::Failed { error, .. } => panic!("failed: {error:?}"),
-                _ => None,
-            })
-        })
-        .await
-    }
-
-    async fn failed(&self) -> patchbay_core::AppError {
-        self.until("failure", |e, _| e.iter().find_map(|e| if let Event::Failed { error, .. } = e { Some(error.clone()) } else { None })).await
-    }
-
-    async fn closed(&self) -> (Option<u32>, bool) {
-        self.until("close", |e, _| e.iter().find_map(|e| if let Event::Closed { exit_status, by_user } = e { Some((*exit_status, *by_user)) } else { None })).await
-    }
-
-    async fn type_in(&self, s: &str) {
-        self.core.write(&self.id, Bytes::copy_from_slice(s.as_bytes())).await.unwrap();
-    }
-
-    async fn sees(&self, s: &str) {
-        self.until(&format!("text {s:?}"), |_, t| t.contains(s).then_some(())).await;
-    }
-
-    fn questions(&self) -> Vec<Question> {
-        self.rec.events.lock().unwrap().iter().filter_map(|e| if let Event::Prompt { question, .. } = e { Some(question.clone()) } else { None }).collect()
-    }
-}
-
-fn trust(_: &Question) -> Answer {
-    Answer::Trust
-}
-
-/// Trusts the server, then answers with these secrets in turn.
-fn then_type(answers: &[&str], remember: bool) -> impl FnMut(&Question) -> Answer + Send + 'static {
-    let mut left: Vec<String> = answers.iter().rev().map(|s| s.to_string()).collect();
-    move |q| match q {
-        Question::HostKey { .. } => Answer::Trust,
-        Question::Interactive { .. } => Answer::Interactive { values: vec![secret(&left.pop().expect("one question too many"))], remember },
-        _ => Answer::Secret { value: secret(&left.pop().expect("one question too many")), remember },
-    }
-}
-
-const PASS: &str = "correct horse";
+use patchbay_core::secrets::{password_account, secret_for_tests as secret};
+use patchbay_core::session::Event;
+use patchbay_core::session::prompt::{Answer, Question};
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs e2e/sshd"]
@@ -611,7 +421,7 @@ async fn another_terminal_app_reaches_the_same_place() {
     let h = l.host(p);
     // Trust both servers first. The other terminal shares the same known_hosts.
     l.open(&h, trust).connected().await;
-    assert_eq!(l.core.open_external("t", &h.id, None, None).unwrap(), "Test");
+    assert_eq!(l.core.open_external("t", &h.id, None, None).await.unwrap(), "Test");
     let launch = OPENED.lock().unwrap().clone().unwrap();
     let text = std::fs::read_to_string(&launch).unwrap() + &std::fs::read_to_string(launch.with_extension("conf")).unwrap();
     assert!(!text.contains("PRIVATE"));
@@ -625,6 +435,6 @@ async fn another_terminal_app_reaches_the_same_place() {
     assert_eq!(out.status.code(), Some(5));
     let mut odd = l.profile(2201, Some("id_ed25519"));
     odd.advanced.env = vec![EnvVar { name: "PATCHBAY_X".into(), value: "${HOME}".into() }];
-    assert!(l.core.open_external("t", &l.host(odd).id, None, None).is_err(), "ssh would expand this one");
-    assert!(l.core.open_external("not-installed", &h.id, None, None).is_err());
+    assert!(l.core.open_external("t", &l.host(odd).id, None, None).await.is_err(), "ssh would expand this one");
+    assert!(l.core.open_external("not-installed", &h.id, None, None).await.is_err());
 }

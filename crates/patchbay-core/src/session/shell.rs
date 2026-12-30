@@ -1,18 +1,19 @@
-//! The interactive shell: bytes in, bytes out, resizing, and a clean end.
+//! Terminals and commands: bytes in, bytes out, resizing, and a clean end.
 
-use std::sync::Arc;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
 use futures::FutureExt;
-use russh::{ChannelMsg, Pty};
+use russh::client::Msg;
+use russh::{Channel, ChannelMsg, Pty};
 use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use super::connect::Connection;
-use super::Sink;
+use super::files::Files;
+use super::{Event, Sink};
 use crate::error::{AppError, Code, Result};
 use crate::model::Advanced;
 
@@ -37,7 +38,11 @@ impl Backlog {
         }
     }
 
-    async fn wait_for_room(&self) {
+    pub(super) fn add(&self, n: usize) {
+        self.pending.fetch_add(n, Ordering::AcqRel);
+    }
+
+    pub(super) async fn wait_for_room(&self) {
         if self.pending.load(Ordering::Acquire) < HIGH_WATER {
             return;
         }
@@ -58,6 +63,20 @@ pub struct Controls {
     pub size: Mutex<(u32, u32)>,
     pub backlog: Backlog,
     pub cancel: CancellationToken,
+    /// The connection in use, once there is one.
+    pub link: Mutex<Weak<Connection>>,
+    /// Set in a session that is for moving files.
+    pub files: Mutex<Option<Arc<Files>>>,
+}
+
+/// What to run once signed in.
+pub enum Start {
+    /// The user's usual shell. With `tmux`, inside the tmux session of that name.
+    Shell { tmux: Option<String> },
+    /// A command that expects a terminal.
+    Terminal(String),
+    /// A command that does not, and gets no input.
+    Plain(String),
 }
 
 pub enum End {
@@ -67,6 +86,34 @@ pub enum End {
     Lost(String),
 }
 
+/// For a shell command line: inside single quotes only the quote itself is special.
+pub fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Where tmux is on the server. The folders are ones a non-interactive shell often leaves out.
+async fn find_tmux(conn: &Connection) -> Option<String> {
+    let find = "sh -c 'PATH=\"$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.local/bin:$HOME/bin\"; command -v tmux'";
+    let out = conn.exec(find, &[], Duration::from_secs(8)).await.ok()?;
+    let path = out.text().trim().to_string();
+    let plain = path.starts_with('/') && path.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+".contains(c));
+    (out.ok() && plain).then_some(path)
+}
+
+/// Goes back to the named session, or makes it. The startup command runs only when it is made.
+fn tmux_command(tmux: &str, name: &str, startup: &str, (cols, rows): (u32, u32)) -> String {
+    // Digits and backslashes mean the same in every shell, whatever the command itself holds.
+    let octal: String = startup.trim_end().bytes().map(|b| format!("\\{b:03o}")).collect();
+    let start = if octal.is_empty() {
+        String::new()
+    } else {
+        format!("{tmux} send-keys -t {name} -l \"$(printf \"{octal}\")\"; {tmux} send-keys -t {name} Enter; ")
+    };
+    format!(
+        "sh -c '{tmux} has-session -t ={name} 2>/dev/null || {{ {tmux} -u new-session -d -s {name} -x {cols} -y {rows}; {start}}}; exec {tmux} -u attach-session -t ={name}'"
+    )
+}
+
 fn refused(what: &str) -> AppError {
     AppError::new(Code::ChannelRefused, format!("Signed in, but the server refused to open {what}."))
         .hint("This account may only be allowed to transfer files or forward ports.")
@@ -74,13 +121,14 @@ fn refused(what: &str) -> AppError {
 
 pub async fn run(
     conn: &Connection,
+    channel: Channel<Msg>,
+    start: Start,
     advanced: &Advanced,
     controls: &Arc<Controls>,
     mut input: mpsc::Receiver<Input>,
     sink: &Arc<dyn Sink>,
     ready: impl FnOnce(),
 ) -> Result<End> {
-    let channel = conn.target().channel_open_session().await.map_err(|_| refused("a session"))?;
     for e in &advanced.env {
         // Servers accept only the names in their AcceptEnv list, and do not say so.
         let _ = channel.set_env(false, e.name.clone(), e.value.clone()).await;
@@ -89,22 +137,49 @@ pub async fn run(
     let modes = [(Pty::IUTF8, 1), (Pty::TTY_OP_ISPEED, 38_400), (Pty::TTY_OP_OSPEED, 38_400)];
     let (mut read, write) = channel.split();
     let mut early = vec![];
-    write.request_pty(true, &advanced.term, cols, rows, 0, 0, &modes).await.map_err(|_| refused("a terminal"))?;
-    if !accepted(&mut read, &mut early).await {
-        return Err(refused("a terminal"));
+    if !matches!(start, Start::Plain(_)) {
+        if advanced.forward_agent {
+            // Servers may not allow it, and that is no reason to stop.
+            let _ = write.agent_forward(false).await;
+        }
+        write.request_pty(true, &advanced.term, cols, rows, 0, 0, &modes).await.map_err(|_| refused("a terminal"))?;
+        if !accepted(&mut read, &mut early).await {
+            return Err(refused("a terminal"));
+        }
     }
-    write.request_shell(true).await.map_err(|_| refused("a shell"))?;
+    let mut startup = matches!(start, Start::Shell { .. }).then(|| advanced.startup_command.trim_end()).filter(|s| !s.trim().is_empty());
+    let plain = matches!(start, Start::Plain(_));
+    let command = match start {
+        Start::Shell { tmux: Some(name) } => match find_tmux(conn).await {
+            Some(tmux) => Some(tmux_command(&tmux, &name, startup.take().unwrap_or_default(), (cols, rows))),
+            None => {
+                sink.event(Event::Notice { message: "tmux is not installed on this server, so this is an ordinary shell. It will end if the connection drops.".into() });
+                None
+            }
+        },
+        Start::Shell { tmux: None } => None,
+        Start::Terminal(c) | Start::Plain(c) => Some(c),
+    };
+    let asked = match &command {
+        Some(c) => write.exec(true, c.as_str()).await,
+        None => write.request_shell(true).await,
+    };
+    let what = if command.is_some() { "a command" } else { "a shell" };
+    asked.map_err(|_| refused(what))?;
     if !accepted(&mut read, &mut early).await {
-        return Err(refused("a shell"));
+        return Err(refused(what));
+    }
+    if plain {
+        // Otherwise a command that reads its input would wait for ever.
+        let _ = write.eof().await;
     }
     ready();
     for bytes in early {
-        controls.backlog.pending.fetch_add(bytes.len(), Ordering::AcqRel);
+        controls.backlog.add(bytes.len());
         sink.data(bytes);
     }
-    if !advanced.startup_command.trim().is_empty() {
-        let line = format!("{}\n", advanced.startup_command.trim_end());
-        let _ = write.data_bytes(line.into_bytes()).await;
+    if let Some(s) = startup {
+        let _ = write.data_bytes(format!("{s}\n").into_bytes()).await;
     }
 
     let writer = async {
@@ -149,7 +224,7 @@ pub async fn run(
                 }
             }
             if !out.is_empty() {
-                controls.backlog.pending.fetch_add(out.len(), Ordering::AcqRel);
+                controls.backlog.add(out.len());
                 sink.data(out.freeze());
             }
             if closed {
@@ -199,6 +274,18 @@ async fn accepted(read: &mut russh::ChannelReadHalf, early: &mut Vec<Bytes>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quoting_and_tmux() {
+        for s in ["plain", "it's; $(id) `x` \\ \"q\"", "''", ""] {
+            let out = std::process::Command::new("/bin/sh").args(["-c", &format!("printf %s {}", sh_quote(s))]).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout), s);
+        }
+        let c = tmux_command("/usr/bin/tmux", "patchbay-2", "echo 'a b' $(id)", (80, 24));
+        // Whatever the startup command holds, the line has one quoted part and no way out of it.
+        assert_eq!(c.matches('\'').count(), 2);
+        assert!(c.ends_with('\'') && !c.contains("$(id)") && c.contains("attach-session -t =patchbay-2"));
+    }
 
     #[tokio::test]
     async fn backlog_pauses_and_resumes() {

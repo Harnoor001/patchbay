@@ -26,5 +26,8 @@ serve 2203 "$A" PasswordAuthentication=yes KbdInteractiveAuthentication=no Authe
 serve 2204 "b/ed25519 b/rsa" PasswordAuthentication=yes KbdInteractiveAuthentication=no
 serve 2205 "a/rsa" PasswordAuthentication=yes KbdInteractiveAuthentication=no
 serve 2206 "$A" PasswordAuthentication=no KbdInteractiveAuthentication=no
+# A small web page on the inside, for port forwards.
+mkdir -p /srv/web && echo "hello from the inside" > /srv/web/index.html
+(cd /srv/web && exec python3 -m http.server 8099 --bind 127.0.0.1 >/dev/null 2>&1) &
 serve 2299 "$A" ListenAddress=127.0.0.1 PasswordAuthentication=yes KbdInteractiveAuthentication=no
 wait

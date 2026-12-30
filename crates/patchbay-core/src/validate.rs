@@ -2,7 +2,7 @@
 //! early so the user gets a clear message instead of a protocol error.
 
 use crate::error::{AppError, Result};
-use crate::model::{Advanced, Host, Jump, Profile};
+use crate::model::{Advanced, Forward, ForwardKind, Host, Jump, Profile, SavedCommand};
 
 fn has_control(s: &str) -> bool {
     s.chars().any(|c| c.is_control())
@@ -124,7 +124,46 @@ pub fn profile(p: &mut Profile) -> Result<()> {
             }
         }
     }
+    p.proxy_command = p.proxy_command.trim().to_string();
+    if !p.proxy_command.is_empty() {
+        if p.proxy_command.len() > 2000 || has_control(&p.proxy_command) {
+            return Err(AppError::invalid("The proxy command must be a single line."));
+        }
+        if !p.jumps.is_empty() {
+            return Err(AppError::invalid("Use either jump hosts or a proxy command, not both."));
+        }
+    }
     advanced(&mut p.advanced)
+}
+
+pub fn forward(f: &mut Forward) -> Result<()> {
+    f.name = f.name.trim().chars().filter(|c| !c.is_control()).take(80).collect();
+    port(f.listen_port)?;
+    if f.kind == ForwardKind::Dynamic {
+        (f.target_host, f.target_port) = (String::new(), 0);
+        return Ok(());
+    }
+    if f.target_host.trim().is_empty() {
+        f.target_host = "localhost".into();
+    }
+    f.target_host = hostname(&f.target_host)?;
+    port(f.target_port)?;
+    Ok(())
+}
+
+pub fn command(c: &mut SavedCommand) -> Result<()> {
+    c.command = c.command.trim().replace("\r\n", "\n");
+    if c.command.is_empty() {
+        return Err(AppError::invalid("Enter the command to save."));
+    }
+    if c.command.len() > 8000 || c.command.chars().any(|x| x.is_control() && x != '\n' && x != '\t') {
+        return Err(AppError::invalid("That command is too long or has odd characters."));
+    }
+    if c.name.trim().is_empty() {
+        c.name = c.command.lines().next().unwrap_or_default().chars().take(60).collect();
+    }
+    c.name = label(&c.name, "command", 80)?;
+    Ok(())
 }
 
 pub fn host(h: &mut Host) -> Result<()> {

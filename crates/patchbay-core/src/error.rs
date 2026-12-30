@@ -30,6 +30,10 @@ pub enum Code {
     JumpFailed,
     ConnectionLost,
     ChannelRefused,
+    /// The person said no in a system dialog.
+    NotAllowed,
+    /// Something with that name is already there.
+    Conflict,
     Internal,
 }
 

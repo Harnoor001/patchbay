@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crate::error::{AppError, Result};
 use crate::files;
-use crate::model::{AuthMethod, EnvVar};
+use crate::model::{Advanced, AuthMethod};
 use crate::session::connect::Hop;
 
 const TARGET: &str = "patchbay-target";
@@ -31,7 +31,7 @@ fn literal(v: &str) -> Result<String> {
     Ok(v.replace('%', "%%"))
 }
 
-pub fn config(hops: &[Hop], env: &[EnvVar], startup: &str, known_hosts: &Path) -> Result<String> {
+pub fn config(hops: &[Hop], advanced: &Advanced, known_hosts: &Path) -> Result<String> {
     let mut out = String::from("# Written by Patchbay for one connection. Holds no secrets and is safe to delete.\n");
     let last = hops.len().saturating_sub(1);
     let name = |i: usize| if i == last { TARGET.to_string() } else { format!("patchbay-hop-{}", i + 1) };
@@ -44,6 +44,13 @@ pub fn config(hops: &[Hop], env: &[EnvVar], startup: &str, known_hosts: &Path) -
         set("ConnectTimeout", &h.timeout.as_secs().to_string());
         set("ServerAliveInterval", &h.keepalive.map_or(0, |k| k.as_secs()).to_string());
         set("UserKnownHostsFile", &quote(&literal(&known_hosts.display().to_string())?)?);
+        if let Some(c) = &h.proxy_command {
+            // ssh reads this line, and fills in the same tokens, itself.
+            if c.chars().any(char::is_control) {
+                return Err(AppError::invalid("The proxy command must be a single line."));
+            }
+            set("ProxyCommand", c);
+        }
         match (h.auth, &h.key) {
             (AuthMethod::Key, Some(k)) => {
                 // With only the .pub file here, ssh uses it to pick the right key from the agent.
@@ -63,12 +70,19 @@ pub fn config(hops: &[Hop], env: &[EnvVar], startup: &str, known_hosts: &Path) -
                 set("ProxyJump", &(0..last).map(name).collect::<Vec<_>>().join(","));
             }
             // One line for all of them: ssh ignores every SetEnv line after the first.
-            let vars = env.iter().map(|e| quote(&literal(&format!("{}={}", e.name, e.value))?)).collect::<Result<Vec<_>>>()?;
+            let vars = advanced.env.iter().map(|e| quote(&literal(&format!("{}={}", e.name, e.value))?)).collect::<Result<Vec<_>>>()?;
             if !vars.is_empty() {
                 set("SetEnv", &vars.join(" "));
             }
-            let run: Vec<&str> = startup.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-            if !run.is_empty() {
+            if advanced.forward_agent {
+                set("ForwardAgent", "yes");
+            }
+            let run: Vec<&str> = advanced.startup_command.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+            if advanced.tmux {
+                // Attaching must not run the startup command again, so tmux only gets the shell.
+                set("RequestTTY", "yes");
+                set("RemoteCommand", "sh -c 'command -v tmux >/dev/null 2>&1 && exec tmux -u new-session -A -s patchbay; exec \"$SHELL\" -l'");
+            } else if !run.is_empty() {
                 // Runs on the server, then leaves the user in their usual shell.
                 set("RequestTTY", "yes");
                 set("RemoteCommand", &format!("{}; exec \"$SHELL\" -l", run.join("; ")).replace('%', "%%"));

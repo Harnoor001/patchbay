@@ -1,16 +1,23 @@
 //! From an address to a verified, signed-in connection.
 
+use std::collections::HashMap;
 use std::future::Future;
+use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use russh::client::{self, DisconnectReason, Handle, Session};
+use bytes::Bytes;
+use russh::client::{self, ChannelOpenHandle, DisconnectReason, Handle, Msg, Session};
 use russh::keys::{Algorithm, EcdsaCurve, HashAlg, PublicKeyOrCertificate};
-use russh::{Disconnect, Names, Preferred, SshId};
-use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpStream;
+use russh::{Channel, ChannelMsg, ChannelOpenFailure, Disconnect, Names, Preferred, SshId};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
+use tokio::net::{TcpStream, UnixStream};
+use tokio::process::{Child, Command};
+use tokio_util::sync::CancellationToken;
 
 use super::auth::{self, AuthContext};
+use super::forward::Target;
 use super::prompt::{Answer, Question, Ui};
 use super::{ConnectionInfo, Event, Stage};
 use crate::error::{AppError, Code, Result};
@@ -35,14 +42,58 @@ pub struct Hop {
     pub has_saved_password: bool,
     /// Typed in the form for this attempt only.
     pub given_password: Option<Secret>,
+    /// A program on this computer that carries the connection. Already agreed to by the user.
+    pub proxy_command: Option<String>,
+    /// Sign in with the chosen key or not at all. Used to prove that a key works.
+    pub only_key: bool,
+}
+
+/// Who a connection belongs to, so that a second window onto the same place can use it too.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct Identity {
+    pub host_id: String,
+    pub profile_id: String,
+    pub key_id: Option<String>,
 }
 
 pub struct Connection {
     /// Jump hosts first. They must stay open for as long as the last one is used.
     chain: Vec<Handle<Client>>,
     pub info: ConnectionInfo,
+    pub identity: Identity,
     shared: Arc<Shared>,
+    /// Killed when the connection is dropped.
+    _proxy: Option<Child>,
 }
+
+/// What a finished command said.
+pub struct Output {
+    pub status: Option<u32>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+impl Output {
+    pub fn ok(&self) -> bool {
+        self.status == Some(0)
+    }
+
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.stdout).into_owned()
+    }
+
+    /// The last line of its complaint, safe to show.
+    pub fn complaint(&self) -> String {
+        last_line(&String::from_utf8_lossy(&self.stderr))
+    }
+}
+
+fn last_line(s: &str) -> String {
+    printable(s.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or_default(), 300)
+}
+
+/// More than this from a helper command means something has gone wrong.
+const MAX_OUTPUT: usize = 8 * 1024 * 1024;
 
 impl Connection {
     pub fn target(&self) -> &Handle<Client> {
@@ -54,7 +105,72 @@ impl Connection {
         self.shared.ended.lock().unwrap().clone()
     }
 
-    pub async fn close(self) {
+    pub fn is_dead(&self) -> bool {
+        self.target().is_closed() || self.shared.gone.is_cancelled()
+    }
+
+    /// Finishes when the server or the network ends the connection, and says why.
+    pub async fn ended(&self) -> String {
+        loop {
+            tokio::select! {
+                () = self.shared.gone.cancelled() => break,
+                () = tokio::time::sleep(Duration::from_secs(1)) => if self.target().is_closed() { break },
+            }
+        }
+        self.end_reason().unwrap_or_else(|| "The connection was lost.".into())
+    }
+
+    /// Connections the server receives on `port` go to `target`.
+    pub fn send_remote_port(&self, port: u32, target: Option<Target>) {
+        let mut map = self.shared.remote_ports.lock().unwrap();
+        match target {
+            Some(t) => map.insert(port, t),
+            None => map.remove(&port),
+        };
+    }
+
+    /// Lets the server ask this agent to sign, for as long as the connection lasts.
+    pub fn offer_agent(&self, socket: PathBuf) {
+        *self.shared.agent_socket.lock().unwrap() = Some(socket);
+    }
+
+    /// Runs one command to its end, with `input` as its standard input.
+    pub async fn exec(&self, command: &str, input: &[u8], limit: Duration) -> Result<Output> {
+        let lost = || AppError::new(Code::ConnectionLost, self.end_reason().unwrap_or_else(|| "The connection was lost.".into()));
+        let work = async {
+            let mut ch = self.target().channel_open_session().await.map_err(|_| {
+                if self.is_dead() { lost() } else { AppError::new(Code::ChannelRefused, "The server refused to run a command.") }
+            })?;
+            ch.exec(true, command).await.map_err(|_| lost())?;
+            if !input.is_empty() {
+                ch.data_bytes(Bytes::copy_from_slice(input)).await.map_err(|_| lost())?;
+            }
+            ch.eof().await.map_err(|_| lost())?;
+            let mut out = Output { status: None, stdout: vec![], stderr: vec![] };
+            let mut answered = false;
+            while let Some(m) = ch.wait().await {
+                match m {
+                    ChannelMsg::Data { data } => out.stdout.extend_from_slice(&data),
+                    ChannelMsg::ExtendedData { data, .. } => out.stderr.extend_from_slice(&data),
+                    ChannelMsg::ExitStatus { exit_status } => (out.status, answered) = (Some(exit_status), true),
+                    ChannelMsg::ExitSignal { .. } => (out.status, answered) = (Some(255), true),
+                    ChannelMsg::Success => answered = true,
+                    ChannelMsg::Failure => {
+                        return Err(AppError::new(Code::ChannelRefused, "The server does not allow commands for this account."));
+                    }
+                    ChannelMsg::Close => break,
+                    _ => {}
+                }
+                if out.stdout.len() + out.stderr.len() > MAX_OUTPUT {
+                    return Err(AppError::new(Code::Internal, "The server sent far more than expected."));
+                }
+            }
+            if !answered && self.is_dead() { Err(lost()) } else { Ok(out) }
+        };
+        tokio::time::timeout(limit, work).await.unwrap_or_else(|_| Err(AppError::new(Code::Timeout, "The server took too long to answer.")))
+    }
+
+    pub async fn close(&self) {
         for h in self.chain.iter().rev() {
             let bye = h.disconnect(Disconnect::ByApplication, "", "en");
             let _ = tokio::time::timeout(Duration::from_millis(500), bye).await;
@@ -67,7 +183,10 @@ pub struct Shared {
     /// Set when the server's key was turned down, to explain the protocol error that follows.
     refusal: Mutex<Option<AppError>>,
     ended: Mutex<Option<String>>,
+    gone: CancellationToken,
     info: Mutex<ConnectionInfo>,
+    remote_ports: Mutex<HashMap<u32, Target>>,
+    agent_socket: Mutex<Option<PathBuf>>,
 }
 
 pub struct Client {
@@ -177,7 +296,41 @@ impl client::Handler for Client {
             DisconnectReason::Error(e) => (lost_because(&e), Err(e)),
         };
         self.shared.ended.lock().unwrap().get_or_insert(text);
+        self.shared.gone.cancel();
         result
+    }
+
+    /// Someone connected to a port the server listens on for us.
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        _: &str,
+        port: u32,
+        _: &str,
+        _: u32,
+        reply: ChannelOpenHandle,
+        _: &mut Session,
+    ) -> Result<(), Self::Error> {
+        // Dropping `reply` refuses, so a port nobody asked for leads nowhere.
+        if let Some(target) = self.shared.remote_ports.lock().unwrap().get(&port).cloned() {
+            tokio::spawn(target.receive(channel, reply));
+        }
+        Ok(())
+    }
+
+    /// A program on the server wants a signature. Refused unless this connection offered it.
+    async fn server_channel_open_agent_forward(&mut self, channel: Channel<Msg>, reply: ChannelOpenHandle, _: &mut Session) -> Result<(), Self::Error> {
+        let Some(path) = self.shared.agent_socket.lock().unwrap().clone() else { return Ok(()) };
+        tokio::spawn(async move {
+            match UnixStream::connect(path).await {
+                Ok(mut agent) => {
+                    reply.accept().await;
+                    let _ = tokio::io::copy_bidirectional(&mut agent, &mut channel.into_stream()).await;
+                }
+                Err(_) => reply.reject(ChannelOpenFailure::ConnectFailed).await,
+            }
+        });
+        Ok(())
     }
 }
 
@@ -339,11 +492,77 @@ where
     }
 }
 
+/// A value put into a proxy command. The command goes through a shell, so only characters that
+/// mean nothing to one are let in.
+fn token(what: &str, v: &str) -> Result<String> {
+    if v.is_empty() || v.starts_with('-') || !v.chars().all(|c| c.is_ascii_alphanumeric() || ".-_:@".contains(c)) {
+        return Err(AppError::invalid(format!("The {what} \u{201c}{}\u{201d} cannot be used with a proxy command.", printable(v, 80)))
+            .hint("Use only letters, digits, dots, hyphens and underscores."));
+    }
+    Ok(v.to_string())
+}
+
+/// Fills in `%h`, `%p`, `%r`, `%n` and `%%`, as ssh does.
+pub fn expand_proxy(command: &str, hostname: &str, port: u16, username: &str) -> Result<String> {
+    let mut out = String::new();
+    let mut chars = command.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('%') => out.push('%'),
+            Some('h' | 'n') => out.push_str(&token("hostname", hostname)?),
+            Some('p') => out.push_str(&port.to_string()),
+            Some('r') => out.push_str(&token("username", username)?),
+            other => {
+                return Err(AppError::invalid(format!("The proxy command uses \u{201c}%{}\u{201d}, which Patchbay does not know.", other.map(String::from).unwrap_or_default()))
+                    .hint("It can use %h for the hostname, %p for the port and %r for the username."));
+            }
+        }
+    }
+    Ok(out)
+}
+
+type ProxyStream = tokio::io::Join<tokio::process::ChildStdout, tokio::process::ChildStdin>;
+
+/// Starts the program and talks to the server through its input and output.
+fn start_proxy(command: &str) -> Result<(Child, ProxyStream, Arc<Mutex<String>>)> {
+    // An app opened from the Dock does not get the PATH that a terminal has.
+    let path = format!("{}:/opt/homebrew/bin:/usr/local/bin", std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin:/usr/sbin:/sbin".into()));
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", &format!("exec {command}")])
+        .env("PATH", path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| AppError::io("start the proxy command", &e))?;
+    let (Some(stdin), Some(stdout), Some(mut stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
+        return Err(AppError::new(Code::Internal, "The proxy command could not be used."));
+    };
+    let said = Arc::new(Mutex::new(String::new()));
+    let copy = said.clone();
+    tokio::spawn(async move {
+        let mut buf = [0u8; 1024];
+        while let Ok(n @ 1..) = stderr.read(&mut buf).await {
+            let mut s = copy.lock().unwrap();
+            if s.len() < 8_000 {
+                s.push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+        }
+    });
+    Ok((child, tokio::io::join(stdout, stdin), said))
+}
+
 /// Connects through every hop in turn. The last hop is the target.
 pub async fn connect(hops: &[Hop], known: &KnownHosts, ui: &Ui, ctx: &AuthContext) -> Result<Connection> {
     let work = async {
         let mut chain: Vec<Handle<Client>> = vec![];
         let mut last = None;
+        let mut proxy = None;
         for (i, hop) in hops.iter().enumerate() {
             let stage = |stage| {
                 ui.sink.event(Event::Stage { stage, hop: i + 1, hops: hops.len(), label: hop.label.clone() });
@@ -356,13 +575,35 @@ pub async fn connect(hops: &[Hop], known: &KnownHosts, ui: &Ui, ctx: &AuthContex
                     AppError { message: format!("At the jump host {}: {}", hop.label, e.message), ..e }
                 }
             };
-            let (mut handle, shared) = match chain.last() {
-                None => {
+            let (mut handle, shared) = match (chain.last(), &hop.proxy_command) {
+                (Some(_), Some(_)) => {
+                    return Err(AppError::invalid(format!("\u{201c}{}\u{201d} uses a proxy command, so it has to be the first machine on the way.", hop.label)));
+                }
+                (None, Some(command)) => {
+                    stage(Stage::Connecting);
+                    let command = expand_proxy(command, &hop.hostname, hop.port, &hop.username).map_err(placed)?;
+                    let (child, stream, said) = start_proxy(&command).map_err(placed)?;
+                    proxy = Some(child);
+                    stage(Stage::Verifying);
+                    match handshake(hop, stream, known, ui).await {
+                        Ok(done) => done,
+                        Err(e) => {
+                            let why = last_line(&said.lock().unwrap());
+                            return Err(placed(if matches!(e.code, Code::ConnectionLost | Code::NotSsh | Code::Timeout) {
+                                let e = AppError::new(e.code, "The proxy command did not lead to an SSH server.");
+                                e.hint(if why.is_empty() { "Try the same command in a terminal.".into() } else { format!("It said: {why}") })
+                            } else {
+                                e
+                            }));
+                        }
+                    }
+                }
+                (None, None) => {
                     let tcp = open_tcp(&hop.hostname, hop.port, hop.timeout, stage).await.map_err(placed)?;
                     stage(Stage::Verifying);
                     handshake(hop, tcp, known, ui).await.map_err(placed)?
                 }
-                Some(through) => {
+                (Some(through), None) => {
                     stage(Stage::Connecting);
                     let open = through.channel_open_direct_tcpip(hop.hostname.clone(), hop.port.into(), "127.0.0.1", 0);
                     let channel = match tokio::time::timeout(hop.timeout, open).await {
@@ -390,7 +631,7 @@ pub async fn connect(hops: &[Hop], known: &KnownHosts, ui: &Ui, ctx: &AuthContex
         let shared = last.ok_or_else(|| AppError::new(Code::Internal, "There is nothing to connect to."))?;
         let mut info = shared.info.lock().unwrap().clone();
         info.hops = hops.len();
-        Ok(Connection { chain, info, shared })
+        Ok(Connection { chain, info, identity: Identity::default(), shared, _proxy: proxy })
     };
     tokio::select! {
         r = work => r,
@@ -415,6 +656,20 @@ fn explain_jump(e: &russh::Error, through: &Hop, to: &Hop) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxy_commands_are_filled_in_safely() {
+        assert_eq!(expand_proxy("nc -X 5 %h %p # 100%%", "a.example", 22, "me").unwrap(), "nc -X 5 a.example 22 # 100%");
+        assert_eq!(expand_proxy("x %r@%h", "fe80::1", 1, "me").unwrap(), "x me@fe80::1");
+        for bad in ["$(id)", "a;b", "a b", "-oX", "a`b`", "a|b", "", "a\nb", "\u{e9}"] {
+            assert!(expand_proxy("nc %h %p", bad, 22, "me").is_err(), "{bad}");
+            assert!(expand_proxy("nc %r", "h", 22, bad).is_err(), "{bad}");
+        }
+        // A name that is not used does no harm.
+        assert!(expand_proxy("nc fixed 22", "$(id)", 22, "me").is_ok());
+        assert!(expand_proxy("nc %d", "h", 22, "me").is_err());
+        assert!(expand_proxy("nc %", "h", 22, "me").is_err());
+    }
 
     #[test]
     fn known_key_types_come_first_and_sha1_never() {

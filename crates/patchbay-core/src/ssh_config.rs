@@ -7,6 +7,7 @@ use serde::Serialize;
 use sha1::{Digest, Sha1};
 
 use crate::known_hosts::wildcard;
+use crate::model::ForwardKind;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -23,22 +24,38 @@ pub struct ConfigEntry {
     pub keepalive_secs: Option<u32>,
     pub remote_command: Option<String>,
     pub env: Vec<(String, String)>,
+    pub proxy_command: Option<String>,
+    pub forward_agent: bool,
+    pub forwards: Vec<ConfigForward>,
     /// Settings Patchbay does not carry over, in plain words.
     pub notes: Vec<String>,
     pub file: String,
     pub line: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigForward {
+    pub kind: ForwardKind,
+    pub listen_port: u16,
+    pub target_host: String,
+    pub target_port: u16,
+}
+
 impl ConfigEntry {
     /// Changes when anything that affects the connection changes.
     pub fn signature(&self) -> String {
-        let s = format!(
+        let mut s = format!(
             "{:?}",
             (
                 &self.hostname, self.port, &self.username, &self.identity_files, &self.proxy_jump,
                 self.password_only, self.connect_timeout_secs, self.keepalive_secs, &self.remote_command, &self.env,
             )
         );
+        // Added later, and only when used, so entries imported by an older version still match.
+        if self.proxy_command.is_some() || self.forward_agent || !self.forwards.is_empty() {
+            s += &format!("{:?}", (&self.proxy_command, self.forward_agent, &self.forwards));
+        }
         Sha1::digest(s.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
     }
 }
@@ -140,6 +157,12 @@ impl Reader<'_> {
                     }
                     nodes.push(Node::Include(inner));
                 }
+                // These take the rest of the line exactly as written, quotes and all.
+                "proxycommand" | "remotecommand" => {
+                    let rest = line.trim()[key.len()..].trim_start();
+                    let rest = rest.strip_prefix('=').unwrap_or(rest).trim();
+                    nodes.push(Node::Set(key, vec![rest.to_string()]));
+                }
                 _ => nodes.push(Node::Set(key, t)),
             }
         }
@@ -213,16 +236,36 @@ impl Reader<'_> {
             .filter_map(|kv| kv.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
             .collect();
 
-        if first("proxycommand").is_some_and(|v| !v.eq_ignore_ascii_case("none")) {
-            notes.push("ProxyCommand is not supported, so this host may not be reachable.".into());
-        }
-        if ["localforward", "remoteforward", "dynamicforward"].iter().any(|k| first(k).is_some()) {
-            notes.push("Port forwards are not carried over.".into());
-        }
-        for (k, label) in [("forwardagent", "Agent forwarding"), ("forwardx11", "X11 forwarding")] {
-            if first(k).is_some() && !no(k) {
-                notes.push(format!("{label} is not carried over."));
+        // Whichever of the two comes first in the file wins, as in ssh.
+        let order = set.iter().find(|(n, v)| (*n == "proxyjump" || *n == "proxycommand") && !v.is_empty()).map(|(n, _)| *n);
+        let proxy_command = first("proxycommand")
+            .filter(|v| order == Some("proxycommand") && !v.is_empty() && !v.eq_ignore_ascii_case("none"))
+            .map(str::to_string);
+        let proxy_jump: Vec<String> = if order == Some("proxycommand") { vec![] } else { proxy_jump };
+
+        let mut forwards = vec![];
+        for (k, v) in set.iter().filter(|(k, v)| k.ends_with("forward") && !v.is_empty()) {
+            let kind = match *k {
+                "localforward" => ForwardKind::Local,
+                "remoteforward" => ForwardKind::Remote,
+                "dynamicforward" => ForwardKind::Dynamic,
+                _ => continue,
+            };
+            match forward(kind, v) {
+                Some((f, open)) => {
+                    if open {
+                        notes.push(format!("Port {} was open to other computers. Patchbay keeps it on this one.", f.listen_port));
+                    }
+                    if !forwards.contains(&f) {
+                        forwards.push(f);
+                    }
+                }
+                None => notes.push(format!("A {k} line is of a kind Patchbay does not support.")),
             }
+        }
+        let forward_agent = first("forwardagent").is_some_and(|v| v.eq_ignore_ascii_case("yes"));
+        if first("forwardx11").is_some() && !no("forwardx11") {
+            notes.push("X11 forwarding is not carried over.".into());
         }
         for (k, label) in [
             ("certificatefile", "CertificateFile"), ("identityagent", "IdentityAgent"),
@@ -248,6 +291,9 @@ impl Reader<'_> {
             keepalive_secs: number("serveraliveinterval"),
             remote_command: joined("remotecommand").filter(|v| !v.eq_ignore_ascii_case("none")),
             env,
+            proxy_command,
+            forward_agent,
+            forwards,
             notes,
             file: file.display().to_string(),
             line,
@@ -290,6 +336,25 @@ fn gather<'a>(nodes: &'a [Node], alias: &str, outer: bool, out: &mut Vec<(&'a st
             _ => {}
         }
     }
+}
+
+/// `[bind:]port host:hostport`. Also says whether it was open to other computers.
+fn forward(kind: ForwardKind, args: &[String]) -> Option<(ConfigForward, bool)> {
+    let (bind, port) = match args[0].rsplit_once(':') {
+        Some((b, p)) => (b.trim_matches(['[', ']']), p),
+        None => ("", args[0].as_str()),
+    };
+    let listen_port = port.parse().ok().filter(|p| *p != 0)?;
+    let open = !matches!(bind, "" | "localhost" | "127.0.0.1" | "::1");
+    let (target_host, target_port) = match (kind, args.get(1)) {
+        (ForwardKind::Dynamic, _) => (String::new(), 0),
+        (_, Some(t)) => {
+            let (h, p) = t.rsplit_once(':')?;
+            (h.trim_matches(['[', ']']).to_string(), p.parse().ok().filter(|p| *p != 0)?)
+        }
+        (_, None) => return None,
+    };
+    if target_host.starts_with('/') { None } else { Some((ConfigForward { kind, listen_port, target_host, target_port }, open)) }
 }
 
 /// `[user@]host[:port]`, with IPv6 in brackets.

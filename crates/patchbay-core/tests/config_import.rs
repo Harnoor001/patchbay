@@ -13,7 +13,7 @@ use patchbay_core::{Core, Paths, Platform, Result};
 struct Quiet;
 impl Platform for Quiet {
     fn pick_key_file(&self, _: &Path) -> Later<Option<PathBuf>> { Box::pin(async { None }) }
-    fn save_file(&self, _: &str) -> Later<Option<PathBuf>> { Box::pin(async { None }) }
+    fn save_file(&self, _: &str, _: &str) -> Later<Option<PathBuf>> { Box::pin(async { None }) }
     fn copy_text(&self, _: &str) -> Result<()> { Ok(()) }
     fn read_text(&self) -> Result<String> { Ok(String::new()) }
     fn share_text(&self, _: &str, _: (f64, f64)) -> Result<()> { Ok(()) }

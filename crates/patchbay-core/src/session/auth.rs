@@ -1,7 +1,9 @@
 //! Signing in: key files, the agent, passwords and keyboard-interactive, including servers
 //! that want more than one of them.
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 
 use russh::client::{AuthResult, Handle, KeyboardInteractiveAuthResponse as Kbd};
@@ -18,6 +20,11 @@ use crate::model::{AuthMethod, KeyRecord};
 use crate::secrets::{Secret, SecretStore, passphrase_account, password_account};
 use crate::validate::printable;
 
+/// Stands between a saved secret and its use: Touch ID, when it is switched on.
+pub trait Gate: Send + Sync {
+    fn pass(&self) -> Pin<Box<dyn Future<Output = Result<()>> + Send>>;
+}
+
 /// Told when a secret is saved, so the saved "there is one" flag can follow.
 pub trait SavedFlags: Send + Sync {
     fn password_saved(&self, host_id: &str, profile_id: &str);
@@ -29,6 +36,14 @@ pub struct AuthContext {
     pub agent: Agent,
     pub secrets: Arc<dyn SecretStore>,
     pub flags: Arc<dyn SavedFlags>,
+    pub gate: Arc<dyn Gate>,
+}
+
+impl AuthContext {
+    async fn saved(&self, account: &str) -> Result<Option<Secret>> {
+        self.gate.pass().await?;
+        self.secrets.get(account)
+    }
 }
 
 const TRIES: usize = 3;
@@ -100,6 +115,10 @@ impl Attempt<'_> {
         let first = methods.clone();
         let mut key_allowed = self.hop.auth != AuthMethod::Password;
         let mut password_allowed = true;
+        if self.hop.only_key {
+            // Proving a key works: a password would prove nothing.
+            password_allowed = false;
+        }
         loop {
             self.methods = methods.clone();
             let step = if key_allowed && methods.contains(&MethodKind::PublicKey) {
@@ -108,13 +127,14 @@ impl Attempt<'_> {
             } else if password_allowed && methods.contains(&MethodKind::Password) {
                 password_allowed = false;
                 self.with_password().await?
-            } else if methods.contains(&MethodKind::KeyboardInteractive) {
+            } else if !self.hop.only_key && methods.contains(&MethodKind::KeyboardInteractive) {
                 self.with_questions().await?
             } else {
                 return Err(self.refused(&first));
             };
             match step {
                 Step::Done => return Ok(()),
+                Step::More(_) if self.hop.only_key => return Ok(()),
                 Step::More(m) => {
                     // A second factor. If the first was a password, a key may be the second.
                     key_allowed |= m.contains(&MethodKind::PublicKey) && self.hop.key.is_some() && !self.how.iter().any(|h| h.starts_with("key"));
@@ -246,7 +266,7 @@ impl Attempt<'_> {
             Err(_) => {}
         }
         if k.has_saved_passphrase {
-            match self.ctx.secrets.get(&passphrase_account(&k.id)) {
+            match self.ctx.saved(&passphrase_account(&k.id)).await {
                 Ok(Some(saved)) => match load(Some(saved)).await {
                     Ok(k) => return Ok(k),
                     Err(Unlock::Failed(e)) => return Err(e),
@@ -325,12 +345,12 @@ impl Attempt<'_> {
     // ---- passwords --------------------------------------------------------------------------
 
     /// The password typed in the form or saved in the keychain, once.
-    fn ready_password(&self) -> (Option<Secret>, Option<String>) {
+    async fn ready_password(&self) -> (Option<Secret>, Option<String>) {
         if let Some(p) = &self.hop.given_password {
             return (Some(p.clone()), None);
         }
         match (&self.hop.saved_as, self.hop.has_saved_password) {
-            (Some((host, profile)), true) => match self.ctx.secrets.get(&password_account(host, profile)) {
+            (Some((host, profile)), true) => match self.ctx.saved(&password_account(host, profile)).await {
                 Ok(p) => (p, None),
                 Err(e) => (None, Some(e.message)),
             },
@@ -339,7 +359,7 @@ impl Attempt<'_> {
     }
 
     async fn with_password(&mut self) -> Result<Step> {
-        let (mut ready, mut reason) = self.ready_password();
+        let (mut ready, mut reason) = self.ready_password().await;
         if reason.is_none() {
             reason = self.key_problem.clone();
         }
@@ -387,7 +407,7 @@ impl Attempt<'_> {
     /// Keyboard-interactive: the server sends its own questions. Often just the password,
     /// sometimes a one-time code.
     async fn with_questions(&mut self) -> Result<Step> {
-        let (mut ready, mut reason) = self.ready_password();
+        let (mut ready, mut reason) = self.ready_password().await;
         if self.how.iter().any(|h| h == "password") {
             ready = None;
         } else if reason.is_none() {

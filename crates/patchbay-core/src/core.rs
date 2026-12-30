@@ -4,28 +4,32 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use russh::Channel;
+use russh::client::Msg;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use crate::agent::Agent;
+use crate::containers;
 use crate::error::{AppError, Code, Result};
 use crate::external;
 use crate::keys::{self, KeyView};
 use crate::known_hosts::KnownHosts;
 use crate::model::*;
 use crate::secrets::{Secret, SecretStore, passphrase_account, password_account};
-use crate::session::auth::{AuthContext, SavedFlags};
-use crate::session::connect::{self, Hop};
+use crate::session::auth::{AuthContext, Gate, SavedFlags};
+use crate::session::connect::{self, Connection, Hop, Identity};
+use crate::session::files::{self, Files};
 use crate::session::prompt::{Prompts, Ui};
-use crate::session::shell::{self, Backlog, Controls, End, Input};
-use crate::session::{ConnectionInfo, Event, Sink, Stage};
+use crate::session::shell::{self, Backlog, Controls, End, Input, Start};
+use crate::session::{ConnectionInfo, Event, Sink, Stage, forward, install, local, stats};
 use crate::store::Store;
 use crate::validate;
 
@@ -55,7 +59,32 @@ pub type Later<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 /// UI can never name an arbitrary path.
 pub trait Platform: Send + Sync {
     fn pick_key_file(&self, start_in: &Path) -> Later<Option<PathBuf>>;
-    fn save_file(&self, suggested: &str) -> Later<Option<PathBuf>>;
+    fn save_file(&self, title: &str, suggested: &str) -> Later<Option<PathBuf>>;
+    /// Files, or folders, to send to a server.
+    fn pick_files(&self, _folders: bool) -> Later<Vec<PathBuf>> {
+        Box::pin(async { vec![] })
+    }
+    fn pick_folder(&self) -> Later<Option<PathBuf>> {
+        Box::pin(async { None })
+    }
+    fn pick_backup(&self) -> Later<Option<PathBuf>> {
+        Box::pin(async { None })
+    }
+    /// Asks in a system dialog, which the page cannot answer for the user.
+    fn confirm(&self, _title: &str, _message: &str, _yes: &str) -> Later<bool> {
+        Box::pin(async { false })
+    }
+    /// Touch ID, or the login password.
+    fn can_prove_owner(&self) -> bool {
+        false
+    }
+    fn prove_owner(&self, _reason: &str) -> Later<bool> {
+        Box::pin(async { false })
+    }
+    /// Opens a file in the default text editor, never in the app its name suggests.
+    fn edit_text(&self, _path: &Path) -> Result<()> {
+        Err(AppError::not_found("text editor"))
+    }
     fn copy_text(&self, text: &str) -> Result<()>;
     fn read_text(&self) -> Result<String>;
     /// Opens the share sheet. `at` is where the button is, in window coordinates.
@@ -91,7 +120,16 @@ pub struct Core {
     pub prompts: Arc<Prompts>,
     sessions: Mutex<HashMap<String, Arc<Controls>>>,
     pub(crate) imports: Mutex<HashMap<String, PathBuf>>,
+    /// Files chosen or dropped for upload, under a token the UI can name.
+    pub(crate) chosen: Mutex<HashMap<String, Vec<PathBuf>>>,
+    links: Mutex<Vec<Weak<Connection>>>,
+    /// Held while a system dialog is open, so the same question is never asked twice at once.
+    asking: tokio::sync::Mutex<()>,
+    owner_seen: Mutex<Option<Instant>>,
 }
+
+/// How long one Touch ID check counts for.
+const OWNER_FOR: Duration = Duration::from_secs(300);
 
 /// Everything the UI needs to draw itself.
 #[derive(Serialize)]
@@ -104,7 +142,12 @@ pub struct Snapshot {
     pub history: Vec<HistoryEntry>,
     pub agent_running: bool,
     pub can_share: bool,
+    pub can_touch_id: bool,
     pub terminals: Vec<TerminalApp>,
+    pub forwards: Vec<Forward>,
+    pub commands: Vec<SavedCommand>,
+    pub approved_programs: Vec<String>,
+    pub open_tabs: Vec<OpenTab>,
     pub ssh_dir: String,
     pub local_user: String,
     pub computer_name: String,
@@ -112,11 +155,48 @@ pub struct Snapshot {
     pub version: &'static str,
 }
 
-#[derive(Deserialize)]
+/// What a session is for.
+#[derive(Clone, Default, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Purpose {
+    #[default]
+    Shell,
+    /// A terminal on this computer.
+    Local,
+    /// A shell in a container, or its log.
+    Container {
+        id: String,
+        #[serde(default)]
+        logs: bool,
+    },
+    /// One command, without a terminal.
+    Run { command: String },
+    Files,
+    Stats,
+    Forward { id: String },
+    /// Puts a key on the server, proves that it works, then uses it for this host.
+    Install {
+        key_id: String,
+        /// Take this key off the server afterwards.
+        #[serde(default)]
+        replaces: Option<String>,
+    },
+}
+
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenRequest {
     pub session_id: String,
+    #[serde(default)]
     pub host_id: String,
+    #[serde(default)]
+    pub purpose: Purpose,
+    /// Use a connection to the same place that is already open, if there is one.
+    #[serde(default)]
+    pub share: bool,
+    /// Which tmux session to use, so that each terminal gets its own.
+    #[serde(default)]
+    pub slot: u16,
     #[serde(default)]
     pub profile_id: Option<String>,
     /// Use this key just for now, whatever the profile says.
@@ -177,6 +257,30 @@ impl SavedFlags for Flags {
     }
 }
 
+struct Owner(Weak<Core>);
+
+impl Gate for Owner {
+    fn pass(&self) -> Later<Result<()>> {
+        let core = self.0.upgrade();
+        Box::pin(async move {
+            match core {
+                Some(c) if c.store.read(|db| db.settings.touch_id) => c.prove_owner().await,
+                _ => Ok(()),
+            }
+        })
+    }
+}
+
+/// Everything decided before a session starts.
+struct Plan {
+    host: Host,
+    profile: Profile,
+    hops: Vec<Hop>,
+    purpose: Purpose,
+    share: bool,
+    slot: u16,
+}
+
 impl Core {
     pub fn new(paths: Paths, secrets: Arc<dyn SecretStore>, agent: Agent, platform: Arc<dyn Platform>) -> Result<Arc<Self>> {
         let store = Store::open(&paths.data_dir)?;
@@ -194,7 +298,12 @@ impl Core {
             prompts: Arc::default(),
             sessions: Mutex::default(),
             imports: Mutex::default(),
+            chosen: Mutex::default(),
+            links: Mutex::default(),
+            asking: tokio::sync::Mutex::default(),
+            owner_seen: Mutex::default(),
         });
+        files::tidy_edits(&core.edit_dir());
         // A crash or power cut leaves entries that never ended. Close them.
         core.store.write(|db| {
             for h in db.history.iter_mut().filter(|h| h.ok && h.ended_at.is_none()) {
@@ -220,7 +329,12 @@ impl Core {
             history: db.history.clone(),
             agent_running,
             can_share: self.platform.can_share(),
+            can_touch_id: self.platform.can_prove_owner(),
             terminals: self.platform.terminals(),
+            forwards: db.forwards.clone(),
+            commands: db.commands.clone(),
+            approved_programs: db.approved_programs.clone(),
+            open_tabs: db.open_tabs.clone(),
             ssh_dir: self.paths.ssh_dir.display().to_string(),
             local_user: whoami::username(),
             computer_name: whoami::fallible::hostname().unwrap_or_else(|_| "this-computer".into()),
@@ -350,6 +464,8 @@ impl Core {
                     .hint("Change their jump host first."));
             }
             db.history.retain(|e| e.host_id != id);
+            db.forwards.retain(|f| f.host_id != id);
+            db.open_tabs.retain(|t| t.host_id != id);
             let host = db.hosts.remove(i);
             if let Some(o) = &host.config_origin {
                 // Otherwise the next look at the config file would bring it straight back.
@@ -406,8 +522,9 @@ impl Core {
             let Some(p) = h.profile(None).cloned() else {
                 return Probe { host_id: h.id, reachable: false, millis: None, message: None };
             };
-            if !p.jumps.is_empty() {
-                let message = Some("Only reachable through a jump host, so it was not checked.".into());
+            if !p.jumps.is_empty() || !p.proxy_command.is_empty() {
+                let through = if p.jumps.is_empty() { "a proxy command" } else { "a jump host" };
+                let message = Some(format!("Only reachable through {through}, so it was not checked."));
                 return Probe { host_id: h.id, reachable: false, millis: None, message };
             }
             let mut start = Instant::now();
@@ -468,7 +585,7 @@ impl Core {
         let path = k.private_path.clone().ok_or_else(|| AppError::new(Code::KeyMissing, "The private half of this key is not on this computer."))?;
         let pass = match passphrase.filter(|p| !p.is_empty()) {
             Some(p) => Some(p),
-            None if k.has_saved_passphrase => self.secrets.get(&passphrase_account(&k.id))?,
+            None if k.has_saved_passphrase => self.saved_secret(&passphrase_account(&k.id)).await?,
             None => None,
         };
         tokio::task::spawn_blocking(move || keys::load_private(Path::new(&path), pass.as_deref().map(String::as_str)))
@@ -516,7 +633,80 @@ impl Core {
     // ---- sessions ---------------------------------------------------------------------------
 
     fn auth_context(self: &Arc<Self>) -> AuthContext {
-        AuthContext { agent: self.agent.clone(), secrets: self.secrets.clone(), flags: Arc::new(Flags(Arc::downgrade(self))) }
+        AuthContext { agent: self.agent.clone(), secrets: self.secrets.clone(), flags: Arc::new(Flags(Arc::downgrade(self))), gate: Arc::new(Owner(Arc::downgrade(self))) }
+    }
+
+    /// Touch ID or the login password. One check counts for a few minutes.
+    pub async fn prove_owner(&self) -> Result<()> {
+        let _one = self.asking.lock().await;
+        if self.owner_seen.lock().unwrap().is_some_and(|t| t.elapsed() < OWNER_FOR) {
+            return Ok(());
+        }
+        if !self.platform.prove_owner("use a saved password").await {
+            return Err(AppError::new(Code::NotAllowed, "You were not recognised, so saved passwords stayed locked."));
+        }
+        *self.owner_seen.lock().unwrap() = Some(Instant::now());
+        Ok(())
+    }
+
+    /// A saved secret, after the Touch ID check if that is switched on.
+    pub async fn saved_secret(&self, account: &str) -> Result<Option<Secret>> {
+        if self.store.read(|db| db.settings.touch_id) {
+            self.prove_owner().await?;
+        }
+        self.secrets.get(account)
+    }
+
+    /// Both ways need the owner, or anyone at the keyboard could switch the check off.
+    pub async fn set_touch_id(&self, on: bool) -> Result<()> {
+        *self.owner_seen.lock().unwrap() = None;
+        self.prove_owner().await?;
+        self.store.write(|db| {
+            db.settings.touch_id = on;
+            Ok(())
+        })
+    }
+
+    /// Terminals on this computer are switched on in a system dialog, so nothing in the page can.
+    pub async fn set_local_terminal(&self, on: bool) -> Result<()> {
+        let _one = self.asking.lock().await;
+        if on == self.store.read(|db| db.settings.local_terminal) {
+            return Ok(());
+        }
+        let ask = "Patchbay will be able to open terminals on this computer, with everything your account can do. You can switch this off in Settings.";
+        if on && !self.platform.confirm("Allow terminals on this Mac?", ask, "Allow").await {
+            return Err(AppError::new(Code::NotAllowed, "Terminals on this computer are switched off."));
+        }
+        self.store.write(|db| {
+            db.settings.local_terminal = on;
+            Ok(())
+        })?;
+        self.platform.changed();
+        Ok(())
+    }
+
+    /// A proxy command runs on this computer, so each one is shown and agreed to once.
+    async fn allow_programs(&self, hops: &[Hop]) -> Result<()> {
+        for h in hops {
+            let Some(c) = &h.proxy_command else { continue };
+            let _one = self.asking.lock().await;
+            if self.store.read(|db| db.approved_programs.contains(c)) {
+                continue;
+            }
+            let text = format!("To reach \u{201c}{}\u{201d}, Patchbay has to run this on your computer:\n\n{c}\n\nAllow it only if you know what it does.", h.label);
+            if !self.platform.confirm("Run this proxy command?", &text, "Run It").await {
+                return Err(AppError::new(Code::NotAllowed, "The proxy command was not allowed to run.").hint("Edit the host to change or remove it."));
+            }
+            self.store.write(|db| {
+                db.approved_programs.push(c.clone());
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn edit_dir(&self) -> PathBuf {
+        self.paths.data_dir.join("edit")
     }
 
     /// Works out every machine on the way to a profile, target last.
@@ -542,6 +732,8 @@ impl Core {
             size: Mutex::new((cols.clamp(2, 1000), rows.clamp(1, 1000))),
             backlog: Backlog::default(),
             cancel: CancellationToken::new(),
+            link: Mutex::default(),
+            files: Mutex::default(),
         });
         let mut s = self.sessions.lock().unwrap();
         if s.contains_key(id) {
@@ -564,13 +756,14 @@ impl Core {
     }
 
     /// Opens the connection in another terminal app. Returns that app's name.
-    pub fn open_external(&self, app: &str, host_id: &str, profile_id: Option<&str>, key_id: Option<String>) -> Result<String> {
+    pub async fn open_external(&self, app: &str, host_id: &str, profile_id: Option<&str>, key_id: Option<String>) -> Result<String> {
         let app = self.platform.terminals().into_iter().find(|t| t.id == app).ok_or_else(|| {
             AppError::new(Code::NotFound, "That terminal app is not installed.").hint("Choose another one in Settings.")
         })?;
         let (host, profile) = self.choose(host_id, profile_id, key_id)?;
         let hops = self.route(&host, &profile, None)?;
-        let config = external::config(&hops, &profile.advanced.env, &profile.advanced.startup_command, &self.known.user_file)?;
+        self.allow_programs(&hops).await?;
+        let config = external::config(&hops, &profile.advanced, &self.known.user_file)?;
         let launch = external::prepare(&self.paths.data_dir.join("external"), &config)?;
         self.platform.open_in_terminal(&app.id, &launch)?;
         let now = now_ms();
@@ -594,76 +787,241 @@ impl Core {
 
     /// Starts connecting and returns at once. Everything after that is reported to `sink`.
     pub fn open_session(self: &Arc<Self>, req: OpenRequest, sink: Arc<dyn Sink>) -> Result<()> {
+        if matches!(req.purpose, Purpose::Local) {
+            let (controls, input) = self.register(&req.session_id, req.cols, req.rows)?;
+            let core = self.clone();
+            tokio::spawn(async move {
+                core.run_local(&controls, input, &sink).await;
+                core.sessions.lock().unwrap().remove(&req.session_id);
+            });
+            return Ok(());
+        }
         let (host, profile) = self.choose(&req.host_id, req.profile_id.as_deref(), req.key_id)?;
         let hops = self.route(&host, &profile, None)?;
+        // Mistakes that can be seen now are reported now.
+        match &req.purpose {
+            Purpose::Container { id, .. } => drop(containers::shell(id)?),
+            Purpose::Forward { id } => drop(self.forward(id)?),
+            Purpose::Run { command } if command.trim().is_empty() => return Err(AppError::invalid("Enter a command to run.")),
+            _ => {}
+        }
         let (controls, input) = self.register(&req.session_id, req.cols, req.rows)?;
         let core = self.clone();
+        let plan = Plan { host, profile, hops, purpose: req.purpose, share: req.share, slot: req.slot };
         tokio::spawn(async move {
-            let entry = HistoryEntry {
-                id: new_id(),
-                host_id: host.id.clone(),
-                profile_id: profile.id.clone(),
-                key_id: profile.key_id.clone().filter(|_| profile.auth == AuthMethod::Key),
-                started_at: now_ms(),
-                ended_at: None,
-                ok: false,
-                message: None,
-                opened_in: None,
-            };
-            core.run_session(&hops, &profile, controls, input, sink, entry).await;
+            core.run_session(plan, controls, input, sink).await;
             core.sessions.lock().unwrap().remove(&req.session_id);
         });
         Ok(())
     }
 
-    async fn run_session(
-        self: &Arc<Self>,
-        hops: &[Hop],
-        profile: &Profile,
-        controls: Arc<Controls>,
-        input: mpsc::Receiver<Input>,
-        sink: Arc<dyn Sink>,
-        entry: HistoryEntry,
-    ) {
-        let ui = Ui::new(sink.clone(), self.prompts.clone(), controls.cancel.clone());
-        let conn = match connect::connect(hops, &self.known, &ui, &self.auth_context()).await {
-            Ok(c) => c,
+    async fn run_local(self: &Arc<Self>, controls: &Arc<Controls>, input: mpsc::Receiver<Input>, sink: &Arc<dyn Sink>) {
+        let started = AtomicBool::new(false);
+        let work = async {
+            self.set_local_terminal(true).await?;
+            local::run(&self.paths.home, controls, input, sink, || {
+                started.store(true, Ordering::Relaxed);
+                sink.event(Event::Connected { info: ConnectionInfo { hops: 0, ..Default::default() } });
+            })
+            .await
+        };
+        sink.event(match work.await {
+            Ok(End::Exited(exit_status)) => Event::Closed { exit_status, by_user: false },
+            Ok(_) => Event::Closed { exit_status: None, by_user: true },
+            Err(error) => Event::Failed { error, was_connected: started.load(Ordering::Relaxed) },
+        });
+    }
+
+    async fn run_session(self: &Arc<Self>, plan: Plan, controls: Arc<Controls>, input: mpsc::Receiver<Input>, sink: Arc<dyn Sink>) {
+        // Only terminals count as visits to a host.
+        let entry = matches!(plan.purpose, Purpose::Shell).then(|| HistoryEntry {
+            id: new_id(),
+            host_id: plan.host.id.clone(),
+            profile_id: plan.profile.id.clone(),
+            key_id: plan.profile.key_id.clone().filter(|_| plan.profile.auth == AuthMethod::Key),
+            started_at: now_ms(),
+            ended_at: None,
+            ok: false,
+            message: None,
+            opened_in: None,
+        });
+        let started = AtomicBool::new(false);
+        let ready = |info: &ConnectionInfo| {
+            started.store(true, Ordering::Relaxed);
+            if let Some(e) = &entry {
+                self.record_start(e);
+            }
+            sink.event(Event::Connected { info: info.clone() });
+        };
+        let result = self.serve(&plan, &controls, input, &sink, ready).await;
+        let was_connected = started.load(Ordering::Relaxed);
+        let (event, trouble) = match result {
+            Ok(End::Exited(exit_status)) => (Event::Closed { exit_status, by_user: false }, None),
+            Ok(End::ByUser) => (Event::Closed { exit_status: None, by_user: true }, None),
+            Ok(End::Lost(why)) => {
+                let error = AppError::new(Code::ConnectionLost, why.clone()).hint("Reconnect when the network is back.");
+                (Event::Failed { error, was_connected }, Some(why))
+            }
             Err(error) => {
-                self.record_failure(entry, &error);
-                sink.event(Event::Failed { error, was_connected: false });
-                return;
+                if let (Some(e), false) = (&entry, was_connected) {
+                    self.record_failure(e.clone(), &error);
+                }
+                let why = error.message.clone();
+                (Event::Failed { error, was_connected }, Some(why))
             }
         };
-        let label = hops.last().map(|h| h.label.clone()).unwrap_or_default();
-        sink.event(Event::Stage { stage: Stage::OpeningShell, hop: hops.len(), hops: hops.len(), label });
-        let info = conn.info.clone();
-        let started = std::sync::atomic::AtomicBool::new(false);
-        let result = shell::run(&conn, &profile.advanced, &controls, input, &sink, || {
-            started.store(true, Ordering::Relaxed);
-            self.record_start(&entry);
-            sink.event(Event::Connected { info });
-        })
-        .await;
-        conn.close().await;
-        match result {
-            Ok(End::Exited(exit_status)) => {
-                self.record_end(&entry.id, None);
-                sink.event(Event::Closed { exit_status, by_user: false });
+        if let (Some(e), true) = (&entry, was_connected) {
+            self.record_end(&e.id, trouble);
+        }
+        sink.event(event);
+    }
+
+    /// A signed-in connection for this plan, with a session channel on it if one is needed.
+    async fn link(self: &Arc<Self>, plan: &Plan, channel: bool, ui: &Ui) -> Result<(Arc<Connection>, Option<Channel<Msg>>)> {
+        let key_id = plan.profile.key_id.clone().filter(|_| plan.profile.auth == AuthMethod::Key);
+        let identity = Identity { host_id: plan.host.id.clone(), profile_id: plan.profile.id.clone(), key_id };
+        let open = async |c: &Arc<Connection>| {
+            if !channel {
+                return Ok(None);
             }
-            Ok(End::ByUser) => {
-                self.record_end(&entry.id, None);
-                sink.event(Event::Closed { exit_status: None, by_user: true });
+            // Servers limit how many of these one connection may have, usually to ten.
+            match tokio::time::timeout(Duration::from_secs(10), c.target().channel_open_session()).await {
+                Ok(Ok(ch)) => Ok(Some(ch)),
+                _ => Err(AppError::new(Code::ChannelRefused, "Signed in, but the server refused to open a session.")
+                    .hint("This account may only be allowed to transfer files or forward ports.")),
             }
-            Ok(End::Lost(why)) => {
-                self.record_end(&entry.id, Some(why.clone()));
-                let error = AppError::new(Code::ConnectionLost, why).hint("Reconnect when the network is back.");
-                sink.event(Event::Failed { error, was_connected: true });
-            }
-            Err(error) => {
-                self.record_failure(entry, &error);
-                sink.event(Event::Failed { error, was_connected: false });
+        };
+        if plan.share {
+            let live: Vec<Arc<Connection>> = self.links.lock().unwrap().iter().filter_map(Weak::upgrade).filter(|c| c.identity == identity && !c.is_dead()).collect();
+            for c in live {
+                if let Ok(ch) = open(&c).await {
+                    return Ok((c, ch));
+                }
+                release(c).await;
             }
         }
+        self.allow_programs(&plan.hops).await?;
+        let mut conn = connect::connect(&plan.hops, &self.known, ui, &self.auth_context()).await?;
+        conn.identity = identity;
+        let conn = Arc::new(conn);
+        match open(&conn).await {
+            Ok(ch) => {
+                let mut links = self.links.lock().unwrap();
+                links.retain(|w| w.strong_count() > 0);
+                links.push(Arc::downgrade(&conn));
+                drop(links);
+                Ok((conn, ch))
+            }
+            Err(e) => {
+                conn.close().await;
+                Err(e)
+            }
+        }
+    }
+
+    async fn serve(
+        self: &Arc<Self>,
+        plan: &Plan,
+        controls: &Arc<Controls>,
+        input: mpsc::Receiver<Input>,
+        sink: &Arc<dyn Sink>,
+        ready: impl FnOnce(&ConnectionInfo),
+    ) -> Result<End> {
+        let ui = Ui::new(sink.clone(), self.prompts.clone(), controls.cancel.clone());
+        let wants_channel = !matches!(plan.purpose, Purpose::Forward { .. } | Purpose::Install { .. });
+        let (conn, channel) = tokio::select! {
+            r = self.link(plan, wants_channel, &ui) => r?,
+            () = controls.cancel.cancelled() => return Err(AppError::cancelled()),
+        };
+        *controls.link.lock().unwrap() = Arc::downgrade(&conn);
+        let label = plan.host.name.clone();
+        sink.event(Event::Stage { stage: Stage::OpeningShell, hop: plan.hops.len(), hops: plan.hops.len(), label });
+        let info = conn.info.clone();
+        let ready = || ready(&info);
+        let stop = &controls.cancel;
+        let result = match (&plan.purpose, channel) {
+            (Purpose::Forward { id }, _) => match self.forward(id) {
+                Ok(f) => forward::run(&conn, &f, stop, sink, ready).await,
+                Err(e) => Err(e),
+            },
+            (Purpose::Install { key_id, replaces }, _) => tokio::select! {
+                r = self.install(plan, &conn, key_id, replaces.as_deref(), &ui) => r.map(|()| End::Exited(Some(0))),
+                () = stop.cancelled() => Err(AppError::cancelled()),
+            },
+            (Purpose::Files, Some(ch)) => files::run(&conn, ch, &controls.files, stop, sink, ready).await,
+            (Purpose::Stats, Some(ch)) => stats::run(&conn, ch, stop, sink, ready).await,
+            (purpose, Some(ch)) => {
+                let advanced = &plan.profile.advanced;
+                if advanced.forward_agent && matches!(purpose, Purpose::Shell) {
+                    if let Some(socket) = &self.agent.socket {
+                        conn.offer_agent(socket.clone());
+                    }
+                }
+                let start = match purpose {
+                    Purpose::Container { id, logs: false } => containers::shell(id).map(Start::Terminal),
+                    Purpose::Container { id, logs: true } => containers::logs(id).map(Start::Terminal),
+                    Purpose::Run { command } => Ok(Start::Plain(command.clone())),
+                    _ => Ok(Start::Shell { tmux: advanced.tmux.then(|| tmux_name(plan.slot)) }),
+                };
+                match start {
+                    // Settings such as the startup command belong to the host's own shell.
+                    Ok(s @ Start::Shell { .. }) => shell::run(&conn, ch, s, advanced, controls, input, sink, ready).await,
+                    Ok(s) => shell::run(&conn, ch, s, &Advanced::default(), controls, input, sink, ready).await,
+                    Err(e) => Err(e),
+                }
+            }
+            (_, None) => Err(AppError::new(Code::Internal, "The session could not be opened.")),
+        };
+        release(conn).await;
+        result
+    }
+
+    /// Adds the key, signs in with it and nothing else, and only then relies on it.
+    async fn install(self: &Arc<Self>, plan: &Plan, conn: &Arc<Connection>, key_id: &str, replaces: Option<&str>, ui: &Ui) -> Result<()> {
+        let line = |id: &str| self.key(id).and_then(|k| keys::public_key(&k)).and_then(|p| keys::public_line(&p));
+        let new = line(key_id)?;
+        let old = replaces.map(line).transpose()?;
+        let added = install::add(conn, &new).await?;
+        let (host, profile) = self.choose(&plan.host.id, Some(&plan.profile.id), Some(key_id.to_string()))?;
+        let mut hops = self.route(&host, &profile, None)?;
+        if let Some(target) = hops.last_mut() {
+            target.only_key = true;
+        }
+        match connect::connect(&hops, &self.known, ui, &self.auth_context()).await {
+            Ok(c) => c.close().await,
+            Err(e) if e.code == Code::AuthFailed => {
+                return Err(AppError::new(Code::AuthFailed, "The key is on the server, but signing in with it did not work. Nothing else was changed.")
+                    .hint("The server may keep keys somewhere else, or not allow this kind of key."));
+            }
+            Err(e) => return Err(e),
+        }
+        self.edit_host(&host.id, |h| {
+            let p = h.profiles.iter_mut().find(|p| p.id == profile.id).ok_or_else(|| AppError::not_found("profile"))?;
+            (p.auth, p.key_id, h.updated_at) = (AuthMethod::Key, Some(key_id.to_string()), now_ms());
+            Ok(())
+        })?;
+        let removed = match &old {
+            Some(old) => install::remove(conn, old, &new).await?,
+            None => 0,
+        };
+        ui.sink.event(Event::Installed { added, removed });
+        self.platform.changed();
+        Ok(())
+    }
+
+    fn forward(&self, id: &str) -> Result<Forward> {
+        self.store.read(|db| db.forwards.iter().find(|f| f.id == id).cloned()).ok_or_else(|| AppError::not_found("port forward"))
+    }
+
+    /// The connection of an open session, to run something else on it.
+    pub fn connection(&self, session: &str) -> Result<Arc<Connection>> {
+        self.controls(session).and_then(|c| c.link.lock().unwrap().upgrade()).ok_or_else(|| AppError::not_found("session"))
+    }
+
+    pub fn session_files(&self, session: &str) -> Result<Arc<Files>> {
+        self.controls(session)
+            .and_then(|c| c.files.lock().unwrap().clone())
+            .ok_or_else(|| AppError::new(Code::ConnectionLost, "This file browser is no longer connected."))
     }
 
     /// Goes through the whole sign-in, then hangs up. Nothing is saved except a trusted host key.
@@ -699,7 +1057,10 @@ impl Core {
         }
         let (controls, _input) = self.register(&req.session_id, 80, 24)?;
         let ui = Ui::new(sink, self.prompts.clone(), controls.cancel.clone());
-        let result = connect::connect(&hops, &self.known, &ui, &self.auth_context()).await;
+        let result = match self.allow_programs(&hops).await {
+            Ok(()) => connect::connect(&hops, &self.known, &ui, &self.auth_context()).await,
+            Err(e) => Err(e),
+        };
         self.sessions.lock().unwrap().remove(&req.session_id);
         let conn = result?;
         let info = conn.info.clone();
@@ -867,6 +1228,8 @@ fn add_hops(db: &Database, h: &Host, p: &Profile, trail: &mut Vec<(String, Strin
                 saved_as: None,
                 has_saved_password: false,
                 given_password: None,
+                proxy_command: None,
+                only_key: false,
             }),
         }
     }
@@ -885,9 +1248,23 @@ fn add_hops(db: &Database, h: &Host, p: &Profile, trail: &mut Vec<(String, Strin
         saved_as: Some((h.id.clone(), p.id.clone())),
         has_saved_password: p.has_saved_password,
         given_password: None,
+        proxy_command: Some(p.proxy_command.clone()).filter(|c| !c.is_empty()),
+        only_key: false,
     });
     trail.pop();
     Ok(())
+}
+
+/// Hangs up if nobody else is using the connection.
+async fn release(conn: Arc<Connection>) {
+    if let Some(last) = Arc::into_inner(conn) {
+        last.close().await;
+    }
+}
+
+/// The first terminal on a host always gets the same name, so it finds its session again.
+fn tmux_name(slot: u16) -> String {
+    if slot < 2 { "patchbay".into() } else { format!("patchbay-{slot}") }
 }
 
 /// Wipes the plain copy once it has been handed on.

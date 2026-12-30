@@ -9,12 +9,14 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::containers;
 use crate::core::{Core, unlock_error};
 use crate::error::{AppError, Code, Result};
 use crate::files;
 use crate::keys;
 use crate::model::*;
 use crate::secrets::{Secret, passphrase_account};
+use crate::session::files::OnConflict;
 use crate::session::prompt::Answer;
 use crate::validate;
 
@@ -153,6 +155,83 @@ struct OpenExternal {
 }
 
 #[derive(Deserialize)]
+struct Switch {
+    on: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenTabs {
+    tabs: Vec<OpenTab>,
+}
+
+#[derive(Deserialize)]
+struct At {
+    id: String,
+    #[serde(default)]
+    path: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Rename {
+    id: String,
+    dir: String,
+    #[serde(default)]
+    from: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct Paths {
+    id: String,
+    paths: Vec<String>,
+    /// Ask where to put them, instead of the Downloads folder.
+    #[serde(default)]
+    choose: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Upload {
+    id: String,
+    dir: String,
+    /// From a drop, or from an earlier answer. Without one, a dialog opens.
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    folders: bool,
+    #[serde(default)]
+    on_conflict: OnConflict,
+}
+
+#[derive(Deserialize)]
+struct OfTransfer {
+    id: String,
+    transfer: String,
+}
+
+#[derive(Deserialize)]
+struct OnContainer {
+    id: String,
+    container: String,
+    action: containers::Action,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MakeBackup {
+    passphrase: Secret,
+    #[serde(default)]
+    with_passwords: bool,
+}
+
+#[derive(Deserialize)]
+struct RestoreBackup {
+    token: String,
+    passphrase: Secret,
+}
+
+#[derive(Deserialize)]
 struct AnswerPrompt {
     id: String,
     answer: Answer,
@@ -176,6 +255,8 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
         "first_import" => out(core.first_import()?),
         "save_settings" => {
             let mut s: Settings = args(a)?;
+            // These are changed by their own requests, which ask the owner first.
+            (s.touch_id, s.local_terminal) = core.store.read(|db| (db.settings.touch_id, db.settings.local_terminal));
             let t = &mut s.terminal;
             t.font_size = t.font_size.clamp(8.0, 32.0);
             t.line_height = t.line_height.clamp(1.0, 2.0);
@@ -327,7 +408,7 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
                 .and_then(|p| Path::new(p).file_name())
                 .map(|n| format!("{}.pub", n.to_string_lossy().trim_end_matches(".pub")))
                 .unwrap_or_else(|| "key.pub".into());
-            let Some(path) = core.platform.save_file(&suggested).await else { return Ok(Value::Null) };
+            let Some(path) = core.platform.save_file("Export public key", &suggested).await else { return Ok(Value::Null) };
             // The save dialog lets people pick an existing file. Never let that be a private key.
             if matches!(keys::inspect_private(&path), Ok(Some(_))) {
                 return Err(AppError::new(Code::FileExists, "That file is a private key, so it was not replaced."));
@@ -346,7 +427,7 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
             let private = k.private_path.clone().ok_or_else(|| AppError::new(Code::KeyMissing, "The private half of this key is not on this computer."))?;
             let pass = match r.passphrase.filter(|p| !p.is_empty()) {
                 Some(p) => Some(p),
-                None if k.has_saved_passphrase => core.secrets.get(&passphrase_account(&k.id))?,
+                None if k.has_saved_passphrase => core.saved_secret(&passphrase_account(&k.id)).await?,
                 None => None,
             };
             let path = tokio::task::spawn_blocking(move || keys::create_public_file(Path::new(&private), pass.as_deref().map(String::as_str)))
@@ -408,12 +489,186 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
         }
         "open_external" => {
             let r: OpenExternal = args(a)?;
-            out(core.open_external(&r.app, &r.host_id, r.profile_id.as_deref(), r.key_id)?)
+            out(core.open_external(&r.app, &r.host_id, r.profile_id.as_deref(), r.key_id).await?)
         }
         "answer_prompt" => {
             let r: AnswerPrompt = args(a)?;
             core.prompts.answer(&r.id, r.answer)?;
             Ok(Value::Null)
+        }
+
+        "save_open_tabs" => {
+            let r: OpenTabs = args(a)?;
+            if core.store.read(|db| db.open_tabs != r.tabs) {
+                core.store.write(|db| {
+                    db.open_tabs = r.tabs.into_iter().filter(|t| db.hosts.iter().any(|h| h.id == t.host_id)).take(40).collect();
+                    Ok(())
+                })?;
+            }
+            Ok(Value::Null)
+        }
+
+        // ---- files on a server ----
+        "files_list" => {
+            let r: At = args(a)?;
+            out(core.session_files(&r.id)?.list(r.path.as_deref()).await?)
+        }
+        "files_make_folder" => {
+            let r: Rename = args(a)?;
+            core.session_files(&r.id)?.make_folder(&r.dir, &r.name).await?;
+            Ok(Value::Null)
+        }
+        "files_rename" => {
+            let r: Rename = args(a)?;
+            core.session_files(&r.id)?.rename(&r.dir, &r.from, &r.name).await?;
+            Ok(Value::Null)
+        }
+        "files_delete" => {
+            let r: Paths = args(a)?;
+            out(core.session_files(&r.id)?.delete(&r.paths).await?)
+        }
+        "files_download" => {
+            let r: Paths = args(a)?;
+            let files = core.session_files(&r.id)?;
+            let into = if r.choose {
+                let Some(d) = core.platform.pick_folder().await else { return Ok(Value::Null) };
+                d
+            } else {
+                core.paths.home.join("Downloads")
+            };
+            out(files.download(r.paths, into)?)
+        }
+        "files_upload" => {
+            let r: Upload = args(a)?;
+            let files = core.session_files(&r.id)?;
+            let token = match r.token {
+                Some(t) => t,
+                None => {
+                    let picked = core.platform.pick_files(r.folders).await;
+                    if picked.is_empty() {
+                        return Ok(Value::Null);
+                    }
+                    core.choose_files(picked).0
+                }
+            };
+            let paths = core.chosen.lock().unwrap().get(&token).cloned().ok_or_else(|| AppError::invalid("Choose the files again."))?;
+            if r.on_conflict == OnConflict::Ask {
+                let taken = files.conflicts(&paths, &r.dir).await?;
+                if !taken.is_empty() {
+                    return out(json!({ "token": token, "conflicts": taken }));
+                }
+            }
+            core.chosen.lock().unwrap().remove(&token);
+            out(json!({ "transfer": files.upload(paths, r.dir, r.on_conflict)? }))
+        }
+        "files_cancel" => {
+            let r: OfTransfer = args(a)?;
+            core.session_files(&r.id)?.cancel(&r.transfer);
+            Ok(Value::Null)
+        }
+        "files_reveal" => {
+            let r: OfTransfer = args(a)?;
+            let path = core.session_files(&r.id)?.place(&r.transfer).filter(|p| p.exists()).ok_or_else(|| AppError::not_found("download"))?;
+            core.platform.reveal(&path)?;
+            Ok(Value::Null)
+        }
+        "files_edit" => {
+            let r: At = args(a)?;
+            let path = r.path.ok_or_else(|| AppError::invalid("Choose a file."))?;
+            let local = core.session_files(&r.id)?.edit(&path, &core.edit_dir()).await?;
+            core.platform.edit_text(&local)?;
+            Ok(Value::Null)
+        }
+
+        // ---- containers ----
+        "containers" => out(containers::list(&*core.connection(&args::<Id>(a)?.id)?).await?),
+        "container_action" => {
+            let r: OnContainer = args(a)?;
+            containers::act(&*core.connection(&r.id)?, &r.container, r.action).await?;
+            Ok(Value::Null)
+        }
+
+        // ---- ports and saved commands ----
+        "save_forward" => {
+            let mut f: Forward = args(a)?;
+            validate::forward(&mut f)?;
+            f.from_config = false;
+            core.store.write(|db| {
+                if !db.hosts.iter().any(|h| h.id == f.host_id) {
+                    return Err(AppError::not_found("host"));
+                }
+                match db.forwards.iter_mut().find(|x| x.id == f.id) {
+                    Some(x) => *x = f.clone(),
+                    None => {
+                        f.id = new_id();
+                        db.forwards.push(f.clone());
+                    }
+                }
+                out(f)
+            })
+        }
+        "delete_forward" => {
+            let id = args::<Id>(a)?.id;
+            core.store.write(|db| {
+                db.forwards.retain(|f| f.id != id);
+                Ok(Value::Null)
+            })
+        }
+        "save_command" => {
+            let mut c: SavedCommand = args(a)?;
+            validate::command(&mut c)?;
+            core.store.write(|db| {
+                match db.commands.iter_mut().find(|x| x.id == c.id) {
+                    Some(x) => *x = c.clone(),
+                    None => {
+                        c.id = new_id();
+                        db.commands.push(c.clone());
+                    }
+                }
+                out(c)
+            })
+        }
+        "delete_command" => {
+            let id = args::<Id>(a)?.id;
+            core.store.write(|db| {
+                db.commands.retain(|c| c.id != id);
+                Ok(Value::Null)
+            })
+        }
+
+        // ---- protection ----
+        "set_touch_id" => {
+            core.set_touch_id(args::<Switch>(a)?.on).await?;
+            Ok(Value::Null)
+        }
+        "set_local_terminal" => {
+            core.set_local_terminal(args::<Switch>(a)?.on).await?;
+            Ok(Value::Null)
+        }
+        "forget_program" => {
+            let command = args::<Text>(a)?.text;
+            core.store.write(|db| {
+                db.approved_programs.retain(|p| *p != command);
+                Ok(Value::Null)
+            })
+        }
+        "make_backup" => {
+            let r: MakeBackup = args(a)?;
+            out(core.make_backup(r.passphrase, r.with_passwords).await?.map(|p| p.display().to_string()))
+        }
+        "pick_backup" => match core.platform.pick_backup().await {
+            Some(p) => {
+                let (token, names) = core.choose_files(vec![p]);
+                out(json!({ "token": token, "name": names.first() }))
+            }
+            None => Ok(Value::Null),
+        },
+        "restore_backup" => {
+            let r: RestoreBackup = args(a)?;
+            let path = core.chosen.lock().unwrap().get(&r.token).and_then(|p| p.first().cloned()).ok_or_else(|| AppError::invalid("Choose the backup again."))?;
+            let done = core.restore_backup(&path, r.passphrase).await?;
+            core.chosen.lock().unwrap().remove(&r.token);
+            out(done)
         }
 
         // ---- system ----
@@ -436,6 +691,14 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
 }
 
 impl Core {
+    /// Remembers files the user chose or dropped. The UI gets a token and their names only.
+    pub fn choose_files(&self, paths: Vec<std::path::PathBuf>) -> (String, Vec<String>) {
+        let names = paths.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
+        let token = new_id();
+        self.chosen.lock().unwrap().insert(token.clone(), paths);
+        (token, names)
+    }
+
     /// Describes a key file the user picked or dropped, and remembers its path under a token.
     pub fn prepare_import(&self, path: &Path) -> Result<keys::ImportCandidate> {
         let records = self.store.read(|db| db.keys.clone());

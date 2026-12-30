@@ -3,6 +3,8 @@
 //! [`rpc::call`] and [`Core::open_session`].
 
 pub mod agent;
+pub mod backup;
+pub mod containers;
 pub mod core;
 pub mod error;
 pub mod external;

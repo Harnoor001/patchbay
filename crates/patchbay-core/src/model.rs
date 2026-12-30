@@ -43,6 +43,10 @@ pub struct Advanced {
     /// Typed into the shell once it is open.
     pub startup_command: String,
     pub env: Vec<EnvVar>,
+    /// Run the shell inside tmux on the server, so it survives a lost connection.
+    pub tmux: bool,
+    /// Let the server ask this computer's agent to sign.
+    pub forward_agent: bool,
 }
 
 impl Default for Advanced {
@@ -53,6 +57,8 @@ impl Default for Advanced {
             term: "xterm-256color".into(),
             startup_command: String::new(),
             env: Vec::new(),
+            tmux: false,
+            forward_agent: false,
         }
     }
 }
@@ -80,6 +86,9 @@ pub struct Profile {
     pub key_id: Option<String>,
     #[serde(default)]
     pub jumps: Vec<Jump>,
+    /// A program on this computer that carries the connection, as in `ProxyCommand`.
+    #[serde(default)]
+    pub proxy_command: String,
     #[serde(default)]
     pub advanced: Advanced,
     #[serde(default)]
@@ -156,6 +165,56 @@ pub struct Workspace {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub enum ForwardKind {
+    /// A port on this computer that leads to a place the server can reach.
+    #[default]
+    Local,
+    /// A port on the server that leads to a place this computer can reach.
+    Remote,
+    /// A SOCKS proxy on this computer that goes out from the server.
+    Dynamic,
+}
+
+/// A saved port forward. The listening end is always on the loopback address.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Forward {
+    #[serde(default)]
+    pub id: String,
+    pub host_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub kind: ForwardKind,
+    pub listen_port: u16,
+    #[serde(default)]
+    pub target_host: String,
+    #[serde(default)]
+    pub target_port: u16,
+    /// Read from ~/.ssh/config, so a later import may replace it.
+    #[serde(default)]
+    pub from_config: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedCommand {
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    pub command: String,
+}
+
+/// A session to open again the next time the app starts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenTab {
+    pub host_id: String,
+    pub profile_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub enum KeyOrigin {
     #[default]
     Discovered,
@@ -208,6 +267,8 @@ pub struct TerminalSettings {
     pub scrollback: u32,
     /// "app" follows the app theme, otherwise "dark" or "light".
     pub theme: String,
+    /// Which set of colours: the app's own, or a well-known scheme.
+    pub palette: String,
     pub copy_on_select: bool,
     pub option_as_meta: bool,
 }
@@ -222,6 +283,7 @@ impl Default for TerminalSettings {
             cursor_blink: true,
             scrollback: 10_000,
             theme: "app".into(),
+            palette: "patchbay".into(),
             copy_on_select: false,
             option_as_meta: true,
         }
@@ -237,6 +299,15 @@ pub struct Settings {
     /// "builtin", or the id of another terminal app to open connections in.
     pub open_in: String,
     pub watch_ssh_config: bool,
+    /// Connect again by itself after the network drops.
+    pub auto_reconnect: bool,
+    pub restore_tabs: bool,
+    /// Ask for Touch ID or the login password before a saved secret is used.
+    pub touch_id: bool,
+    /// Terminals on this computer. Off until agreed to in a system dialog.
+    pub local_terminal: bool,
+    /// "ask", "on" or "off": whether to look for a new version once a day.
+    pub updates: String,
 }
 
 impl Default for Settings {
@@ -247,11 +318,16 @@ impl Default for Settings {
             confirm_close: true,
             open_in: "builtin".into(),
             watch_ssh_config: true,
+            auto_reconnect: true,
+            restore_tabs: false,
+            touch_id: false,
+            local_terminal: false,
+            updates: "ask".into(),
         }
     }
 }
 
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -265,6 +341,11 @@ pub struct Database {
     /// Aliases the user chose not to import.
     pub ignored_aliases: Vec<String>,
     pub first_import_done: bool,
+    pub forwards: Vec<Forward>,
+    pub commands: Vec<SavedCommand>,
+    /// `ProxyCommand` programs the user has agreed to run on this computer.
+    pub approved_programs: Vec<String>,
+    pub open_tabs: Vec<OpenTab>,
 }
 
 impl Default for Database {
@@ -278,6 +359,10 @@ impl Default for Database {
             history: vec![],
             ignored_aliases: vec![],
             first_import_done: false,
+            forwards: vec![],
+            commands: vec![],
+            approved_programs: vec![],
+            open_tabs: vec![],
         }
     }
 }

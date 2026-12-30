@@ -16,10 +16,12 @@ pub struct Store {
 
 fn parse(path: &Path) -> std::result::Result<Database, String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let db: Database = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let mut db: Database = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     if db.version > SCHEMA_VERSION {
         return Err(format!("it was written by a newer version of Patchbay (format {})", db.version));
     }
+    // Every addition so far has a default, so older files need nothing but the new number.
+    db.version = SCHEMA_VERSION;
     Ok(db)
 }
 
