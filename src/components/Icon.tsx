@@ -1,6 +1,7 @@
 import {
-  ArrowDownToLine, Check, ChevronDown, ChevronRight, CircleAlert, Copy, CornerDownLeft, Download, Ellipsis, Eye, EyeOff, FileKey, Folder, FolderPlus,
-  KeyRound, ListFilter, Lock, Pencil, Pin, PinOff, Plus, Radar, RotateCw, Search, Share, Trash2, TriangleAlert, Unplug, X, ExternalLink, CopyPlus, FolderSearch, Terminal, UserKey,
+  ArrowDownToLine, ArrowUp, Box, Check, ChevronDown, ChevronRight, CircleAlert, Copy, CornerDownLeft, Download, Ellipsis, Eye, EyeOff, FileKey, Folder, FolderPlus,
+  KeyRound, ListFilter, Lock, Pencil, Pin, PinOff, Plus, Radar, RotateCw, Search, Share, Trash2, TriangleAlert, Unplug, X, ExternalLink, CopyPlus, FolderSearch, Terminal, UserKey, Columns2, File, Gauge, Globe,
+  House, Keyboard, Laptop, Play, Rows2, ScrollText, Square, Upload,
 } from "lucide-react";
 import type { ReactNode } from "react";
 
@@ -9,9 +10,11 @@ const lucide = {
   more: Ellipsis, eye: Eye, eyeOff: EyeOff, fileKey: FileKey, folder: Folder, folderPlus: FolderPlus, key: KeyRound, filter: ListFilter, lock: Lock,
   edit: Pencil, pin: Pin, unpin: PinOff, plus: Plus, probe: Radar, reload: RotateCw, search: Search, share: Share, trash: Trash2, warn: TriangleAlert,
   unplug: Unplug, close: X, external: ExternalLink, duplicate: CopyPlus, reveal: FolderSearch, terminal: Terminal, agent: UserKey,
+  up: ArrowUp, box: Box, splitRight: Columns2, splitDown: Rows2, file: File, gauge: Gauge, globe: Globe, home: House, keyboard: Keyboard, laptop: Laptop, play: Play, log: ScrollText,
+  stop: Square, upload: Upload,
 };
 
-// The five places in the app, drawn from its own parts: sockets, cords and panels.
+// The places in the app, drawn from its own parts: sockets, cords and panels.
 const own: Record<string, ReactNode> = {
   overview: (
     <>
@@ -41,6 +44,20 @@ const own: Record<string, ReactNode> = {
       <path d="m7 9.5 3 2.7-3 2.7M12.6 15.2H17" />
     </>
   ),
+  ports: (
+    <>
+      <path d="M12 3v4.6M12 16.4V21" />
+      <circle cx="12" cy="12" r="3.6" />
+      <circle cx="12" cy="12" r="0.9" fill="currentColor" stroke="none" />
+      <path d="M2.5 12h5.9M15.6 12h5.9" />
+    </>
+  ),
+  commands: (
+    <>
+      <path d="M4 6.5h8.5M4 12h5.5M4 17.5h8.5" />
+      <path d="m15 8.6 5.4 3.4-5.4 3.4z" />
+    </>
+  ),
   settings: (
     <>
       <path d="M4 7.5h7.4M16.6 7.5H20M4 16.5h3.4M12.6 16.5H20" />
@@ -50,7 +67,7 @@ const own: Record<string, ReactNode> = {
   ),
 };
 
-export type IconName = keyof typeof lucide | "overview" | "hosts" | "keys" | "sessions" | "settings";
+export type IconName = keyof typeof lucide | "overview" | "hosts" | "keys" | "sessions" | "ports" | "commands" | "settings";
 
 export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
   if (name in own) {

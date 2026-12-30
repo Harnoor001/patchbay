@@ -1,0 +1,21 @@
+#!/bin/bash
+# Runs every engine test at once, against the throwaway server from sshd/up.sh. About 20 seconds
+# once built. Set KEYCHAIN=1 to include the test that writes to the real login keychain.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+cargo test -q -p patchbay-core --no-run || exit 1
+OUT="$(mktemp -d)"; trap 'rm -rf "$OUT"' EXIT
+one() {
+  local bin; bin="$(ls -t "$PWD"/target/debug/deps/"$1"-* | grep -v '\.d$' | head -1)"
+  (cd crates/patchbay-core && "$bin" "${@:2}") > "$OUT/$1" 2>&1 || touch "$OUT/failed"
+}
+one patchbay_core & one keys & one config_import &
+one features --include-ignored & one live --ignored &
+[ -z "${KEYCHAIN:-}" ] || one keychain --ignored &
+wait
+for f in "$OUT"/*; do
+  [ "$f" = "$OUT/failed" ] && continue
+  echo "$(basename "$f"): $(grep 'test result' "$f")"
+  grep -A8 'panicked' "$f"
+done
+[ ! -e "$OUT/failed" ]

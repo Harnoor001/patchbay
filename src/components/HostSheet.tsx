@@ -9,11 +9,11 @@ import { PromptCard, STAGES } from "./Connecting";
 import { Icon } from "./Icon";
 import { Jack } from "./Jack";
 import { ask } from "./Overlays";
-import { Button, Dialog, Field, IconButton, MenuButton, SecretInput, Segmented, cx } from "./ui";
+import { Button, Dialog, Field, IconButton, MenuButton, SecretInput, Segmented, Check, cx } from "./ui";
 
 const newProfile = (username: string, keyId: string | null): Profile => ({
-  id: uid(), name: "Direct", hostname: "", port: 22, username, auth: keyId ? "key" : "password", keyId, jumps: [], hasSavedPassword: false,
-  advanced: { connectTimeoutSecs: 15, keepaliveSecs: 30, term: "xterm-256color", startupCommand: "", env: [] },
+  id: uid(), name: "Direct", hostname: "", port: 22, username, auth: keyId ? "key" : "password", keyId, jumps: [], proxyCommand: "", hasSavedPassword: false,
+  advanced: { connectTimeoutSecs: 15, keepaliveSecs: 30, term: "xterm-256color", startupCommand: "", env: [], tmux: false, forwardAgent: false },
 });
 
 type Test = { state: "running"; id: string; stage: string; prompt: { id: string; question: Question } | null } | { state: "ok"; info: ConnectionInfo } | { state: "failed"; error: AppError };
@@ -40,7 +40,8 @@ function Form({ original, startOn }: { original: Host | null; startOn?: string }
   const [error, setError] = useState<AppError | null>(null);
   const [busy, setBusy] = useState(false);
   const [test, setTest] = useState<Test | null>(null);
-  const [more, setMore] = useState(false);
+  // Settings that change how it connects should not be out of sight.
+  const [more, setMore] = useState(() => !!original?.profiles.some((x) => x.proxyCommand));
   const before = useRef(JSON.stringify(host));
   const p = host.profiles.find((x) => x.id === on) ?? host.profiles[0];
   const suggestions = useMemo(() => allTags(snap.hosts).filter((t) => !host.tags.includes(t)), [snap.hosts, host.tags]);
@@ -222,15 +223,32 @@ function Form({ original, startOn }: { original: Host | null; startOn?: string }
                 )}
               </Field>
             )}
-            <Jumps p={p} others={others} onChange={(jumps) => editProfile({ jumps })} />
+            {!p.proxyCommand && <Jumps p={p} others={others} onChange={(jumps) => editProfile({ jumps })} />}
+            <div className="field-wide checks">
+              <Check checked={p.advanced.tmux} onChange={(tmux) => editAdvanced({ tmux })}>
+                Keep programs running when I disconnect
+                <small>Each terminal stays open in tmux on the server, and is there again next time.</small>
+              </Check>
+            </div>
             <div className="field-wide">
               <button type="button" className="disclosure" aria-expanded={more} onClick={() => setMore(!more)}><Icon name={more ? "down" : "right"} size={14} /> Advanced</button>
             </div>
             {more && (
               <>
-                <Field label="Run after connecting" hint="Typed into the shell for you, for example: cd /data && tmux attach" wide>{(id, d) => <input id={id} aria-describedby={d} className="input mono" value={p.advanced.startupCommand} spellCheck={false} onChange={(e) => editAdvanced({ startupCommand: e.target.value })} />}</Field>
+                <Field label="Run after connecting" hint="Typed into the shell for you, for example: cd /data && ls" wide>{(id, d) => <input id={id} aria-describedby={d} className="input mono" value={p.advanced.startupCommand} spellCheck={false} onChange={(e) => editAdvanced({ startupCommand: e.target.value })} />}</Field>
                 <Field label="Give up connecting after (seconds)">{(id) => <input id={id} type="number" min={3} max={120} className="input" value={p.advanced.connectTimeoutSecs} onChange={(e) => editAdvanced({ connectTimeoutSecs: Number(e.target.value) })} />}</Field>
                 <Field label="Keep-alive every (seconds)" hint="0 turns it off">{(id, d) => <input id={id} aria-describedby={d} type="number" min={0} max={3600} className="input" value={p.advanced.keepaliveSecs} onChange={(e) => editAdvanced({ keepaliveSecs: Number(e.target.value) })} />}</Field>
+                <div className="field-wide checks">
+                  <Check checked={p.advanced.forwardAgent} onChange={(forwardAgent) => editAdvanced({ forwardAgent })}>
+                    Lend my SSH agent to this server
+                    <small>Lets you go on to other servers from there. Anyone in charge of this server could use your keys while you are connected, so switch it on only where you trust them.</small>
+                  </Check>
+                </div>
+                {!p.jumps.length && (
+                  <Field label="Proxy command" hint="Runs on this Mac to reach the server, such as cloudflared. You are asked before it runs the first time. %h and %p stand for the address and port." wide>
+                    {(id, d) => <input id={id} aria-describedby={d} className="input mono" value={p.proxyCommand} placeholder="cloudflared access ssh --hostname %h" spellCheck={false} onChange={(e) => editProfile({ proxyCommand: e.target.value })} />}
+                  </Field>
+                )}
                 <Field label="Terminal type" wide>{(id) => <input id={id} className="input mono" value={p.advanced.term} spellCheck={false} onChange={(e) => editAdvanced({ term: e.target.value })} />}</Field>
                 <div className="field field-wide">
                   <span className="label">Environment variables</span>

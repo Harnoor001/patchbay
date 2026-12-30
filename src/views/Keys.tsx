@@ -2,10 +2,11 @@ import { useEffect, useState } from "react";
 import { Icon } from "../components/Icon";
 import { CORD_NAMES, Jack, cordColor } from "../components/Jack";
 import { ask } from "../components/Overlays";
-import { Button, Check, CopyButton, Dialog, Field, SecretInput, Segmented, cx } from "../components/ui";
+import { Button, Check, CopyButton, Dialog, Field, MenuButton, SecretInput, Segmented, cx } from "../components/ui";
 import { date, list, plural } from "../lib/format";
-import { hostsUsing } from "../lib/hosts";
+import { byUse, hostsUsing } from "../lib/hosts";
 import { asError, ipc } from "../lib/ipc";
+import { advice } from "../lib/keyAdvice";
 import { attempt, get, refresh, set, tidy, toast, useStore } from "../lib/store";
 import type { ImportCandidate, Key } from "../lib/types";
 
@@ -25,6 +26,8 @@ function problems(k: Key): string[] {
   if (k.privatePath && !k.hasPrivate) out.push("Private file missing");
   else if (!k.hasPrivate) out.push("Public half only");
   if (k.tooOpen) out.push("Readable by others");
+  const a = advice(k);
+  if (a?.weak) out.push(a.short);
   if (k.mismatched) out.push("Halves do not match");
   if (k.hasPrivate && !k.hasPublic) out.push("No .pub file");
   return out;
@@ -98,6 +101,7 @@ function Detail({ k }: { k: Key }) {
   const [form, setForm] = useState<"line" | "block">("line");
   const [unlock, setUnlock] = useState<"agent" | "public" | null>(null);
   const used = hostsUsing(k.id, snap.hosts);
+  const old = advice(k);
   const dirty = name !== k.name || description !== k.description;
 
   useEffect(() => {
@@ -135,6 +139,14 @@ function Detail({ k }: { k: Key }) {
         <input className="title-input" aria-label="Key name" value={name} maxLength={80} onChange={(e) => setName(e.target.value)} onBlur={() => dirty && name.trim() && void edit({})} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
         <input className="description-input" aria-label="Description" placeholder="Add a description, such as Lab H100" value={description} maxLength={300} onChange={(e) => setDescription(e.target.value)} onBlur={() => dirty && name.trim() && void edit({})} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
       </div>
+
+      {old && (
+        <div className={cx("notice", old.weak && "notice-warn")}>
+          <Icon name={old.weak ? "warn" : "alert"} />
+          <p>{old.long}</p>
+          {used.length > 0 && <button type="button" className="link" onClick={() => set({ replacing: k.id })}>Replace it</button>}
+        </div>
+      )}
 
       <dl className="facts">
         <div><dt>File</dt><dd><code>{tidy(k.privatePath ?? k.publicPath)}</code></dd></div>
@@ -182,6 +194,18 @@ function Detail({ k }: { k: Key }) {
                   Share
                 </Button>
               )}
+              {(k.hasPrivate || k.inAgent) && snap.hosts.length > 0 && (
+                <MenuButton
+                  className="btn btn-plain"
+                  label="Put on a server"
+                  items={() => [
+                    { heading: `Put ${k.name} on` },
+                    ...[...snap.hosts].sort(byUse).map((h) => ({ label: h.name, icon: "hosts" as const, run: () => set({ installing: { hostId: h.id, profileId: h.defaultProfileId, keyId: k.id } }) })),
+                  ]}
+                >
+                  <Icon name="upload" /> Put on a server
+                </MenuButton>
+              )}
               {!k.hasPublic && k.hasPrivate && <Button icon="fileKey" onClick={() => void withPassphrase("public")}>Create .pub file</Button>}
             </div>
             {k.mismatched && <p className="warn">The .pub file beside this key belongs to a different key. This is the right one, read from the private key.</p>}
@@ -219,7 +243,7 @@ function Detail({ k }: { k: Key }) {
       </section>
 
       <section className="half">
-        <header><h2>Used by</h2></header>
+        <header className="half-row"><h2>Used by</h2>{used.length > 0 && !old && <Button small tone="ghost" onClick={() => set({ replacing: k.id })}>Replace this key&hellip;</Button>}</header>
         {used.length ? (
           <ul className="used">
             {used.map(({ host, profiles }) => (
@@ -318,7 +342,7 @@ function Generate() {
       const id = await ipc.call<string>("generate_key", { fileName, kind, bits, comment, passphrase: pass || null, savePassphrase: save, name: name.trim() || fileName, description });
       await refresh();
       set({ keyDialog: null, selectedKey: id, view: "keys" });
-      toast(`Made ${name.trim() || fileName}. Copy its public key to a server to use it.`);
+      toast(`Made ${name.trim() || fileName}. Put it on a server to use it.`);
     } catch (e) {
       const { message, hint } = asError(e);
       setError([message, hint].filter(Boolean).join(" "));

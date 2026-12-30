@@ -119,13 +119,17 @@ export async function app(browser, base, name, { home = scratch(), theme = "ligh
       await sleep(260);
       await page.screenshot({ path: join(shots, `${n}.png`) });
     },
-    screen: () => page.evaluate(() => window.terminalText()),
+    screen: (n) => page.evaluate((n) => window.terminalText(n), n),
+    /** Asks the engine directly, for things a headless browser cannot do. */
+    engine: (name, args = {}) => page.evaluate(([n, a]) => window.engine(n, a), [name, args]),
+    /** Files let go over the window. */
+    drop: (...paths) => a.engine("test_drop", { paths }),
     type: async (t) => {
       await page.keyboard.type(t);
       await page.keyboard.press("Enter");
     },
     sees: (text, ms = 5000) => until(async () => (await a.screen()).includes(text), `terminal shows "${text}"`, ms, a),
-    state: (t) => page.locator(".status-state", { hasText: t }).waitFor(),
+    state: (t) => page.locator(".status-state", { hasText: new RegExp(`^${t}`) }).waitFor(),
   };
   apps.set(name, a);
   return a;

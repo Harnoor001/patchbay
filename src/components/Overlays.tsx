@@ -4,7 +4,7 @@ import { dismissToast, set, useStore } from "../lib/store";
 import { connectHost } from "../terminal/sessions";
 import { Icon } from "./Icon";
 import { Jack } from "./Jack";
-import { type Confirmation, Confirm, Dialog, IconButton } from "./ui";
+import { type Confirmation, Confirm, Dialog, IconButton, cx } from "./ui";
 
 const useConfirm = create<{ c: Confirmation | null }>(() => ({ c: null }));
 
@@ -57,6 +57,8 @@ function PickKey() {
 
 function Toasts() {
   const toasts = useStore((s) => s.toasts);
+  // The newest lines of a terminal, and what to do when it ends, are at the bottom.
+  const top = useStore((s) => s.view === "sessions");
   const ref = useRef<HTMLDivElement>(null);
   const newest = toasts.at(-1)?.id;
   // A modal dialog covers everything else, so each new message is lifted above it again.
@@ -66,7 +68,7 @@ function Toasts() {
     ref.current.showPopover();
   }, [newest]);
   return (
-    <div className="toasts" ref={ref} popover="manual" role="status" aria-live="polite">
+    <div className={cx("toasts", top && "toasts-top")} ref={ref} popover="manual" role="status" aria-live="polite">
       {toasts.map((t) => (
         <div key={t.id} className={`toast toast-${t.tone}`}>
           {t.tone === "error" && <Icon name="alert" />}

@@ -1,12 +1,12 @@
 import { useState } from "react";
 import { Icon } from "../components/Icon";
 import { Jack } from "../components/Jack";
-import { Button, Check, Field, Segmented } from "../components/ui";
-import { plural } from "../lib/format";
-import { ipc } from "../lib/ipc";
-import { attempt, refresh, saveSettings, toast, useStore } from "../lib/store";
+import { Button, Check, Dialog, Field, IconButton, SecretInput, Segmented } from "../components/ui";
+import { list, plural } from "../lib/format";
+import { asError, ipc } from "../lib/ipc";
+import { type Release, attempt, refresh, saveSettings, toast, useStore } from "../lib/store";
 import type { TerminalSettings } from "../lib/types";
-import { TERMINAL_THEMES } from "../terminal/themes";
+import { PALETTES, terminalColours } from "../terminal/themes";
 import { terminalTheme } from "../terminal/sessions";
 import { restoreKey } from "./Keys";
 
@@ -17,7 +17,7 @@ export function Settings() {
   const s = snap.settings;
   const t = s.terminal;
   const edit = (c: Partial<TerminalSettings>) => saveSettings((x) => ({ ...x, terminal: { ...x.terminal, ...c } }));
-  const colours = TERMINAL_THEMES[terminalTheme(t)];
+  const colours = terminalColours(t.palette, terminalTheme(t));
   const hidden = snap.keys.filter((k) => k.hidden);
   const [custom, setCustom] = useState(!FONTS.includes(t.fontFamily));
 
@@ -64,17 +64,24 @@ export function Settings() {
           <Field label="Line height">{(id) => <select id={id} className="input" value={t.lineHeight} onChange={(e) => edit({ lineHeight: Number(e.target.value) })}>{[1, 1.1, 1.2, 1.25, 1.35, 1.5].map((n) => <option key={n}>{n}</option>)}</select>}</Field>
           <Field label="Lines kept in scrollback">{(id) => <select id={id} className="input" value={t.scrollback} onChange={(e) => edit({ scrollback: Number(e.target.value) })}>{[1000, 5000, 10000, 50000, 100000].map((n) => <option key={n} value={n}>{n.toLocaleString("en-GB")}</option>)}</select>}</Field>
           <Field label="Cursor">{() => <Segmented label="Cursor" value={t.cursorStyle} onChange={(cursorStyle) => edit({ cursorStyle })} options={[{ value: "block", label: "Block" }, { value: "bar", label: "Bar" }, { value: "underline", label: "Underline" }]} />}</Field>
-          <Field label="Colours">{() => <Segmented label="Terminal colours" value={t.theme} onChange={(theme) => edit({ theme })} options={[{ value: "app", label: "Match app" }, { value: "dark", label: "Dark" }, { value: "light", label: "Light" }]} />}</Field>
+          <Field label="Colours">{(id) => <select id={id} className="input" value={PALETTES.some((p) => p.id === t.palette) ? t.palette : "patchbay"} onChange={(e) => edit({ palette: e.target.value })}>{PALETTES.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>}</Field>
+          <Field label="Light or dark">{() => <Segmented label="Light or dark terminal" value={t.theme} onChange={(theme) => edit({ theme })} options={[{ value: "app", label: "Match app" }, { value: "dark", label: "Dark" }, { value: "light", label: "Light" }]} />}</Field>
         </div>
         <div className="checks">
           <Check checked={t.cursorBlink} onChange={(cursorBlink) => edit({ cursorBlink })}>Blink the cursor</Check>
           <Check checked={t.copyOnSelect} onChange={(copyOnSelect) => edit({ copyOnSelect })}>Copy text as soon as it is selected</Check>
           <Check checked={t.optionAsMeta} onChange={(optionAsMeta) => edit({ optionAsMeta })}>Use Option as the Meta key</Check>
+          <Check checked={s.autoReconnect} onChange={(autoReconnect) => saveSettings((x) => ({ ...x, autoReconnect }))}>Reconnect by itself when the network drops</Check>
+          <Check checked={s.restoreTabs} onChange={(restoreTabs) => saveSettings((x) => ({ ...x, restoreTabs }))}>Bring back my tabs when Patchbay opens</Check>
           <Check checked={s.confirmClose} onChange={(confirmClose) => saveSettings((x) => ({ ...x, confirmClose }))}>Ask before closing a connected session</Check>
         </div>
       </section>
 
+      <Protection />
+
       <ConfigImport />
+
+      <Backup />
 
       {hidden.length > 0 && (
         <section>
@@ -91,14 +98,158 @@ export function Settings() {
       <section>
         <h2>Privacy</h2>
         <ul className="plain">
-          <li>Private keys stay in their files and are only read to sign in.</li>
+          <li>Private keys stay in their files and are only read to sign in. Uploads leave them out.</li>
           <li>Passwords and passphrases you choose to save go to Keychain, never to Patchbay&rsquo;s own files.</li>
           <li>Trusted servers are kept in ~/.ssh/known_hosts, shared with ssh.</li>
-          <li>Patchbay connects only to the servers you ask it to. It has no account, sync or analytics.</li>
+          <li>Patchbay connects only to the servers you ask it to, and to GitHub if you let it look for new versions. It has no account, sync or analytics.</li>
         </ul>
-        <p className="muted">Patchbay {snap.version}</p>
       </section>
+
+      <Updates />
     </div>
+  );
+}
+
+function Updates() {
+  const snap = useStore((x) => x.snap)!;
+  const [busy, setBusy] = useState(false);
+  const [found, setFound] = useState<Release | null | undefined>(undefined);
+  const look = async () => {
+    setBusy(true);
+    const r = await attempt(ipc.call<Release | null>("check_updates"));
+    setBusy(false);
+    setFound(r.ok ? r.value : undefined);
+  };
+  return (
+    <section>
+      <h2>Patchbay {snap.version}</h2>
+      <p className="muted" role="status">
+        {found ? <>Version {found.version} is out. <button type="button" className="link" onClick={() => void attempt(ipc.call("open_url", { text: found.url }))}>See it on GitHub</button></> : found === null ? "This is the newest version." : "GitHub is asked for the version number of the newest release. Nothing about you or your servers is sent."}
+      </p>
+      <div className="row"><Button icon="reload" busy={busy} onClick={() => void look()}>Look for a new version</Button></div>
+      <div className="checks"><Check checked={snap.settings.updates === "on"} onChange={(on) => saveSettings((x) => ({ ...x, updates: on ? "on" : "off" }))}>Look once a day and tell me</Check></div>
+    </section>
+  );
+}
+
+/** Switches that matter if someone else is at the keyboard. Each one is agreed to in a system dialog. */
+function Protection() {
+  const { settings: s, canTouchId, approvedPrograms } = useStore((x) => x.snap)!;
+  const [busy, setBusy] = useState(false);
+  const change = async (name: string, on: boolean) => {
+    setBusy(true);
+    await attempt(ipc.call(name, { on }));
+    await refresh();
+    setBusy(false);
+  };
+  return (
+    <section>
+      <h2>Protection</h2>
+      <div className="checks">
+        {canTouchId && (
+          <Check checked={s.touchId} disabled={busy} onChange={(on) => void change("set_touch_id", on)}>
+            Ask for Touch ID before using a saved password or passphrase
+            <small>Once every five minutes. Without a sensor, your Mac asks for your login password.</small>
+          </Check>
+        )}
+        <Check checked={s.localTerminal} disabled={busy} onChange={(on) => void change("set_local_terminal", on)}>Allow terminals on this Mac</Check>
+      </div>
+      {approvedPrograms.length > 0 && (
+        <>
+          <p className="muted">Proxy commands you have allowed to run on this Mac:</p>
+          <ul className="pick-list approved">
+            {approvedPrograms.map((p) => (
+              <li key={p} className="pick-row"><code className="grow">{p}</code><IconButton icon="close" size={14} label={`Ask again before running ${p}`} onClick={() => void attempt(ipc.call("forget_program", { text: p })).then(() => refresh())} /></li>
+            ))}
+          </ul>
+        </>
+      )}
+    </section>
+  );
+}
+
+const SHORTEST = 10;
+
+function Backup() {
+  const [open, setOpen] = useState<"make" | { token: string; name: string } | null>(null);
+  const pick = async () => {
+    const r = await attempt(ipc.call<{ token: string; name: string } | null>("pick_backup"));
+    if (r.ok && r.value) setOpen(r.value);
+  };
+  return (
+    <section>
+      <h2>Backup</h2>
+      <p className="muted">One encrypted file with your hosts, ports, commands and settings, to keep safe or move to another Mac. Private keys are never in it.</p>
+      <div className="row">
+        <Button icon="download" onClick={() => setOpen("make")}>Make a backup</Button>
+        <Button icon="import" onClick={() => void pick()}>Restore from a backup</Button>
+      </div>
+      {open === "make" ? <MakeBackup onClose={() => setOpen(null)} /> : open && <Restore {...open} onClose={() => setOpen(null)} />}
+    </section>
+  );
+}
+
+function MakeBackup({ onClose }: { onClose: () => void }) {
+  const [pass, setPass] = useState("");
+  const [again, setAgain] = useState("");
+  const [passwords, setPasswords] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const ready = pass.length >= SHORTEST && pass === again && !busy;
+  const go = async () => {
+    setBusy(true);
+    const r = await attempt(ipc.call<string | null>("make_backup", { passphrase: pass, withPasswords: passwords }));
+    setBusy(false);
+    if (!r.ok || !r.value) return;
+    toast(`Saved ${r.value.split("/").at(-1)}.`);
+    onClose();
+  };
+  return (
+    <Dialog title="Make a backup" onClose={onClose} busy={busy} footer={<><Button onClick={onClose}>Cancel</Button><Button tone="primary" busy={busy} disabled={!ready} onClick={go}>Choose where to save</Button></>}>
+      <form className="form" onSubmit={(e) => { e.preventDefault(); if (ready) void go(); }}>
+        <Field label="Passphrase" hint={`At least ${SHORTEST} characters. Without it, nobody can open the backup, and that includes you.`} wide>{(id, d) => <SecretInput id={id} describedBy={d} value={pass} onChange={setPass} autoFocus />}</Field>
+        <Field label="Repeat passphrase" error={again && pass !== again ? "The two passphrases differ." : null} wide>{(id, d) => <SecretInput id={id} describedBy={d} value={again} onChange={setAgain} />}</Field>
+        <div className="field-wide"><Check checked={passwords} onChange={setPasswords}>Include the passwords I saved in Keychain</Check></div>
+        <button type="submit" hidden />
+      </form>
+    </Dialog>
+  );
+}
+
+function Restore({ token, name, onClose }: { token: string; name: string; onClose: () => void }) {
+  const [pass, setPass] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<{ hosts: number; kept: number; commands: number; passwords: number; missingKeys: string[] } | null>(null);
+  const go = async () => {
+    setBusy(true);
+    try {
+      setDone(await ipc.call("restore_backup", { token, passphrase: pass }));
+      await refresh();
+    } catch (e) {
+      setError([asError(e).message, asError(e).hint].filter(Boolean).join(" "));
+      setPass("");
+    }
+    setBusy(false);
+  };
+  if (done) {
+    const added = ([[done.hosts, "host"], [done.commands, "command"], [done.passwords, "password"]] as const).filter(([n]) => n).map(([n, what]) => plural(n, what));
+    return (
+      <Dialog title="Backup restored" onClose={onClose} footer={<Button tone="primary" onClick={onClose}>Done</Button>}>
+        <div className="prose">
+          <p>{added.length ? `Added ${list(added)}.` : "There was nothing new in it."}{done.kept > 0 && ` ${plural(done.kept, "host")} you already had ${done.kept === 1 ? "was" : "were"} left alone.`}</p>
+          {done.missingKeys.length > 0 && <p>{done.missingKeys.length === 1 ? "This key is" : "These keys are"} not on this Mac, because a backup never holds keys: <strong>{list(done.missingKeys)}</strong>. Copy the files over yourself, or choose other keys for those hosts.</p>}
+        </div>
+      </Dialog>
+    );
+  }
+  return (
+    <Dialog title={`Restore ${name}`} onClose={onClose} busy={busy} footer={<><Button onClick={onClose}>Cancel</Button><Button tone="primary" busy={busy} disabled={!pass} onClick={go}>Restore</Button></>}>
+      <form className="form" onSubmit={(e) => { e.preventDefault(); if (pass && !busy) void go(); }}>
+        <p className="field-wide muted">Hosts you already have are left as they are.</p>
+        <Field label="Passphrase of the backup" error={error} wide>{(id, d) => <SecretInput id={id} describedBy={d} value={pass} onChange={(v) => { setPass(v); setError(null); }} autoFocus />}</Field>
+        <button type="submit" hidden />
+      </form>
+    </Dialog>
   );
 }
 

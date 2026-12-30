@@ -1,5 +1,5 @@
-// Terminals live outside React. A tab keeps its terminal, and its scrollback, when the user
-// looks at another page and when the connection is made again.
+// Connections and their terminals live outside React. A pane keeps its terminal, and its
+// scrollback, when the user looks at another page and when the connection is made again.
 
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
@@ -8,21 +8,28 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import { asError, ipc } from "../lib/ipc";
-import { type Tab, attempt, get, set, toast, toastError, uid } from "../lib/store";
-import type { SessionEvent, TerminalSettings } from "../lib/types";
-import { TERMINAL_THEMES } from "./themes";
+import { type Layout, panes, resize, split, without } from "../lib/layout";
+import { Meter, placeOf, turn, waitAfter } from "../lib/link";
+import { type Group, type PaneKind, type Tab, attempt, get, set, toast, toastError, uid, useStore } from "../lib/store";
+import { isReport } from "../lib/text";
+import type { Purpose, SessionEvent, TerminalSettings } from "../lib/types";
+import { terminalColours } from "./themes";
 
 export const DEFAULT_FONT = "Commit Mono";
 const isMac = navigator.platform.startsWith("Mac");
 
+const find = (id: string) => get().tabs.find((t) => t.id === id);
 const patch = (id: string, change: Partial<Tab> | ((t: Tab) => Partial<Tab>)) =>
   set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, ...(typeof change === "function" ? change(t) : change) } : t)) }));
+
+export const isTerminal = (t: { pane: PaneKind }) => t.pane.kind !== "files" && t.pane.kind !== "server";
 
 export function terminalTheme(s: TerminalSettings): "dark" | "light" {
   if (s.theme !== "app") return s.theme;
   return get().look;
 }
 
+const colours = (s: TerminalSettings) => terminalColours(s.palette, terminalTheme(s));
 const fontStack = (s: TerminalSettings) => `${s.fontFamily ? `"${s.fontFamily.replace(/"/g, "")}", ` : ""}"${DEFAULT_FONT}", Menlo, monospace`;
 
 /** Sends keystrokes in order: one request at a time, joining whatever is typed meanwhile. */
@@ -47,35 +54,155 @@ class Writer {
   }
 }
 
-/** Reports drawn output back, so the engine can hold a flood at the server. */
-class Meter {
-  private total = 0;
+function purposeOf(p: PaneKind): Purpose {
+  if (p.kind === "container") return { kind: "container", id: p.id, logs: p.logs };
+  return { kind: p.kind === "server" ? "stats" : p.kind };
+}
+
+/** The connection of one pane. */
+export class Link {
+  /** The engine's id. New for every connection attempt. */
+  live: string | null = null;
+  private signedIn: (() => void) | null = null;
   private timer = 0;
-  constructor(private id: string) {}
-  drawn(n: number) {
-    this.total += n;
-    if (this.total > 128 * 1024) this.flush();
-    else this.timer ||= window.setTimeout(() => this.flush(), 60);
+
+  constructor(readonly tabId: string) {}
+
+  protected size() {
+    return { cols: 80, rows: 24 };
   }
-  private flush() {
+  protected starting(_id: string) {}
+  protected data(_bytes: Uint8Array, _id: string) {}
+  protected connected(_id: string) {}
+  protected ended() {}
+  protected said(_text: string) {}
+
+  /** Connects a pane that is on screen for the first time. */
+  wake() {
+    if (!this.live) void this.connect();
+  }
+
+  async connect(change: { keyId?: string } = {}, auto = false) {
+    const tab = find(this.tabId);
+    if (!tab || (this.live && tab.state !== "ended")) return;
     clearTimeout(this.timer);
-    this.timer = 0;
-    if (this.total) void ipc.call("drawn", { id: this.id, bytes: this.total }).catch(() => {});
-    this.total = 0;
+    const id = uid();
+    this.live = id;
+    this.starting(id);
+    patch(this.tabId, (t) => ({
+      ...change, state: "connecting", stage: null, prompts: [], banner: null, info: null, error: null, exitStatus: null, byUser: false, resting: false, since: Date.now(),
+      // While it reconnects by itself, whatever was on screen stays there.
+      opened: auto && t.opened, again: auto && t.again ? { tries: t.again.tries, at: 0 } : null,
+    }));
+    const keyId = change.keyId ?? tab.keyId;
+    const local = tab.pane.kind === "local";
+    if (!local) {
+      const done = await turn(placeOf({ ...tab, keyId }));
+      // The pane may have been closed, or stopped, while another one was signing in.
+      if (this.live !== id) return done();
+      this.signedIn = done;
+    }
+    try {
+      await ipc.openSession(
+        { sessionId: id, ...(local ? {} : { hostId: tab.hostId, profileId: tab.profileId, keyId }), purpose: purposeOf(tab.pane), share: true, slot: tab.slot, ...this.size() },
+        (e) => this.live === id && this.on(e, id),
+        (b) => this.live === id && this.data(b, id),
+      );
+    } catch (e) {
+      this.settle();
+      patch(this.tabId, { state: "ended", error: asError(e), again: null });
+    }
+  }
+
+  private settle() {
+    this.signedIn?.();
+    this.signedIn = null;
+  }
+
+  private on(e: SessionEvent, id: string) {
+    switch (e.type) {
+      case "stage":
+        return patch(this.tabId, { stage: e });
+      case "prompt":
+        return patch(this.tabId, (t) => ({ prompts: [...t.prompts, { id: e.id, question: e.question }] }));
+      case "promptClosed":
+        return patch(this.tabId, (t) => ({ prompts: t.prompts.filter((p) => p.id !== e.id) }));
+      case "banner":
+        this.said(e.text);
+        return patch(this.tabId, { banner: e.text });
+      case "notice":
+        return toast(e.message);
+      case "transfer":
+        return set((s) => {
+          // Saving the same file again replaces the line about the last time.
+          const old = (s.transfers[this.tabId] ?? []).filter((t) => t.id === e.transfer.id || t.name !== e.transfer.name || t.state !== "done" || !t.upload);
+          const list = old.some((t) => t.id === e.transfer.id) ? old.map((t) => (t.id === e.transfer.id ? e.transfer : t)) : [...old, e.transfer];
+          return { transfers: { ...s.transfers, [this.tabId]: list } };
+        });
+      case "stats":
+        return set((s) => ({ stats: { ...s.stats, [this.tabId]: [...(s.stats[this.tabId] ?? []).slice(-59), e.stats] } }));
+      case "connected":
+        this.settle();
+        patch(this.tabId, { state: "connected", info: e.info, opened: true, since: Date.now(), prompts: [], again: null });
+        return this.connected(id);
+      case "closed":
+        this.settle();
+        this.ended();
+        return patch(this.tabId, { state: "ended", exitStatus: e.exitStatus, byUser: e.byUser, prompts: [], again: null });
+      case "failed": {
+        this.settle();
+        this.ended();
+        const tab = find(this.tabId);
+        const tries = tab?.again?.tries ?? 0;
+        const wait = tab && (e.wasConnected || tab.again) && get().snap?.settings.autoReconnect ? waitAfter(e.error, tries) : null;
+        patch(this.tabId, (t) => ({
+          state: "ended", error: e.error, opened: e.wasConnected || t.opened, prompts: [],
+          again: wait === null ? null : { tries: tries + 1, at: Date.now() + wait * 1000 },
+        }));
+        if (wait !== null) this.timer = window.setTimeout(() => void this.connect({}, true), wait * 1000);
+      }
+    }
+  }
+
+  /** Stops waiting for the next try, or makes it now. */
+  retry(now: boolean) {
+    clearTimeout(this.timer);
+    if (now) void this.connect({}, true);
+    else patch(this.tabId, { again: null });
+  }
+
+  disconnect() {
+    clearTimeout(this.timer);
+    if (this.live && !this.signedIn && find(this.tabId)?.state === "connecting" && find(this.tabId)?.pane.kind !== "local") {
+      // Still waiting for its turn, so the engine does not know about it yet.
+      this.live = null;
+      return patch(this.tabId, { state: "ended", byUser: true, error: { code: "cancelled", message: "Cancelled." }, again: null });
+    }
+    if (this.live) void ipc.call("close_session", { id: this.live }).catch(() => {});
+    patch(this.tabId, { again: null });
+  }
+
+  dispose() {
+    this.disconnect();
+    this.settle();
+    this.live = null;
   }
 }
 
-export class Session {
+/** A pane with a terminal in it. */
+export class Session extends Link {
   readonly term: Terminal;
   readonly search = new SearchAddon();
   private fitter = new FitAddon();
   private webgl: WebglAddon | null = null;
   private el: HTMLElement | null = null;
-  /** The engine's id. New for every connection attempt. */
-  private live: string | null = null;
   private writer: Writer | null = null;
+  private meter: Meter | null = null;
+  /** A program ran here, and may have left the terminal in an odd mode. */
+  private used = false;
 
-  constructor(readonly tabId: string) {
+  constructor(tabId: string) {
+    super(tabId);
     const s = get().snap!.settings.terminal;
     this.term = new Terminal({
       allowProposedApi: true,
@@ -87,7 +214,7 @@ export class Session {
       cursorInactiveStyle: "outline",
       scrollback: s.scrollback,
       macOptionIsMeta: s.optionAsMeta,
-      theme: TERMINAL_THEMES[terminalTheme(s)],
+      theme: colours(s),
       minimumContrastRatio: 3,
       linkHandler: { activate: (e, url) => this.openLink(e, url) },
     });
@@ -96,7 +223,7 @@ export class Session {
     this.term.loadAddon(new Unicode11Addon());
     this.term.unicode.activeVersion = "11";
     this.term.loadAddon(new WebLinksAddon((e, url) => this.openLink(e, url)));
-    this.term.onData((d) => void this.writer?.send(d));
+    this.term.onData((d) => this.typed(d));
     // Only the oldest mouse protocol uses this. Current programs send plain text reports instead.
     this.term.onBinary((d) => void this.writer?.send(d));
     this.term.onResize(({ cols, rows }) => {
@@ -107,8 +234,7 @@ export class Session {
       if (text && get().snap?.settings.terminal.copyOnSelect) void ipc.call("copy_text", { text }).catch(() => {});
     });
     this.term.attachCustomKeyEventHandler((e) => {
-      const tab = get().tabs.find((t) => t.id === tabId);
-      if (tab?.state === "ended") {
+      if (find(tabId)?.state === "ended") {
         if (e.type === "keydown" && e.key === "Enter" && !e.metaKey && !e.ctrlKey) void this.connect();
         return false;
       }
@@ -131,16 +257,65 @@ export class Session {
     else toast(`Hold ${isMac ? "\u2318" : "Ctrl"} and click to open the link.`);
   }
 
+  /** What the user types goes to every terminal in the tab, if they asked for that. */
+  private typed(d: string) {
+    const group = get().groups.find((g) => g.id === find(this.tabId)?.group);
+    // Each terminal answers for itself when a program asks it something.
+    if (!group?.typeInAll || isReport(d)) return this.send(d);
+    for (const id of panes(group.layout)) links.get(id) instanceof Session && (links.get(id) as Session).send(d);
+  }
+
+  send(d: string) {
+    void this.writer?.send(d);
+  }
+
+  protected override size() {
+    return { cols: this.term.cols, rows: this.term.rows };
+  }
+
+  protected override starting(id: string) {
+    this.writer = null;
+    this.meter = new Meter(id);
+    if (!this.used) return;
+    this.used = false;
+    // Leave full-screen programs, mouse reporting and odd modes behind, but keep the scrollback.
+    // The first code also moves the cursor back, so it is only right if one was really open.
+    const full = this.term.buffer.active.type === "alternate" ? "\x1b[?1049l" : "";
+    this.term.write(`${full}\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[!p\x1b[0m\r\n`);
+  }
+
+  protected override data(b: Uint8Array) {
+    const { meter } = this;
+    this.term.write(b, () => meter?.drawn(b.length));
+    const tab = find(this.tabId);
+    if (tab && !tab.unread && (get().view !== "sessions" || tab.group !== activeGroup()?.id)) patch(this.tabId, { unread: true });
+  }
+
+  protected override said(text: string) {
+    // Shown while signing in, then kept at the top of the scrollback as ssh does.
+    this.term.write(`\x1b[2m${text.replace(/\n/g, "\r\n")}\x1b[0m\r\n`);
+  }
+
+  protected override connected(id: string) {
+    this.writer = new Writer(id);
+    this.used = true;
+    if (get().activeTab === this.tabId && get().view === "sessions" && !document.querySelector("dialog[open]")) this.term.focus();
+  }
+
+  protected override ended() {
+    this.writer = null;
+  }
+
   mount(el: HTMLElement) {
     if (this.el === el) return;
     this.el = el;
     if (this.term.element) el.appendChild(this.term.element);
     else this.term.open(el);
     this.fit();
-    if (!this.live) void this.connect();
+    this.wake();
   }
 
-  /** Only the terminal on screen gets a GPU context, because browsers allow just a few. */
+  /** Only terminals on screen get a GPU context, because browsers allow just a few. */
   show(visible: boolean) {
     if (visible && !this.webgl) {
       try {
@@ -174,79 +349,13 @@ export class Session {
       cursorBlink: s.cursorBlink,
       scrollback: s.scrollback,
       macOptionIsMeta: s.optionAsMeta,
-      theme: TERMINAL_THEMES[terminalTheme(s)],
+      theme: colours(s),
     });
     this.fit();
   }
 
-  async connect(change: { keyId?: string } = {}) {
-    const tab = get().tabs.find((t) => t.id === this.tabId);
-    if (!tab || (this.live && tab.state !== "ended")) return;
-    if (tab.opened) {
-      // Leave full-screen programs, mouse reporting and odd modes behind, but keep the scrollback.
-      // The first code also moves the cursor back, so it is only right if one was really open.
-      const full = this.term.buffer.active.type === "alternate" ? "\x1b[?1049l" : "";
-      this.term.write(`${full}\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[!p\x1b[0m\r\n`);
-    }
-    const id = uid();
-    this.live = id;
-    this.writer = null;
-    const meter = new Meter(id);
-    patch(this.tabId, {
-      ...change, state: "connecting", stage: null, prompts: [], banner: null, info: null, error: null, opened: false, exitStatus: null, byUser: false, since: Date.now(),
-    });
-    try {
-      await ipc.openSession(
-        { sessionId: id, hostId: tab.hostId, profileId: tab.profileId, keyId: change.keyId ?? tab.keyId, cols: this.term.cols, rows: this.term.rows },
-        (e) => this.live === id && this.on(e, id),
-        (b) => {
-          if (this.live !== id) return;
-          this.term.write(b, () => meter.drawn(b.length));
-          if (get().activeTab !== this.tabId || get().view !== "sessions") {
-            if (!get().tabs.find((t) => t.id === this.tabId)?.unread) patch(this.tabId, { unread: true });
-          }
-        },
-      );
-    } catch (e) {
-      patch(this.tabId, { state: "ended", error: asError(e) });
-    }
-  }
-
-  private on(e: SessionEvent, id: string) {
-    switch (e.type) {
-      case "stage":
-        return patch(this.tabId, { stage: e });
-      case "prompt":
-        return patch(this.tabId, (t) => ({ prompts: [...t.prompts, { id: e.id, question: e.question }] }));
-      case "promptClosed":
-        return patch(this.tabId, (t) => ({ prompts: t.prompts.filter((p) => p.id !== e.id) }));
-      case "banner":
-        // Shown while signing in, then kept at the top of the scrollback as ssh does.
-        this.term.write(`\x1b[2m${e.text.replace(/\n/g, "\r\n")}\x1b[0m\r\n`);
-        return patch(this.tabId, { banner: e.text });
-      case "notice":
-        return toast(e.message);
-      case "connected":
-        this.writer = new Writer(id);
-        patch(this.tabId, { state: "connected", info: e.info, opened: true, since: Date.now(), prompts: [] });
-        if (get().activeTab === this.tabId && get().view === "sessions") this.term.focus();
-        return;
-      case "closed":
-        this.writer = null;
-        return patch(this.tabId, { state: "ended", exitStatus: e.exitStatus, byUser: e.byUser, prompts: [] });
-      case "failed":
-        this.writer = null;
-        return patch(this.tabId, { state: "ended", error: e.error, opened: e.wasConnected, prompts: [] });
-    }
-  }
-
-  disconnect() {
-    if (this.live) void ipc.call("close_session", { id: this.live }).catch(() => {});
-  }
-
-  dispose() {
-    this.disconnect();
-    this.live = null;
+  override dispose() {
+    super.dispose();
     this.webgl?.dispose();
     this.term.dispose();
   }
@@ -257,6 +366,12 @@ export class Session {
     this.term.focus();
   }
 
+  /** Puts text on the command line as if pasted, for the user to look at and send. */
+  insert(text: string) {
+    this.term.paste(text);
+    this.term.focus();
+  }
+
   copy() {
     const text = this.term.getSelection();
     if (text) void attempt(ipc.call("copy_text", { text }));
@@ -264,15 +379,100 @@ export class Session {
   }
 }
 
-const sessions = new Map<string, Session>();
+const links = new Map<string, Link>();
 
-export function session(tabId: string): Session {
-  let s = sessions.get(tabId);
-  if (!s) sessions.set(tabId, (s = new Session(tabId)));
-  return s;
+export function link(tabId: string): Link {
+  let l = links.get(tabId);
+  if (!l) {
+    const tab = find(tabId);
+    links.set(tabId, (l = tab && !isTerminal(tab) ? new Link(tabId) : new Session(tabId)));
+  }
+  return l;
 }
 
-export const eachSession = (f: (s: Session) => void) => sessions.forEach(f);
+/** The terminal of a pane that has one. */
+export const session = (tabId: string) => link(tabId) as Session;
+
+export const eachSession = (f: (s: Session) => void) => links.forEach((l) => l instanceof Session && f(l));
+
+// The network is back, or the lid is open again: no need to wait out the clock.
+addEventListener("online", () => {
+  for (const t of get().tabs) if (t.again?.at) links.get(t.id)?.retry(true);
+});
+
+// ---- panes and tabs --------------------------------------------------------------------------
+
+export const activeGroup = (): Group | undefined => {
+  const { groups, activeTab } = get();
+  const group = activeTab && find(activeTab)?.group;
+  return groups.find((g) => g.id === group);
+};
+
+export interface NewPane {
+  pane: PaneKind;
+  hostId?: string;
+  profileId?: string;
+  keyId?: string;
+}
+
+/** Terminals on one host each keep their own tmux session, and get the same one back. */
+function freeSlot(hostId: string) {
+  const used = new Set(get().tabs.filter((t) => t.hostId === hostId && t.pane.kind === "shell").map((t) => t.slot));
+  let n = 1;
+  while (used.has(n)) n++;
+  return n;
+}
+
+const newTab = (p: NewPane, group: string): Tab => ({
+  id: uid(), group, pane: p.pane, hostId: p.hostId ?? "", profileId: p.profileId ?? "", keyId: p.keyId, slot: p.pane.kind === "shell" ? freeSlot(p.hostId ?? "") : 0,
+  state: "connecting", stage: null, prompts: [], banner: null, info: null, error: null, opened: false, exitStatus: null, byUser: false, since: Date.now(), unread: false,
+  resting: false, again: null,
+});
+
+/** Opens a pane in a tab of its own, or next to another one. */
+export function openPane(p: NewPane, next?: { to: string; dir: "row" | "column"; at?: number }): string {
+  const beside = next && find(next.to);
+  const tab = newTab(p, beside ? beside.group : uid());
+  set((s) => ({
+    tabs: [...s.tabs, tab],
+    groups: beside
+      ? s.groups.map((g) => (g.id === beside.group ? { ...g, layout: split(g.layout, beside.id, tab.id, next.dir, next.at), front: tab.id } : g))
+      : [...s.groups, { id: tab.group, layout: tab.id, typeInAll: false, front: tab.id }],
+    activeTab: tab.id, view: "sessions", palette: false,
+  }));
+  return tab.id;
+}
+
+const MOST_PANES = 8;
+
+/** Another of the same beside the current pane. It shares the connection, so nothing is asked again. */
+export function splitPane(dir: "row" | "column") {
+  const tab = find(get().activeTab ?? "");
+  const group = activeGroup();
+  if (!tab || !group || get().view !== "sessions") return;
+  if (panes(group.layout).length >= MOST_PANES) return toast("This tab is full. Open another one instead.");
+  const pane: PaneKind = tab.pane.kind === "server" ? { kind: "shell" } : tab.pane;
+  openPane({ ...tab, pane }, { to: tab.id, dir });
+}
+
+/** Shows files or status beside the current terminal, or puts them away again. */
+export function togglePane(kind: "files" | "server") {
+  const tab = find(get().activeTab ?? "");
+  if (!tab || get().view !== "sessions") return;
+  if (!tab.hostId) return toast("This terminal is on your own computer. Open one on a host first.");
+  const there = get().tabs.find((t) => t.group === tab.group && t.hostId === tab.hostId && t.pane.kind === kind);
+  if (there) return closeTab(there.id);
+  openPane({ ...tab, pane: { kind } }, { to: tab.id, dir: "row", at: 0.6 });
+}
+
+export function resizePanes(group: string, path: string, at: number) {
+  set((s) => ({ groups: s.groups.map((g) => (g.id === group ? { ...g, layout: resize(g.layout, path, at) } : g)) }));
+}
+
+export function typeInAll(on?: boolean) {
+  const g = activeGroup();
+  if (g) set((s) => ({ groups: s.groups.map((x) => (x.id === g.id ? { ...x, typeInAll: on ?? !x.typeInAll } : x)) }));
+}
 
 export interface ConnectOptions {
   profileId?: string;
@@ -299,49 +499,127 @@ export async function connectHost(hostId: string, o: ConnectOptions = {}) {
     }
     return;
   }
-  const open = tabs.find((t) => t.hostId === hostId && t.profileId === profileId && t.state !== "ended" && !o.keyId);
+  const same = tabs.filter((t) => t.pane.kind === "shell" && t.hostId === hostId && t.profileId === profileId);
+  const open = same.find((t) => (t.state !== "ended" || t.resting || t.again) && !o.keyId);
   if (open && !o.another) return showTab(open.id);
-  const tab: Tab = {
-    id: uid(), hostId, profileId, keyId: o.keyId, state: "connecting", stage: null, prompts: [], banner: null, info: null, error: null,
-    opened: false, exitStatus: null, byUser: false, since: Date.now(), unread: false,
-  };
   // An ended tab for the same host has served its purpose.
-  const stale = tabs.find((t) => t.hostId === hostId && t.profileId === profileId && t.state === "ended" && !t.opened);
+  const stale = same.find((t) => t.state === "ended" && !t.opened && !t.resting);
   if (stale) closeTab(stale.id);
-  set((s) => ({ tabs: [...s.tabs, tab], activeTab: tab.id, view: "sessions", palette: false }));
+  openPane({ pane: { kind: "shell" }, hostId, profileId, keyId: o.keyId });
 }
 
+/** Files or status in a tab of their own, or the one that is already open. */
+export function openFor(hostId: string, kind: "files" | "server") {
+  const host = get().snap?.hosts.find((h) => h.id === hostId);
+  if (!host) return;
+  const there = get().tabs.find((t) => t.pane.kind === kind && t.hostId === hostId && t.state !== "ended");
+  if (there) return showTab(there.id);
+  openPane({ pane: { kind }, hostId, profileId: host.defaultProfileId });
+}
+
+export const openLocal = () => openPane({ pane: { kind: "local" } });
+
 export function showTab(id: string) {
-  set((s) => ({ activeTab: id, view: "sessions", palette: false, tabs: s.tabs.map((t) => (t.id === id ? { ...t, unread: false } : t)) }));
-  requestAnimationFrame(() => {
-    if (get().tabs.find((t) => t.id === id)?.state !== "connecting") sessions.get(id)?.term.focus();
-  });
+  const group = find(id)?.group;
+  set((s) => ({
+    activeTab: id, view: "sessions", palette: false,
+    groups: s.groups.map((g) => (g.id === group ? { ...g, front: id } : g)),
+    tabs: s.tabs.map((t) => (t.group === group && t.unread ? { ...t, unread: false } : t)),
+  }));
+  const focus = () => {
+    const t = find(id);
+    if (t && get().activeTab === id && t.state !== "connecting" && isTerminal(t) && !document.querySelector("dialog[open]")) (links.get(id) as Session | undefined)?.term.focus();
+  };
+  // At once for a pane that is on screen, so the next letter does not land in the old one.
+  focus();
+  requestAnimationFrame(focus);
+}
+
+/** Notes which pane the user is in, without moving the keyboard. */
+export function focusPane(id: string) {
+  const tab = find(id);
+  if (tab && get().activeTab !== id) set((s) => ({ activeTab: id, groups: s.groups.map((g) => (g.id === tab.group ? { ...g, front: id } : g)) }));
 }
 
 export function closeTab(id: string) {
-  sessions.get(id)?.dispose();
-  sessions.delete(id);
+  links.get(id)?.dispose();
+  links.delete(id);
   set((s) => {
-    const i = s.tabs.findIndex((t) => t.id === id);
+    const gone = s.tabs.find((t) => t.id === id);
+    const at = s.groups.findIndex((g) => g.id === gone?.group);
+    if (!gone || at < 0) return s;
     const tabs = s.tabs.filter((t) => t.id !== id);
-    const activeTab = s.activeTab === id ? (tabs[Math.min(i, tabs.length - 1)]?.id ?? null) : s.activeTab;
-    return { tabs, activeTab };
+    const order = panes(s.groups[at].layout);
+    const layout = without(s.groups[at].layout, id);
+    const i = order.indexOf(id);
+    const next = order[i + 1] ?? order[i - 1];
+    const groups: Group[] = layout ? s.groups.map((g, n) => (n === at ? { ...g, layout, front: g.front === id ? next : g.front, typeInAll: g.typeInAll && order.length > 2 } : g)) : s.groups.filter((_, n) => n !== at);
+    const drop = <T>(r: Record<string, T>) => Object.fromEntries(Object.entries(r).filter(([k]) => k !== id));
+    return {
+      tabs, groups, transfers: drop(s.transfers), stats: drop(s.stats),
+      activeTab: s.activeTab !== id ? s.activeTab : layout ? next : (groups[Math.min(at, groups.length - 1)]?.front ?? null),
+    };
   });
+  const { activeTab, view } = get();
+  if (activeTab && view === "sessions") showTab(activeTab);
 }
 
 export function stepTab(by: number) {
-  const { tabs, activeTab } = get();
-  if (!tabs.length) return;
-  const i = tabs.findIndex((t) => t.id === activeTab);
-  showTab(tabs[(i + by + tabs.length) % tabs.length].id);
+  const { groups } = get();
+  if (!groups.length) return;
+  const i = groups.findIndex((g) => g.id === activeGroup()?.id);
+  showTab(groups[(i + by + groups.length) % groups.length].front);
 }
+
+export function stepPane(by: number) {
+  const g = activeGroup();
+  if (!g) return;
+  const order = panes(g.layout);
+  showTab(order[(order.indexOf(get().activeTab!) + by + order.length) % order.length]);
+}
+
+// ---- the tabs from last time -----------------------------------------------------------------
+
+/** Remembers which hosts are open, and brings them back without connecting to all of them at once. */
+export function keepTabs() {
+  const { snap } = get();
+  if (snap?.settings.restoreTabs && snap.openTabs.length) {
+    const tabs: Tab[] = [];
+    for (const o of snap.openTabs) {
+      if (!snap.hosts.some((h) => h.id === o.hostId && h.profiles.some((p) => p.id === o.profileId))) continue;
+      const t = newTab({ pane: { kind: "shell" }, ...o }, uid());
+      tabs.push({ ...t, slot: tabs.filter((x) => x.hostId === o.hostId).length + 1, state: "ended", resting: true });
+    }
+    if (tabs.length) set({ tabs, groups: tabs.map((t) => ({ id: t.group, layout: t.id as Layout, typeInAll: false, front: t.id })), activeTab: tabs[0].id, view: "sessions" });
+  }
+  let saved = "";
+  let timer = 0;
+  useTabs(() => {
+    if (!get().snap?.settings.restoreTabs) return;
+    const list = get().tabs.filter((t) => t.pane.kind === "shell" && !t.keyId).map(({ hostId, profileId }) => ({ hostId, profileId }));
+    const now = JSON.stringify(list);
+    if (now === saved) return;
+    saved = now;
+    clearTimeout(timer);
+    timer = window.setTimeout(() => void ipc.call("save_open_tabs", { tabs: list }).catch(() => {}), 400);
+  });
+}
+
+const useTabs = (f: () => void) => {
+  f();
+  useStore.subscribe(f);
+};
 
 // Lets the end-to-end tests read the screen, which is drawn on a canvas. Not in real builds.
 if (import.meta.env.MODE !== "production") {
   Object.assign(window, {
-    terminalText: () => {
-      const b = sessions.get(get().activeTab ?? "")?.term.buffer.active;
-      return b ? Array.from({ length: b.length }, (_, i) => b.getLine(i)?.translateToString(true) ?? "").join("\n") : "";
+    terminalText: (n?: number) => {
+      const g = activeGroup();
+      const id = n === undefined ? get().activeTab : g && panes(g.layout)[n];
+      const l = links.get(id ?? "");
+      if (!(l instanceof Session)) return "";
+      const b = l.term.buffer.active;
+      return Array.from({ length: b.length }, (_, i) => b.getLine(i)?.translateToString(true) ?? "").join("\n");
     },
   });
 }

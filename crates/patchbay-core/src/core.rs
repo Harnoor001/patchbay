@@ -92,6 +92,10 @@ pub trait Platform: Send + Sync {
     fn can_share(&self) -> bool;
     fn reveal(&self, path: &Path) -> Result<()>;
     fn open_url(&self, url: &str) -> Result<()>;
+    /// Fetches GitHub's description of the newest release, exactly as it comes.
+    fn fetch_release(&self) -> Later<Option<String>> {
+        Box::pin(async { None })
+    }
     /// Other terminal apps on this computer that can open a connection.
     fn terminals(&self) -> Vec<TerminalApp> {
         vec![]

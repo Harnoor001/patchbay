@@ -12,6 +12,9 @@ export interface Advanced {
   term: string;
   startupCommand: string;
   env: { name: string; value: string }[];
+  /** Keep the shell alive on the server between connections. */
+  tmux: boolean;
+  forwardAgent: boolean;
 }
 
 export interface Profile {
@@ -23,6 +26,7 @@ export interface Profile {
   auth: AuthMethod;
   keyId: string | null;
   jumps: Jump[];
+  proxyCommand: string;
   advanced: Advanced;
   hasSavedPassword: boolean;
 }
@@ -84,6 +88,7 @@ export interface TerminalSettings {
   cursorBlink: boolean;
   scrollback: number;
   theme: "app" | "dark" | "light";
+  palette: string;
   copyOnSelect: boolean;
   optionAsMeta: boolean;
 }
@@ -94,6 +99,35 @@ export interface Settings {
   confirmClose: boolean;
   openIn: string;
   watchSshConfig: boolean;
+  autoReconnect: boolean;
+  restoreTabs: boolean;
+  touchId: boolean;
+  localTerminal: boolean;
+  updates: "ask" | "on" | "off";
+}
+
+export type ForwardKind = "local" | "remote" | "dynamic";
+
+export interface Forward {
+  id: string;
+  hostId: string;
+  name: string;
+  kind: ForwardKind;
+  listenPort: number;
+  targetHost: string;
+  targetPort: number;
+  fromConfig: boolean;
+}
+
+export interface SavedCommand {
+  id: string;
+  name: string;
+  command: string;
+}
+
+export interface OpenTab {
+  hostId: string;
+  profileId: string;
 }
 
 export interface HistoryEntry {
@@ -116,6 +150,11 @@ export interface Snapshot {
   history: HistoryEntry[];
   agentRunning: boolean;
   canShare: boolean;
+  canTouchId: boolean;
+  forwards: Forward[];
+  commands: SavedCommand[];
+  approvedPrograms: string[];
+  openTabs: OpenTab[];
   terminals: { id: string; name: string }[];
   sshDir: string;
   localUser: string;
@@ -180,6 +219,77 @@ export interface ConnectionInfo {
   hops: number;
 }
 
+export interface FileEntry {
+  name: string;
+  kind: "folder" | "file" | "other";
+  link: boolean;
+  size: number;
+  /** Seconds since 1970. */
+  modified: number | null;
+  /** As ls shows it, for example rwxr-xr-x. */
+  mode: string;
+  /** The name is not valid text, so it cannot be used from here. */
+  odd: boolean;
+}
+
+export interface Listing {
+  path: string;
+  entries: FileEntry[];
+  cut: boolean;
+}
+
+export interface Transfer {
+  id: string;
+  name: string;
+  upload: boolean;
+  state: "counting" | "running" | "done" | "failed" | "cancelled";
+  files: number;
+  done: number;
+  total: number;
+  note: string | null;
+}
+
+export interface Stats {
+  cores: number;
+  cpu: number | null;
+  load: [number, number, number];
+  uptimeSecs: number;
+  memoryUsed: number;
+  memoryTotal: number;
+  swapUsed: number;
+  swapTotal: number;
+  netIn: number | null;
+  netOut: number | null;
+  disks: { mount: string; used: number; total: number }[];
+  gpus: { index: number; name: string; percent: number | null; memoryUsed: number | null; memoryTotal: number | null; degrees: number | null }[];
+}
+
+export interface Container {
+  id: string;
+  name: string;
+  image: string;
+  running: boolean;
+  status: string;
+  ports: string;
+}
+
+export interface ForwardStatus {
+  open: number;
+  total: number;
+  problem: string | null;
+}
+
+/** What a session is for. */
+export type Purpose =
+  | { kind: "shell" }
+  | { kind: "local" }
+  | { kind: "container"; id: string; logs: boolean }
+  | { kind: "run"; command: string }
+  | { kind: "files" }
+  | { kind: "stats" }
+  | { kind: "forward"; id: string }
+  | { kind: "install"; keyId: string; replaces?: string };
+
 export type SessionEvent =
   | { type: "stage"; stage: Stage; hop: number; hops: number; label: string }
   | { type: "prompt"; id: string; question: Question }
@@ -187,6 +297,10 @@ export type SessionEvent =
   | { type: "banner"; text: string }
   | { type: "notice"; message: string }
   | { type: "connected"; info: ConnectionInfo }
+  | { type: "transfer"; transfer: Transfer }
+  | { type: "forward"; status: ForwardStatus }
+  | { type: "stats"; stats: Stats }
+  | { type: "installed"; added: boolean; removed: number }
   | { type: "closed"; exitStatus: number | null; byUser: boolean }
   | { type: "failed"; error: AppError; wasConnected: boolean };
 
@@ -209,4 +323,12 @@ export interface Probe {
   reachable: boolean;
   millis: number | null;
   message: string | null;
+}
+
+/** Something let go over the window: files to upload, or a key to import. */
+export interface Dropped {
+  token: string;
+  names: string[];
+  key?: ImportCandidate;
+  error?: AppError;
 }

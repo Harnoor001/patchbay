@@ -5,6 +5,7 @@ use std::process::{Command, Stdio};
 
 use patchbay_core::core::{Later, Platform, TerminalApp};
 use patchbay_core::error::{AppError, Result};
+use patchbay_core::updates;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, FilePath};
@@ -148,6 +149,15 @@ impl Platform for Desktop {
     fn open_url(&self, url: &str) -> Result<()> {
         // The engine has already checked that this is a plain web address.
         self.0.opener().open_url(url, None::<&str>).map_err(|_| failed("Opening the link"))
+    }
+
+    fn fetch_release(&self) -> Later<Option<String>> {
+        Box::pin(async {
+            // The system's own curl, with a fixed address. It sends nothing but the request.
+            let ask = || Command::new("/usr/bin/curl").args(["-q", "-sS", "--proto", "=https", "--max-time", "15", "--max-filesize", "1000000", updates::LATEST]).stdin(Stdio::null()).output();
+            let out = tauri::async_runtime::spawn_blocking(ask).await.ok()?.ok()?;
+            out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+        })
     }
 
     fn terminals(&self) -> Vec<TerminalApp> {

@@ -1,43 +1,70 @@
-import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
 import { PromptCard, Route, STAGES } from "../components/Connecting";
 import { Icon } from "../components/Icon";
 import { Jack } from "../components/Jack";
 import { ask } from "../components/Overlays";
 import { Button, IconButton, Menu, type MenuAt, MenuButton, type MenuItem, cx, useSize } from "../components/ui";
-import { duration } from "../lib/format";
+import { duration, list, plural } from "../lib/format";
 import { address, byUse, defaultProfile } from "../lib/hosts";
-import { type Tab, get, set, useStore } from "../lib/store";
+import { type Divider, panes, place } from "../lib/layout";
+import { type Group, type Tab, get, set, useStore } from "../lib/store";
 import type { Host, Snapshot } from "../lib/types";
-import { closeTab, connectHost, eachSession, session, showTab, terminalTheme } from "../terminal/sessions";
-import { TERMINAL_THEMES } from "../terminal/themes";
+import {
+  closeTab, connectHost, eachSession, focusPane, isTerminal, link, openLocal, resizePanes, session, showTab, splitPane, terminalTheme, togglePane, typeInAll,
+} from "../terminal/sessions";
+import { terminalColours } from "../terminal/themes";
+import { Files } from "./Files";
+import { Server } from "./Server";
 
 function look(t: Tab, snap: Snapshot) {
   const host = snap.hosts.find((h) => h.id === t.hostId);
   const profile = host?.profiles.find((p) => p.id === t.profileId) ?? (host && defaultProfile(host));
   const keyId = t.keyId ?? (profile?.auth === "key" ? profile.keyId : null);
-  return { host, profile, key: snap.keys.find((k) => k.id === keyId) };
+  const place = t.pane.kind === "local" ? "This Mac" : (host?.name ?? "Deleted host");
+  return { host, profile, key: snap.keys.find((k) => k.id === keyId), place };
 }
 
-/** Closing a live session ends whatever is running in it, so that is confirmed first. */
-export function requestClose(id: string) {
+/** What a pane shows, when that is not simply a shell on the host. */
+function paneNote(t: Tab): string {
+  if (t.pane.kind === "files") return "Files";
+  if (t.pane.kind === "server") return "Server";
+  if (t.pane.kind === "container") return t.pane.logs ? `Log of ${t.pane.name}` : t.pane.name;
+  return "";
+}
+
+const jackState = (t: Tab) => (t.state === "connected" ? "live" : t.state === "connecting" || t.again ? "busy" : t.error ? "failed" : "idle");
+
+/** Closing a live terminal ends whatever is running in it, so that is confirmed first. */
+export function requestClose(ids: string[]) {
   const { tabs, snap } = get();
-  const t = tabs.find((x) => x.id === id);
-  if (!t) return;
-  if (t.state !== "connected" || !snap?.settings.confirmClose) return closeTab(id);
+  if (!snap) return;
+  const all = tabs.filter((t) => ids.includes(t.id));
+  const close = () => all.forEach((t) => closeTab(t.id));
+  const busy = all.filter((t) => t.state === "connected" && isTerminal(t) && !(t.pane.kind === "container" && t.pane.logs));
+  const moving = all.some((t) => get().transfers[t.id]?.some((x) => x.state === "running" || x.state === "counting"));
+  if (moving) {
+    return ask({ title: "Stop copying?", body: <p>Files are still being copied. What has not arrived yet will be left out.</p>, action: "Stop and close", run: close });
+  }
+  if (!busy.length || !snap.settings.confirmClose) return close();
+  const names = [...new Set(busy.map((t) => look(t, snap).place))];
+  const kept = busy.every((t) => look(t, snap).profile?.advanced.tmux && t.pane.kind === "shell");
   ask({
-    title: `Disconnect from ${look(t, snap).host?.name ?? "this host"}?`,
-    body: <p>Programs running in this terminal will stop, unless they run inside tmux or screen.</p>,
-    action: "Disconnect",
-    run: () => closeTab(id),
+    title: names[0] === "This Mac" && names.length === 1 ? "Close this terminal?" : `Disconnect from ${list(names)}?`,
+    body: kept ? <p>Programs keep running in tmux on the server, and are there again next time.</p> : <p>Programs running in {busy.length === 1 ? "this terminal" : `these ${busy.length} terminals`} will stop, unless they run inside tmux or screen.</p>,
+    action: names[0] === "This Mac" ? "Close" : "Disconnect",
+    run: close,
   });
 }
 
 export function Sessions({ visible }: { visible: boolean }) {
   const snap = useStore((s) => s.snap)!;
   const tabs = useStore((s) => s.tabs);
+  const groups = useStore((s) => s.groups);
   const active = useStore((s) => s.activeTab);
   const sidebar = useStore((s) => s.sidebar);
   const current = tabs.find((t) => t.id === active);
+  const group = groups.find((g) => g.id === current?.group);
+  const stage = useRef<HTMLDivElement>(null);
 
   // New font, colours or theme: every open terminal follows at once.
   const appLook = useStore((s) => s.look);
@@ -46,46 +73,111 @@ export function Sessions({ visible }: { visible: boolean }) {
     eachSession((s) => s.apply(terminal));
   }, [terminal, appLook]);
 
+  const placed = group && place(group.layout);
   return (
     <div className="sessions" hidden={!visible}>
-      {tabs.length > 0 && (
+      {groups.length > 0 && (
         <header className={cx("tabs", !sidebar && "tabs-inset")} data-tauri-drag-region="deep">
           {!sidebar && <IconButton icon="hosts" label="Show the sidebar" onClick={() => set({ sidebar: true })} />}
           <div role="tablist" aria-label="Open sessions">
-            {tabs.map((t) => {
-              const { host, profile, key } = look(t, snap);
-              return (
-                <div key={t.id} className={cx("tab", t.id === active && "on", t.unread && "unread")}>
-                  <button type="button" role="tab" aria-selected={t.id === active} title={profile && address(profile)} onClick={() => showTab(t.id)} onAuxClick={(e) => e.button === 1 && requestClose(t.id)}>
-                    <Jack size={15} cord={key?.cord} state={t.state === "connected" ? "live" : t.state === "connecting" ? "busy" : t.error ? "failed" : "idle"} />
-                    <span>{host?.name ?? "Deleted host"}</span>
-                    {host && host.profiles.length > 1 && <small>{profile?.name}</small>}
-                  </button>
-                  <IconButton icon="close" size={13} label={`Close ${host?.name ?? "session"}`} onClick={() => requestClose(t.id)} />
-                </div>
-              );
-            })}
+            {groups.map((g) => <GroupTab key={g.id} g={g} tabs={tabs} snap={snap} on={g.id === group?.id} />)}
           </div>
-          <MenuButton
-            className="icon-btn"
-            label="Open another session"
-            items={(): MenuItem[] => [
-              { heading: "Connect to" },
-              ...[...snap.hosts].sort(byUse).slice(0, 12).map((h): MenuItem => ({ label: h.name, mark: <Jack size={15} cord={snap.keys.find((k) => k.id === defaultProfile(h).keyId)?.cord} />, run: () => void connectHost(h.id, { app: "builtin", another: true }) })),
-              "line",
-              { label: "Find a host\u2026", icon: "search", note: "\u2318K", run: () => set({ palette: true }) },
-            ]}
-          >
+          <MenuButton className="icon-btn" label="Open another session" items={() => newItems(snap)}>
             <Icon name="plus" />
           </MenuButton>
         </header>
       )}
-      <div className="stage" style={{ "--term-bg": TERMINAL_THEMES[terminalTheme(terminal)].background } as CSSProperties}>
-        {tabs.map((t) => <Pane key={t.id} tab={t} on={visible && t.id === active} />)}
-        {!tabs.length && <NoSessions hosts={[...snap.hosts].sort(byUse).slice(0, 6)} snap={snap} />}
+      <div ref={stage} className="stage" style={{ "--term-bg": terminalColours(terminal.palette, terminalTheme(terminal)).background } as CSSProperties}>
+        {tabs.map((t) => {
+          const box = placed?.boxes[t.id];
+          return (
+            <Pane
+              key={t.id}
+              tab={t}
+              on={visible && !!box}
+              mine={t.id === active}
+              all={!!group?.typeInAll && isTerminal(t)}
+              many={!!box && !!group && panes(group.layout).length > 1}
+              style={box && { left: `${box.x * 100}%`, top: `${box.y * 100}%`, width: `${box.w * 100}%`, height: `${box.h * 100}%` }}
+            />
+          );
+        })}
+        {group && placed?.dividers.map((d) => <Handle key={d.path} group={group.id} d={d} stage={stage} />)}
+        {!groups.length && <NoSessions hosts={[...snap.hosts].sort(byUse).slice(0, 6)} snap={snap} />}
       </div>
-      {current && <StatusBar tab={current} />}
+      {current && group && <StatusBar tab={current} group={group} />}
     </div>
+  );
+}
+
+function newItems(snap: Snapshot): MenuItem[] {
+  const cord = (h: Host) => snap.keys.find((k) => k.id === defaultProfile(h).keyId)?.cord;
+  return [
+    { heading: "Connect to" },
+    ...[...snap.hosts].sort(byUse).slice(0, 12).map((h): MenuItem => ({ label: h.name, mark: <Jack size={15} cord={cord(h)} />, run: () => void connectHost(h.id, { app: "builtin", another: true }) })),
+    "line",
+    { label: "Terminal on this Mac", icon: "laptop", note: "\u21e7\u2318T", run: openLocal },
+    { label: "Find a host\u2026", icon: "search", note: "\u2318K", run: () => set({ palette: true }) },
+  ];
+}
+
+function GroupTab({ g, tabs, snap, on }: { g: Group; tabs: Tab[]; snap: Snapshot; on: boolean }) {
+  const ids = panes(g.layout);
+  const all = ids.map((id) => tabs.find((t) => t.id === id)).filter((t) => !!t);
+  const front = all.find((t) => t.id === g.front) ?? all[0];
+  if (!front) return null;
+  const { host, profile, key, place } = look(front, snap);
+  const names = [...new Set(all.map((t) => look(t, snap).place))];
+  const lone = all.length === 1 ? paneNote(front) : "";
+  const note = lone || (host && host.profiles.length > 1 ? profile?.name : "");
+  return (
+    <div className={cx("tab", on && "on", all.some((t) => t.unread) && "unread", all.some((t) => t.prompts.length) && !on && "asking")}>
+      <button type="button" role="tab" aria-selected={on} title={names.length > 1 ? names.join(", ") : profile && address(profile)} onClick={() => showTab(front.id)} onAuxClick={(e) => e.button === 1 && requestClose(ids)}>
+        <Jack size={15} cord={key?.cord} state={jackState(front)} />
+        <span>{names.length > 1 ? names.join(", ") : place}</span>
+        {note && <small>{note}</small>}
+        {all.length > 1 && <small className="tab-panes" aria-label={plural(all.length, "pane")}>{all.length}</small>}
+      </button>
+      <IconButton icon="close" size={13} label={`Close ${place}`} onClick={() => requestClose(ids)} />
+    </div>
+  );
+}
+
+/** The line between two panes. Drag it, use the arrow keys, or double-click to share evenly. */
+function Handle({ group, d, stage }: { group: string; d: Divider; stage: React.RefObject<HTMLDivElement | null> }) {
+  const row = d.dir === "row";
+  const at = row ? (d.x - d.whole.x) / d.whole.w : (d.y - d.whole.y) / d.whole.h;
+  const start = (e: PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const el = e.currentTarget;
+    const r = stage.current!.getBoundingClientRect();
+    el.setPointerCapture(e.pointerId);
+    const move = (ev: globalThis.PointerEvent) => {
+      const p = row ? (ev.clientX - r.left) / r.width : (ev.clientY - r.top) / r.height;
+      resizePanes(group, d.path, row ? (p - d.whole.x) / d.whole.w : (p - d.whole.y) / d.whole.h);
+    };
+    const end = () => el.removeEventListener("pointermove", move);
+    el.addEventListener("pointermove", move);
+    el.addEventListener("lostpointercapture", end, { once: true });
+  };
+  return (
+    <div
+      className={cx("divider", row ? "divider-row" : "divider-column")}
+      role="separator"
+      aria-orientation={row ? "vertical" : "horizontal"}
+      aria-label="Resize panes"
+      aria-valuenow={Math.round(at * 100)}
+      tabIndex={0}
+      style={{ left: `${d.x * 100}%`, top: `${d.y * 100}%`, zIndex: Math.max(5, 9 - d.path.length), ...(row ? { height: `${d.h * 100}%` } : { width: `${d.w * 100}%` }) }}
+      onPointerDown={start}
+      onDoubleClick={() => resizePanes(group, d.path, 0.5)}
+      onKeyDown={(e) => {
+        const by = { ArrowLeft: -0.03, ArrowUp: -0.03, ArrowRight: 0.03, ArrowDown: 0.03 }[e.key];
+        if (!by) return;
+        e.preventDefault();
+        resizePanes(group, d.path, at + by);
+      }}
+    />
   );
 }
 
@@ -109,11 +201,59 @@ function NoSessions({ hosts, snap }: { hosts: Host[]; snap: Snapshot }) {
       ) : (
         <Button tone="primary" icon="plus" onClick={() => set({ sheet: { host: null } })}>New host</Button>
       )}
+      <button type="button" className="link" onClick={openLocal}>Open a terminal on this Mac</button>
     </div>
   );
 }
 
-function Pane({ tab, on }: { tab: Tab; on: boolean }) {
+interface PaneProps {
+  tab: Tab;
+  /** On screen. */
+  on: boolean;
+  /** The pane the user is in. */
+  mine: boolean;
+  /** Receives what is typed in any pane. */
+  all: boolean;
+  /** Shares the tab with others, so it needs a name. */
+  many: boolean;
+  style?: CSSProperties;
+}
+
+function Pane({ tab, on, mine, all, many, style }: PaneProps) {
+  const snap = useStore((s) => s.snap)!;
+  const { key, place } = look(tab, snap);
+  const note = paneNote(tab);
+  const kept = tab.opened && !tab.prompts.length;
+  return (
+    <section
+      className={cx("pane", !on && "pane-off", many && mine && "pane-mine", all && "pane-all")}
+      style={style}
+      role="tabpanel"
+      aria-label={note ? `${place}, ${note}` : place}
+      aria-hidden={!on}
+      onPointerDownCapture={() => focusPane(tab.id)}
+      onFocusCapture={() => focusPane(tab.id)}
+    >
+      {many && (
+        <header className="pane-head">
+          <Jack size={13} cord={key?.cord} state={jackState(tab)} />
+          <strong>{place}</strong>
+          {note && <small>{note}</small>}
+          <span className="grow" />
+          {all && <small className="pane-typing">Typing here too</small>}
+          <IconButton icon="close" size={12} label={`Close ${note || "terminal"} on ${place}`} onClick={() => requestClose([tab.id])} />
+        </header>
+      )}
+      <div className="pane-body">
+        {isTerminal(tab) ? <Term tab={tab} on={on} mine={mine} /> : tab.pane.kind === "files" ? <Files tab={tab} on={on} mine={mine} /> : <Server tab={tab} on={on} />}
+        {tab.state === "connecting" && (kept ? <Again tab={tab} /> : <Progress tab={tab} />)}
+        {tab.state === "ended" && !tab.resting && (kept ? <EndedStrip tab={tab} mine={mine} /> : <Failed tab={tab} mine={mine} />)}
+      </div>
+    </section>
+  );
+}
+
+function Term({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean }) {
   const el = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<MenuAt | null>(null);
   const [finding, setFinding] = useState(false);
@@ -137,14 +277,14 @@ function Pane({ tab, on }: { tab: Tab; on: boolean }) {
   useSize(el, () => on && s.fit());
 
   useEffect(() => {
-    if (!on) return;
+    if (!on || !mine) return;
     const find = () => setFinding(true);
     addEventListener("patchbay:find", find);
     return () => removeEventListener("patchbay:find", find);
-  }, [on]);
+  }, [on, mine]);
 
   return (
-    <div className={cx("pane", !on && "pane-off")} role="tabpanel" aria-hidden={!on}>
+    <>
       {finding && <Find tabId={tab.id} onClose={() => { setFinding(false); s.search.clearDecorations(); s.term.focus(); }} />}
       <div
         ref={el}
@@ -154,8 +294,6 @@ function Pane({ tab, on }: { tab: Tab; on: boolean }) {
           setMenu({ x: e.clientX, y: e.clientY });
         }}
       />
-      {tab.state === "connecting" && <Progress tab={tab} />}
-      {tab.state === "ended" && <Ended tab={tab} />}
       {menu && (
         <Menu
           at={menu}
@@ -168,10 +306,13 @@ function Pane({ tab, on }: { tab: Tab; on: boolean }) {
             "line",
             { label: "Find\u2026", icon: "search", note: "\u2318F", run: () => setFinding(true) },
             { label: "Clear scrollback", run: () => { s.term.clear(); s.term.focus(); } },
+            "line",
+            { label: "Split right", icon: "splitRight", note: "\u2318D", run: () => splitPane("row") },
+            { label: "Split down", icon: "splitDown", note: "\u21e7\u2318D", run: () => splitPane("column") },
           ]}
         />
       )}
-    </div>
+    </>
   );
 }
 
@@ -223,6 +364,7 @@ const hopNames = (tab: Tab, snap: Snapshot): string[] => {
 function Progress({ tab }: { tab: Tab }) {
   const snap = useStore((s) => s.snap)!;
   const { key, profile } = look(tab, snap);
+  if (tab.pane.kind === "local") return null;
   return (
     <div className="cover">
       <div className="cover-in">
@@ -233,7 +375,7 @@ function Progress({ tab }: { tab: Tab }) {
           <div className="working">
             <p role="status">{STAGES[tab.stage?.stage ?? "resolving"]}</p>
             <p className="muted">{profile && address(profile)}</p>
-            <Button onClick={() => session(tab.id).disconnect()}>Cancel</Button>
+            <Button onClick={() => link(tab.id).disconnect()}>Cancel</Button>
           </div>
         )}
       </div>
@@ -241,71 +383,138 @@ function Progress({ tab }: { tab: Tab }) {
   );
 }
 
-function Ended({ tab }: { tab: Tab }) {
-  const snap = useStore((s) => s.snap)!;
-  const { host, key } = look(tab, snap);
-  const again = useRef<HTMLButtonElement>(null);
-  const on = useStore((s) => s.activeTab === tab.id && s.view === "sessions");
-  useEffect(() => {
-    if (on && !document.querySelector("dialog[open]")) again.current?.focus();
-  }, [on]);
-  const s = session(tab.id);
-  const wrongSignIn = tab.error?.code === "authFailed" || tab.error?.code === "keyMissing";
-  const buttons = (
-    <div className="row">
-      <Button ref={again} tone="primary" icon="reload" disabled={!host} onClick={() => void s.connect()}>{tab.opened ? "Reconnect" : "Try again"}</Button>
-      {host && !tab.opened && <Button icon="edit" onClick={() => set({ sheet: { host, profileId: tab.profileId } })}>Edit host</Button>}
-      {host && wrongSignIn && <Button icon="key" onClick={() => set({ pickKeyFor: host.id })}>Use another key</Button>}
-      <Button tone="ghost" onClick={() => closeTab(tab.id)}>Close tab</Button>
+/** Reconnecting by itself. What was on screen stays readable. */
+function Again({ tab }: { tab: Tab }) {
+  return (
+    <div className="ended" role="status">
+      <span className="spinner" aria-hidden />
+      <strong className="grow">Connecting again</strong>
+      <Button small onClick={() => link(tab.id).disconnect()}>Stop</Button>
     </div>
   );
-  if (tab.opened) {
-    // The scrollback is still worth reading, so this only takes a strip at the bottom.
+}
+
+function useClock(on: boolean) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!on) return;
+    const t = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, [on]);
+}
+
+function useFocusOnce(on: boolean) {
+  const ref = useRef<HTMLButtonElement>(null);
+  const showing = useStore((s) => s.view === "sessions");
+  useEffect(() => {
+    if (on && showing && !document.querySelector("dialog[open]")) ref.current?.focus();
+  }, [on, showing]);
+  return ref;
+}
+
+function EndedStrip({ tab, mine }: { tab: Tab; mine: boolean }) {
+  const again = useFocusOnce(mine);
+  useClock(!!tab.again);
+  const l = link(tab.id);
+  if (tab.again) {
+    const left = Math.max(1, Math.ceil((tab.again.at - Date.now()) / 1000));
     return (
       <div className="ended" role="status">
-        <div className="grow">
-          <strong>{tab.error ? tab.error.message : tab.byUser ? "Disconnected" : tab.exitStatus ? `The shell ended with status ${tab.exitStatus}` : "The shell ended"}</strong>
-          {tab.error?.hint && <small>{tab.error.hint}</small>}
-        </div>
-        {buttons}
+        <div className="grow"><strong>{tab.error?.message}</strong><small>Trying again in {duration(left * 1000)}</small></div>
+        <Button small ref={again} icon="reload" onClick={() => l.retry(true)}>Try now</Button>
+        <Button small tone="ghost" onClick={() => l.retry(false)}>Stop</Button>
       </div>
     );
   }
-  const cancelled = tab.error?.code === "cancelled";
+  const what = tab.pane.kind === "container" && tab.pane.logs ? "The log" : "The shell";
+  return (
+    <div className="ended" role="status">
+      <div className="grow">
+        <strong>{tab.error ? tab.error.message : tab.byUser ? "Disconnected" : tab.exitStatus ? `${what} ended with status ${tab.exitStatus}` : `${what} ended`}</strong>
+        {tab.error?.hint && <small>{tab.error.hint}</small>}
+      </div>
+      <Button small ref={again} tone="primary" icon="reload" onClick={() => void l.connect()}>{tab.pane.kind === "local" ? "Open again" : "Reconnect"}</Button>
+      <Button small tone="ghost" onClick={() => closeTab(tab.id)}>Close</Button>
+    </div>
+  );
+}
+
+/** It never opened, so there is nothing else to show. */
+function Failed({ tab, mine }: { tab: Tab; mine: boolean }) {
+  const snap = useStore((s) => s.snap)!;
+  const { host, key } = look(tab, snap);
+  const again = useFocusOnce(mine);
+  const local = tab.pane.kind === "local";
+  const wrongSignIn = tab.error?.code === "authFailed" || tab.error?.code === "keyMissing";
   return (
     <div className="cover">
       <div className="cover-in">
-        <Route stage={tab.stage} names={hopNames(tab, snap)} cord={key?.cord} state="failed" />
+        {!local && <Route stage={tab.stage} names={hopNames(tab, snap)} cord={key?.cord} state="failed" />}
         <div className="failure" role="alert">
-          <h3>{cancelled ? "Connection cancelled" : tab.error?.message}</h3>
+          <h3>{tab.error?.code === "cancelled" ? "Connection cancelled" : (tab.error?.message ?? "Not connected")}</h3>
           {tab.error?.hint && <p>{tab.error.hint}</p>}
         </div>
-        {buttons}
+        <div className="row">
+          <Button ref={again} tone="primary" icon="reload" disabled={!host && !local} onClick={() => void link(tab.id).connect()}>Try again</Button>
+          {host && <Button icon="edit" onClick={() => set({ sheet: { host, profileId: tab.profileId } })}>Edit host</Button>}
+          {host && wrongSignIn && <Button icon="key" onClick={() => set({ pickKeyFor: host.id })}>Use another key</Button>}
+          <Button tone="ghost" onClick={() => closeTab(tab.id)}>Close</Button>
+        </div>
       </div>
     </div>
   );
 }
 
-function StatusBar({ tab }: { tab: Tab }) {
+/** Saved commands, put on the command line for the user to look at before pressing Return. */
+export function commandItems(tab: Tab, snap: Snapshot): MenuItem[] {
+  const ready = tab.state === "connected" && isTerminal(tab);
+  return [
+    ...(snap.commands.length ? [{ heading: "Type in this terminal" }, ...snap.commands.map((c): MenuItem => ({ label: c.name, icon: "enter", disabled: !ready, run: () => session(tab.id).insert(c.command) })), "line" as const] : []),
+    { label: "Save a command\u2026", icon: "plus", run: () => set({ commandSheet: {} }) },
+    { label: "Run on several hosts\u2026", icon: "commands", run: () => set({ runSheet: { name: "", command: "" } }) },
+  ];
+}
+
+function StatusBar({ tab, group }: { tab: Tab; group: Group }) {
   const snap = useStore((s) => s.snap)!;
+  const tabs = useStore((s) => s.tabs);
   const { profile } = look(tab, snap);
-  const [, tick] = useState(0);
-  useEffect(() => {
-    const t = setInterval(() => tick((n) => n + 1), 1000);
-    return () => clearInterval(t);
-  }, []);
+  useClock(true);
   const on = tab.state === "connected";
+  const local = tab.pane.kind === "local";
+  const ids = panes(group.layout);
+  const terminals = ids.filter((id) => tabs.some((t) => t.id === id && isTerminal(t)));
+  const shows = (kind: string) => ids.some((id) => tabs.some((t) => t.id === id && t.pane.kind === kind && t.hostId === tab.hostId));
   return (
     <footer className="status">
-      <span className={cx("status-state", on && "on")}>{on ? `Connected for ${duration(Date.now() - tab.since)}` : tab.state === "connecting" ? "Connecting" : "Not connected"}</span>
-      {profile && <span>{address(profile)}</span>}
-      {tab.info && on && <span>Signed in with {tab.info.signedInWith}</span>}
-      {tab.info && on && <span className="status-tech" title={`${tab.info.serverVersion}\nKey exchange: ${tab.info.keyExchange}\nHost key: ${tab.info.hostKeyFingerprint}`}>{tab.info.cipher.replace("@openssh.com", "")}</span>}
+      <span className={cx("status-state", on && "on")}>{on ? `${local ? "Open" : "Connected"} for ${duration(Date.now() - tab.since)}` : tab.state === "connecting" ? "Connecting" : "Not connected"}</span>
+      {group.typeInAll ? (
+        <button type="button" className="status-all" onClick={() => typeInAll(false)}>Typing in all {terminals.length} terminals <Icon name="close" size={12} /></button>
+      ) : (
+        <>
+          {profile && !local && <span className="status-address">{address(profile)}</span>}
+          {tab.info && on && !local && <span className="status-tech" title={`${tab.info.serverVersion}\nKey exchange: ${tab.info.keyExchange}\nCipher: ${tab.info.cipher}\nHost key: ${tab.info.hostKeyFingerprint}`}>Signed in with {tab.info.signedInWith}</span>}
+        </>
+      )}
       <span className="grow" />
+      {!local && <button type="button" aria-pressed={shows("files")} title="\u21e7\u2318F" onClick={() => togglePane("files")}><Icon name="folder" size={13} /> Files</button>}
+      {!local && <button type="button" aria-pressed={shows("server")} title="\u21e7\u2318I" onClick={() => togglePane("server")}><Icon name="gauge" size={13} /> Server</button>}
+      <MenuButton label="Commands" items={() => commandItems(tab, snap)}><Icon name="commands" size={13} /> Commands</MenuButton>
+      <MenuButton
+        label="Split"
+        items={() => [
+          { label: "Split right", icon: "splitRight", note: "\u2318D", run: () => splitPane("row") },
+          { label: "Split down", icon: "splitDown", note: "\u21e7\u2318D", run: () => splitPane("column") },
+          "line",
+          { label: "Type in all panes", icon: "keyboard", note: "\u2325\u2318I", disabled: terminals.length < 2, checked: group.typeInAll, run: () => typeInAll() },
+        ]}
+      >
+        <Icon name="splitRight" size={13} /> Split
+      </MenuButton>
       {on ? (
-        <button type="button" className="link" onClick={() => session(tab.id).disconnect()}><Icon name="unplug" size={13} /> Disconnect</button>
+        <button type="button" onClick={() => link(tab.id).disconnect()}><Icon name="unplug" size={13} /> Disconnect</button>
       ) : tab.state === "ended" ? (
-        <button type="button" className="link" onClick={() => void session(tab.id).connect()}><Icon name="reload" size={13} /> Reconnect</button>
+        <button type="button" onClick={() => void link(tab.id).connect()}><Icon name="reload" size={13} /> Reconnect</button>
       ) : null}
     </footer>
   );

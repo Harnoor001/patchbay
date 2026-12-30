@@ -2,7 +2,7 @@ import { ipc } from "../lib/ipc";
 import { hostsUsing } from "../lib/hosts";
 import { attempt, get, refresh, set, toast } from "../lib/store";
 import type { Host, Key } from "../lib/types";
-import { connectHost } from "../terminal/sessions";
+import { connectHost, openFor } from "../terminal/sessions";
 import { Jack } from "./Jack";
 import { ask } from "./Overlays";
 import type { MenuItem } from "./ui";
@@ -40,6 +40,13 @@ export function keyMenu(host: Host, profileId = host.defaultProfileId): MenuItem
     { label: "Change sign-in method\u2026", icon: "edit", run: () => set({ sheet: { host, profileId } }) },
   ];
 }
+
+/** A key was dropped on a host. Is it on the server already, or does it still have to go there? */
+export const dropMenu = (host: Host, key: Key): MenuItem[] => [
+  { heading: `${key.name} for ${host.name}` },
+  { label: "Use it", note: "Already on the server", icon: "check", run: () => void assignKey(host, key) },
+  { label: "Put it on the server, then use it", icon: "upload", run: () => set({ installing: { hostId: host.id, profileId: host.defaultProfileId, keyId: key.id } }) },
+];
 
 /** The hosts a key can be plugged into, for people who would rather not drag. */
 export function plugMenu(key: Key): MenuItem[] {
@@ -85,6 +92,13 @@ export function hostMenu(h: Host): MenuItem[] {
     items.push("line");
   }
   items.push({ label: "New session here", icon: "terminal", run: () => void connectHost(h.id, { app: "builtin", another: true }) });
+  items.push(
+    { label: "Files", icon: "folder", run: () => openFor(h.id, "files") },
+    { label: "Server status", icon: "gauge", run: () => openFor(h.id, "server") },
+    { label: "Run a command\u2026", icon: "commands", run: () => set({ runSheet: { name: "", command: "", hostIds: [h.id] } }) },
+    { label: "New port\u2026", icon: "ports", run: () => set({ portSheet: { hostId: h.id } }) },
+    "line",
+  );
   for (const t of terminals.filter((t) => t.id !== settings.openIn)) {
     items.push({ label: `Open in ${t.name}`, icon: "external", run: () => void connectHost(h.id, { app: t.id }) });
   }
@@ -94,6 +108,7 @@ export function hostMenu(h: Host): MenuItem[] {
       icon: "key",
       run: () => set({ palette: false, pickKeyFor: h.id }),
     });
+    items.push({ label: "Put a key on this server\u2026", icon: "upload", run: () => set({ installing: { hostId: h.id, profileId: h.defaultProfileId, keyId: "" } }) });
   }
   items.push("line", { label: "Edit\u2026", icon: "edit", run: () => set({ sheet: { host: h } }) });
   items.push({

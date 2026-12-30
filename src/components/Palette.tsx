@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { address, byUse, filterHosts, NO_FILTERS, rank } from "../lib/hosts";
 import { ipc } from "../lib/ipc";
 import { attempt, go, saveSettings, set, toast, useStore } from "../lib/store";
-import { closeTab, connectHost } from "../terminal/sessions";
+import { portKey, switchPort } from "../lib/tasks";
+import { closeTab, connectHost, isTerminal, openFor, openLocal, session } from "../terminal/sessions";
 import { Icon, type IconName } from "./Icon";
 import { Jack } from "./Jack";
 import { cx } from "./ui";
@@ -25,6 +26,8 @@ export function Palette() {
 function Inner() {
   const snap = useStore((s) => s.snap)!;
   const tabs = useStore((s) => s.tabs);
+  const active = useStore((s) => s.activeTab);
+  const tasks = useStore((s) => s.tasks);
   const [q, setQ] = useState("");
   const [at, setAt] = useState(0);
   const ref = useRef<HTMLDialogElement>(null);
@@ -36,7 +39,7 @@ function Inner() {
     const cord = (id: string | null) => snap.keys.find((k) => k.id === id)?.cord;
     const out: Item[] = [];
     for (const h of filterHosts([...snap.hosts].sort(byUse), { ...NO_FILTERS, text: q }, snap.keys, snap.workspaces, {})) {
-      const live = tabs.find((t) => t.hostId === h.id && t.state !== "ended");
+      const live = tabs.find((t) => t.hostId === h.id && t.pane.kind === "shell" && t.state !== "ended");
       for (const p of h.profiles) {
         const main = p.id === h.defaultProfileId;
         if (!main && !q) continue;
@@ -62,6 +65,28 @@ function Inner() {
         });
       }
     }
+    // More about one host, once it is clear which one is meant.
+    for (const h of q ? filterHosts(snap.hosts, { ...NO_FILTERS, text: q.replace(/\b(files|server|status)\b/gi, " ") }, snap.keys, snap.workspaces, {}) : []) {
+      const score = (label: string) => Math.max(rank(label, q), rank(h.name, q) ? 0.6 : 0);
+      out.push({ id: `files ${h.id}`, label: `Files on ${h.name}`, mark: <Icon name="folder" />, verb: "Open", run: () => openFor(h.id, "files"), score: score(`Files on ${h.name}`) });
+      out.push({ id: `server ${h.id}`, label: `Status of ${h.name}`, mark: <Icon name="gauge" />, verb: "Open", run: () => openFor(h.id, "server"), score: score(`Status of ${h.name}`) });
+    }
+    const terminal = tabs.find((t) => t.id === active && t.state === "connected" && isTerminal(t));
+    for (const c of snap.commands) {
+      if (terminal) command(`Type ${c.name}`, "enter", () => (go("sessions"), session(terminal.id).insert(c.command)), "Type");
+      command(`Run ${c.name} on hosts`, "commands", () => set({ runSheet: { name: c.name, command: c.command } }), "Choose");
+    }
+    for (const f of snap.forwards) {
+      const t = tasks[portKey(f.id)];
+      const on = !!t && (t.state !== "ended" || !!t.again);
+      const host = snap.hosts.find((h) => h.id === f.hostId)?.name;
+      command(`${on ? "Close" : "Open"} ${f.name || `port ${f.listenPort}`} on ${host}`, "ports", () => (go("ports"), switchPort(f.id, !on)), on ? "Close" : "Open");
+    }
+    command("Terminal on this Mac", "laptop", () => void openLocal(), "Open");
+    command("Ports", "ports", () => go("ports"));
+    command("Commands", "commands", () => go("commands"));
+    command("New port", "ports", () => set({ portSheet: {} }), "Open");
+    command("Run a command on several hosts", "commands", () => set({ runSheet: { name: "", command: "" } }), "Choose");
     command("Overview", "overview", () => go("overview"));
     command("Hosts", "hosts", () => go("hosts"));
     command("SSH keys", "keys", () => go("keys"));
@@ -71,9 +96,9 @@ function Inner() {
     command("Generate a key", "key", () => set({ view: "keys", keyDialog: "generate" }), "Open");
     command("Dark theme", "settings", () => saveSettings((s) => ({ ...s, theme: "dark" })), "Switch");
     command("Light theme", "settings", () => saveSettings((s) => ({ ...s, theme: "light" })), "Switch");
-    command("Close ended sessions", "close", () => tabs.filter((t) => t.state === "ended").forEach((t) => closeTab(t.id)), "Close");
-    return out.sort((a, b) => b.score - a.score).slice(0, 40);
-  }, [q, snap, tabs]);
+    command("Close ended sessions", "close", () => tabs.filter((t) => t.state === "ended" && !t.resting).forEach((t) => closeTab(t.id)), "Close");
+    return out.filter((i) => !q || i.score > 0).sort((a, b) => b.score - a.score).slice(0, 40);
+  }, [q, snap, tabs, active, tasks]);
 
   useEffect(() => setAt(0), [q]);
   useEffect(() => list.current?.children[at]?.scrollIntoView({ block: "nearest" }), [at]);

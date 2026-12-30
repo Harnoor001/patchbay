@@ -2,11 +2,14 @@ import { describe, expect, it } from "vitest";
 import { ago, duration, list } from "./format";
 import { NO_FILTERS, address, byUse, filterHosts, rank, statusOf } from "./hosts";
 import { parseDestination, parsePasted } from "./sshCommand";
+import { advice } from "./keyAdvice";
+import { type Layout, panes, place, resize, split, without } from "./layout";
+import { isReport, memory, plainText, quote, size } from "./text";
 import type { Host, Profile } from "./types";
 
 const profile = (p: Partial<Profile>): Profile => ({
-  id: "p", name: "Direct", hostname: "h", port: 22, username: "u", auth: "key", keyId: null, jumps: [], hasSavedPassword: false,
-  advanced: { connectTimeoutSecs: 15, keepaliveSecs: 30, term: "xterm", startupCommand: "", env: [] }, ...p,
+  id: "p", name: "Direct", hostname: "h", port: 22, username: "u", auth: "key", keyId: null, jumps: [], proxyCommand: "", hasSavedPassword: false,
+  advanced: { connectTimeoutSecs: 15, keepaliveSecs: 30, term: "xterm", startupCommand: "", env: [], tmux: false, forwardAgent: false }, ...p,
 });
 const host = (h: Partial<Host>): Host => ({
   id: h.name ?? "x", name: "x", description: "", notes: "", tags: [], workspaceId: null, pinned: false, profiles: [profile({})],
@@ -71,5 +74,61 @@ describe("words", () => {
     expect(ago(new Date(2025, 0, 2).getTime(), now)).toBe("2 Jan 2025");
     expect([duration(4000), duration(125_000), duration(3_700_000)]).toEqual(["4 s", "2 min", "1 h 1 min"]);
     expect(list(["a", "b", "c"])).toBe("a, b and c");
+  });
+});
+
+describe("panes", () => {
+  const two = split("a", "a", "b", "row");
+  const three = split(two, "a", "c", "column");
+  it("splits beside the right pane and reads in order", () => {
+    expect(panes(three)).toEqual(["a", "c", "b"]);
+    const { boxes, dividers } = place(three);
+    expect(boxes).toEqual({ a: { x: 0, y: 0, w: 0.5, h: 0.5 }, c: { x: 0, y: 0.5, w: 0.5, h: 0.5 }, b: { x: 0.5, y: 0, w: 0.5, h: 1 } });
+    expect(dividers.map((d) => [d.path, d.dir])).toEqual([["", "row"], ["a", "column"]]);
+  });
+  it("gives the space of a closed pane to its neighbour", () => {
+    expect(without(three, "b")).toEqual({ dir: "column", at: 0.5, a: "a", b: "c" });
+    expect(without(two, "a")).toBe("b");
+    expect(without("a", "a")).toBeNull();
+    expect(without(two, "x")).toEqual(two);
+  });
+  it("moves one divider and never closes a pane by accident", () => {
+    const moved = resize(three, "a", 0.7) as Exclude<Layout, string>;
+    expect([moved.at, (moved.a as Exclude<Layout, string>).at]).toEqual([0.5, 0.7]);
+    expect((resize(two, "", 0) as Exclude<Layout, string>).at).toBeGreaterThan(0.1);
+    expect((resize(two, "", 2) as Exclude<Layout, string>).at).toBeLessThan(0.9);
+  });
+});
+
+describe("output and paths", () => {
+  it("takes terminal codes out", () => {
+    expect(plainText("\x1b[1;31mred\x1b[0m\r\n\x1b]0;title\x07ok")).toBe("red\nok");
+    expect(plainText(" 10%\r 50%\r100%\n")).toBe("100%\n");
+  });
+  it("tells what was typed from what the terminal answers", () => {
+    for (const r of ["\x1b[?1;2c", "\x1b[12;40R", "\x1b[I", "\x1b[<0;3;4M", "\x1b]11;rgb:00/00/00\x07"]) expect(isReport(r), JSON.stringify(r)).toBe(true);
+    for (const t of ["a", "\r", "\x1b", "\x1b[A", "\x1bOP", "\x1b[3~", "\x1b[200~text\x1b[201~"]) expect(isReport(t), JSON.stringify(t)).toBe(false);
+  });
+  it("quotes paths so a shell reads them as one word", () => {
+    expect(quote("/data/run-1.txt")).toBe("/data/run-1.txt");
+    expect(quote("it's $(id)")).toBe("'it'\\''s $(id)'");
+    expect(quote("a\nb")).toBe("'a\nb'");
+  });
+  it("writes sizes", () => {
+    expect([0, 1, 999, 1000, 1_300_000, 25_000_000].map(size)).toEqual(["0 bytes", "1 byte", "999 bytes", "1 KB", "1.3 MB", "25 MB"]);
+    expect([80 * 1024 ** 3, 1.5 * 1024 ** 4].map(memory)).toEqual(["80 GB", "1.5 TB"]);
+  });
+});
+
+describe("key advice", () => {
+  const now = Date.UTC(2026, 11, 30);
+  const key = (k: object) => advice({ algorithm: "Ed25519", bits: null, createdAt: null, hardware: false, ...k } as never, now);
+  it("speaks up only when there is something to say", () => {
+    expect(key({ createdAt: Date.UTC(2025, 0, 1) })).toBeNull();
+    expect(key({ algorithm: "RSA", bits: 3072 })).toBeNull();
+    expect(key({ algorithm: "RSA", bits: 1024 })).toMatchObject({ short: "Too weak", weak: true });
+    expect(key({ algorithm: "DSA" })).toMatchObject({ weak: true });
+    expect(key({ createdAt: Date.UTC(2021, 0, 1) })).toMatchObject({ short: "5 years old", weak: false });
+    expect(key({ createdAt: Date.UTC(2021, 0, 1), hardware: true })).toBeNull();
   });
 });

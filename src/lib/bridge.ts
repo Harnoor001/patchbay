@@ -28,6 +28,7 @@ export async function connect(): Promise<Transport> {
     }
     const v = JSON.parse(m.data);
     if (v.changed) listeners.get("changed")?.forEach((f) => f(undefined as never));
+    else if (v.emit) listeners.get(v.emit)?.forEach((f) => f(v.payload as never));
     else if (v.session) events.get(v.session)?.(v.event);
     else {
       const w = waiting.get(v.id);
@@ -44,7 +45,8 @@ export async function connect(): Promise<Transport> {
       ws.send(JSON.stringify({ id, name, args }));
     });
 
-  Object.assign(window, { engine: call });
+  const emit = (event: string, payload: unknown) => listeners.get(event)?.forEach((f) => f(payload as never));
+  Object.assign(window, { engine: call, emit });
   return {
     call,
     openSession(req, onEvent, onData) {

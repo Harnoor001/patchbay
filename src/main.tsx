@@ -8,6 +8,7 @@ import { createRoot } from "react-dom/client";
 import { App, CrashScreen } from "./App";
 import { startTransport } from "./lib/ipc";
 import { start } from "./lib/store";
+import { keepTabs } from "./terminal/sessions";
 
 await startTransport();
 createRoot(document.getElementById("root")!).render(
@@ -15,4 +16,4 @@ createRoot(document.getElementById("root")!).render(
     <App />
   </CrashScreen>,
 );
-void start();
+void start().then(keepTabs);

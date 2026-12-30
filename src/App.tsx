@@ -1,17 +1,22 @@
 import { Component, type ReactNode, useEffect, useLayoutEffect, useMemo } from "react";
 import { HostSheet } from "./components/HostSheet";
 import { Icon } from "./components/Icon";
+import { KeyDialogs } from "./components/KeyDialogs";
 import { ask, Overlays } from "./components/Overlays";
 import { Palette } from "./components/Palette";
 import { cx } from "./components/ui";
 import { plural } from "./lib/format";
 import { ipc } from "./lib/ipc";
-import { type View, get, go, saveSettings, set, toastError, useStore } from "./lib/store";
-import type { AppError, ImportCandidate } from "./lib/types";
-import { session, showTab, stepTab } from "./terminal/sessions";
+import { type View, get, go, saveSettings, set, toast, toastError, useStore } from "./lib/store";
+import { openPorts } from "./lib/tasks";
+import type { Dropped } from "./lib/types";
+import { activeGroup, isTerminal, link, openLocal, showTab, splitPane, stepPane, stepTab, togglePane, typeInAll } from "./terminal/sessions";
+import { CommandSheet, Commands, RunSheet } from "./views/Commands";
+import { dropTarget } from "./views/Files";
 import { Hosts } from "./views/Hosts";
 import { Keys, offerImport } from "./views/Keys";
 import { Overview } from "./views/Overview";
+import { PortSheet, Ports } from "./views/Ports";
 import { Sessions, requestClose } from "./views/Sessions";
 import { Settings } from "./views/Settings";
 
@@ -20,10 +25,19 @@ const VIEWS: { id: View; label: string }[] = [
   { id: "hosts", label: "Hosts" },
   { id: "keys", label: "SSH keys" },
   { id: "sessions", label: "Active sessions" },
+  { id: "ports", label: "Ports" },
+  { id: "commands", label: "Commands" },
 ];
 
 const zoom = (by: number | null) =>
   saveSettings((s) => ({ ...s, terminal: { ...s.terminal, fontSize: by === null ? 13 : Math.min(32, Math.max(8, s.terminal.fontSize + by)) } }));
+
+/** Opening the sessions puts the keyboard in the terminal that was used last. */
+const showSessions = () => {
+  const { activeTab } = get();
+  if (activeTab) showTab(activeTab);
+  else go("sessions");
+};
 
 const COMMANDS: Record<string, () => void> = {
   "new-host": () => set({ sheet: { host: null } }),
@@ -33,22 +47,37 @@ const COMMANDS: Record<string, () => void> = {
   overview: () => go("overview"),
   hosts: () => go("hosts"),
   keys: () => go("keys"),
-  sessions: () => go("sessions"),
+  sessions: showSessions,
+  ports: () => go("ports"),
+  commands: () => go("commands"),
+  local: () => void openLocal(),
+  "split-right": () => splitPane("row"),
+  "split-down": () => splitPane("column"),
+  "next-pane": () => get().view === "sessions" && stepPane(1),
+  "previous-pane": () => get().view === "sessions" && stepPane(-1),
+  "type-in-all": () => {
+    const g = activeGroup();
+    if (get().view !== "sessions" || !g) return;
+    if (get().tabs.filter((t) => t.group === g.id && isTerminal(t)).length < 2 && !g.typeInAll) toast("Split the tab first, then you can type in all its terminals at once.");
+    else typeInAll();
+  },
+  files: () => togglePane("files"),
+  server: () => togglePane("server"),
   sidebar: () => set((s) => ({ sidebar: !s.sidebar })),
   "next-tab": () => stepTab(1),
   "previous-tab": () => stepTab(-1),
   "close-tab": () => {
     const { view, activeTab } = get();
-    if (view === "sessions" && activeTab) requestClose(activeTab);
+    if (view === "sessions" && activeTab) requestClose([activeTab]);
   },
   reconnect: () => {
     const { activeTab, tabs } = get();
     const t = tabs.find((x) => x.id === activeTab);
-    if (t?.state === "ended") void session(t.id).connect();
+    if (t?.state === "ended") void link(t.id).connect();
   },
   disconnect: () => {
     const { activeTab } = get();
-    if (activeTab) session(activeTab).disconnect();
+    if (activeTab) link(activeTab).disconnect();
   },
   find: () => {
     if (get().view === "sessions") dispatchEvent(new Event("patchbay:find"));
@@ -70,8 +99,11 @@ function run(id: string) {
 }
 
 const KEYS: Record<string, string> = {
-  k: "palette", t: "palette", n: "new-host", ",": "settings", w: "close-tab", r: "reconnect", b: "sidebar", f: "find",
-  "=": "zoom-in", "+": "zoom-in", "-": "zoom-out", "0": "zoom-reset", "]": "next-tab", "[": "previous-tab", "}": "next-tab", "{": "previous-tab",
+  k: "palette", t: "palette", d: "split-right", n: "new-host", ",": "settings", w: "close-tab", r: "reconnect", b: "sidebar", f: "find",
+  "=": "zoom-in", "+": "zoom-in", "-": "zoom-out", "0": "zoom-reset", "]": "next-pane", "[": "previous-pane",
+};
+const SHIFTED: Record<string, string> = {
+  n: "new-key", t: "local", d: "split-down", f: "files", i: "server", "]": "next-tab", "[": "previous-tab", "}": "next-tab", "{": "previous-tab", "+": "zoom-in",
 };
 
 function shortcut(e: KeyboardEvent) {
@@ -83,15 +115,17 @@ function shortcut(e: KeyboardEvent) {
   // On other systems Ctrl belongs to the shell, so the app uses Ctrl+Shift.
   if (mac ? !e.metaKey || e.ctrlKey : !(e.ctrlKey && e.shiftKey)) return;
   if (/^[1-9]$/.test(e.key)) {
-    const t = get().tabs[Number(e.key) - 1];
-    if (t) {
+    const g = get().groups[Number(e.key) - 1];
+    if (g) {
       e.preventDefault();
-      showTab(t.id);
+      showTab(g.front);
     }
     return;
   }
-  const id = KEYS[e.key.toLowerCase()];
-  if (!id || (id === "find" && get().view !== "sessions") || (/[[\]{}]/.test(e.key) && !e.shiftKey)) return;
+  // With Option held, the key itself says more than the letter it makes.
+  const key = e.altKey ? e.code.replace(/^Key/, "").toLowerCase() : e.key.toLowerCase();
+  const id = e.altKey ? { i: "type-in-all" }[key] : (mac && e.shiftKey ? SHIFTED : KEYS)[key];
+  if (!id || (id === "find" && get().view !== "sessions")) return;
   e.preventDefault();
   run(id);
 }
@@ -118,7 +152,9 @@ export function App() {
   const sidebar = useStore((s) => s.sidebar);
   const tabs = useStore((s) => s.tabs);
   useTheme();
+  const tasks = useStore((s) => s.tasks);
   const open = useMemo(() => tabs.filter((t) => t.state !== "ended").length, [tabs]);
+  const ports = openPorts(tasks);
   const waiting = tabs.some((t) => t.prompts.length > 0);
 
   useEffect(() => {
@@ -127,14 +163,21 @@ export function App() {
     const quiet = (e: MouseEvent) => !(e.target as HTMLElement).closest("input, textarea") && e.preventDefault();
     addEventListener("contextmenu", quiet);
     ipc.on("menu", ((id: string) => run(id)) as never);
-    ipc.on("key-dropped", ((c: ImportCandidate) => offerImport(c)) as never);
-    ipc.on("drop-failed", ((e: AppError) => toastError(e)) as never);
+    ipc.on("dragging", ((dragging: boolean) => set({ dragging })) as never);
+    ipc.on("dropped", ((d: Dropped) => {
+      set({ dragging: false });
+      const files = dropTarget();
+      if (files) dispatchEvent(new CustomEvent("patchbay:upload", { detail: { tabId: files.id, token: d.token } }));
+      else if (d.key) offerImport(d.key);
+      else if (d.error) toastError(d.error);
+    }) as never);
     ipc.on("close-requested", (() => {
       const n = get().tabs.filter((t) => t.state !== "ended").length;
-      if (!n || !get().snap?.settings.confirmClose) return void ipc.quit();
+      const p = openPorts(get().tasks);
+      if (!(n + p) || !get().snap?.settings.confirmClose) return void ipc.quit();
       ask({
-        title: `Quit with ${plural(n, "open session")}?`,
-        body: <p>Programs running in {n === 1 ? "it" : "them"} will stop, unless they run inside tmux or screen.</p>,
+        title: `Quit with ${[n && plural(n, "open session"), p && plural(p, "open port")].filter(Boolean).join(" and ")}?`,
+        body: <p>{n > 0 && <>Programs running in {n === 1 ? "it" : "them"} will stop, unless they run inside tmux or screen. </>}{p > 0 && <>What uses the open {p === 1 ? "port" : "ports"} loses its connection.</>}</p>,
         action: "Disconnect and quit",
         run: () => ipc.quit(),
       });
@@ -156,7 +199,13 @@ export function App() {
   }
   if (!snap) return <div className="boot" data-tauri-drag-region role="status" aria-label="Starting" />;
 
-  const counts: Partial<Record<View, number>> = { hosts: snap.hosts.length, keys: snap.keys.filter((k) => !k.hidden).length, sessions: open };
+  const counts: Partial<Record<View, number>> = { hosts: snap.hosts.length, keys: snap.keys.filter((k) => !k.hidden).length, sessions: open, ports };
+  const live = (v: View) => v === "sessions" || v === "ports";
+  const asking: Partial<Record<View, boolean>> = {
+    sessions: waiting,
+    ports: Object.entries(tasks).some(([k, t]) => k.startsWith("port:") && t.prompts.length > 0),
+    commands: Object.entries(tasks).some(([k, t]) => k.startsWith("run:") && t.prompts.length > 0),
+  };
   return (
     <div className={cx("app", !sidebar && "app-wide")}>
       {sidebar && (
@@ -168,10 +217,10 @@ export function App() {
           <ul>
             {VIEWS.map((v) => (
               <li key={v.id}>
-                <button type="button" aria-current={view === v.id ? "page" : undefined} onClick={() => go(v.id)}>
+                <button type="button" aria-current={view === v.id ? "page" : undefined} onClick={() => (v.id === "sessions" ? showSessions() : go(v.id))}>
                   <Icon name={v.id} size={18} />
                   {v.label}
-                  {!!counts[v.id] && <span className={cx("count", v.id === "sessions" && "count-live", v.id === "sessions" && waiting && view !== "sessions" && "count-waiting")}>{counts[v.id]}</span>}
+                  {counts[v.id] ? <span className={cx("count", live(v.id) && "count-live", asking[v.id] && view !== v.id && "count-waiting")}>{counts[v.id]}</span> : asking[v.id] && view !== v.id && <span className="count count-live count-waiting">!</span>}
                 </button>
               </li>
             ))}
@@ -186,10 +235,16 @@ export function App() {
         {view === "overview" && <Overview />}
         {view === "hosts" && <Hosts />}
         {view === "keys" && <Keys />}
+        {view === "ports" && <Ports />}
+        {view === "commands" && <Commands />}
         {view === "settings" && <Settings />}
         <Sessions visible={view === "sessions"} />
       </main>
       <HostSheet />
+      <PortSheet />
+      <CommandSheet />
+      <RunSheet />
+      <KeyDialogs />
       <Palette />
       <Overlays />
     </div>

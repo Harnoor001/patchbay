@@ -91,6 +91,10 @@ impl Platform for Fake {
     fn open_url(&self, url: &str) -> Result<()> {
         self.note("opened-url", url)
     }
+    fn fetch_release(&self) -> Later<Option<String>> {
+        let p = self.home.join("release");
+        Box::pin(async move { std::fs::read_to_string(p).ok() })
+    }
     fn terminals(&self) -> Vec<TerminalApp> {
         [("com.googlecode.iterm2", "iTerm"), ("com.apple.Terminal", "Terminal")].map(|(id, name)| TerminalApp { id: id.into(), name: name.into() }).into()
     }

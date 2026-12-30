@@ -1,10 +1,11 @@
 import { type PointerEvent, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Jack, cordColor, cordPath } from "../components/Jack";
-import { assignKey, hostMenu, plugMenu } from "../components/hostMenu";
+import { dropMenu, hostMenu, plugMenu } from "../components/hostMenu";
 import { Icon } from "../components/Icon";
 import { Button, Menu, type MenuAt, MenuButton, cx, useSize } from "../components/ui";
 import { ago, duration, plural } from "../lib/format";
-import { address, byUse, defaultProfile, statusOf } from "../lib/hosts";
+import { address, byUse, defaultProfile, hostsUsing, statusOf } from "../lib/hosts";
+import { advice } from "../lib/keyAdvice";
 import { go, liveHosts, set, useStore } from "../lib/store";
 import type { Host, Key } from "../lib/types";
 import { connectHost } from "../terminal/sessions";
@@ -91,8 +92,10 @@ function Attention({ keys }: { keys: Key[] }) {
   const config = useStore((s) => s.config);
   const watch = useStore((s) => s.snap!.settings.watchSshConfig);
   const fresh = watch ? (config?.items.filter((i) => i.state === "new" || i.state === "changed") ?? []) : [];
+  const hosts = useStore((s) => s.snap!.hosts);
   const open = keys.filter((k) => k.tooOpen);
-  if (!fresh.length && !open.length) return null;
+  const weak = keys.filter((k) => advice(k)?.weak && hostsUsing(k.id, hosts).length);
+  if (!fresh.length && !open.length && !weak.length) return null;
   return (
     <>
       {fresh.length > 0 && (
@@ -110,6 +113,13 @@ function Attention({ keys }: { keys: Key[] }) {
           <button type="button" className="link" onClick={() => set({ view: "keys", selectedKey: open[0].id })}>Fix</button>
         </div>
       )}
+      {weak.map((k) => (
+        <div key={k.id} className="notice notice-warn">
+          <Icon name="warn" />
+          <p>{k.name}: {advice(k)!.long}</p>
+          <button type="button" className="link" onClick={() => set({ replacing: k.id })}>Replace</button>
+        </div>
+      ))}
     </>
   );
 }
@@ -131,6 +141,7 @@ function Bay({ hosts, keys, live, usesAgent, usesPassword, moreKeys, moreHosts }
   const [focus, setFocus] = useState<{ key?: string; host?: string }>({});
   const [drag, setDrag] = useState<{ key: Key; from: Point; to: Point; over: string | null } | null>(null);
   const [menu, setMenu] = useState<{ at: MenuAt; key?: Key; host?: Host } | null>(null);
+  const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   const measure = useCallback(() => {
     const b = box.current?.getBoundingClientRect();
@@ -170,16 +181,16 @@ function Bay({ hosts, keys, live, usesAgent, usesPassword, moreKeys, moreHosts }
       if (!moved) return; // A click, which opens the menu instead.
       const target = ev.type === "pointerup" ? hosts.find((h) => h.id === over(ev)) : undefined;
       if (target) {
-        setDrag(null);
-        void assignKey(target, key);
+        // The cord stays in the socket while the question is open.
+        setDrag({ key, from, to: points.sockets[target.id] ?? at(ev), over: target.id });
+        setMenu({ at: { x: ev.clientX + 8, y: ev.clientY + 8 }, key, host: target });
         return;
       }
       // Dropped on nothing: the cord springs back.
       const p0 = at(ev);
       const t0 = performance.now();
-      const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
       const step = (t: number) => {
-        const k = calm ? 1 : Math.min(1, (t - t0) / 200);
+        const k = calm() ? 1 : Math.min(1, (t - t0) / 200);
         const q = 1 - (1 - k) ** 3;
         if (k >= 1) setDrag(null);
         else {
@@ -301,7 +312,7 @@ function Bay({ hosts, keys, live, usesAgent, usesPassword, moreKeys, moreHosts }
           </div>
         )}
       </div>
-      {menu && <Menu at={menu.at} items={menu.key ? plugMenu(menu.key) : hostMenu(menu.host!)} label="Options" onClose={() => setMenu(null)} />}
+      {menu && <Menu at={menu.at} items={menu.key ? (menu.host ? dropMenu(menu.host, menu.key) : plugMenu(menu.key)) : hostMenu(menu.host!)} label="Options" onClose={() => { setMenu(null); setDrag(null); }} />}
     </section>
   );
 }

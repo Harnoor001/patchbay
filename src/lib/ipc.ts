@@ -3,13 +3,19 @@
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AppError, ConnectionInfo, Profile, SessionEvent } from "./types";
+import type { AppError, ConnectionInfo, Profile, Purpose, SessionEvent } from "./types";
 
 export interface OpenRequest {
   sessionId: string;
-  hostId: string;
+  /** Left out for a terminal on this computer. */
+  hostId?: string;
   profileId?: string;
   keyId?: string;
+  purpose?: Purpose;
+  /** Use a connection to the same place that is already open. */
+  share?: boolean;
+  /** Which tmux session a terminal keeps. */
+  slot?: number;
   cols: number;
   rows: number;
 }
@@ -26,7 +32,7 @@ export interface Transport {
   openSession(req: OpenRequest, onEvent: (e: SessionEvent) => void, onData: (b: Uint8Array) => void): Promise<void>;
   testConnection(req: TestRequest, onEvent: (e: SessionEvent) => void): Promise<ConnectionInfo>;
   write(id: string, data: string): Promise<void>;
-  on(event: "changed" | "menu" | "key-dropped" | "drop-failed" | "close-requested", f: (payload: never) => void): void;
+  on(event: "changed" | "menu" | "dropped" | "dragging" | "close-requested", f: (payload: never) => void): void;
   /** Ends the app once the user has agreed to close open sessions. */
   quit(): Promise<void>;
 }

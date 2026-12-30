@@ -13,9 +13,10 @@ const LIMIT: Duration = Duration::from_secs(20);
 /// Adds the line unless that key is already there. Works like ssh-copy-id.
 const ADD: &str = r#"sh -c 'umask 077; IFS= read -r line || exit 3; set -f; set -- $line; [ -n "$2" ] || exit 3; d="$HOME/.ssh"; f="$d/authorized_keys"; mkdir -p "$d" || exit 4; if [ -f "$f" ] && grep -qF -e "$2" "$f"; then echo present; exit 0; fi; if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then echo >> "$f" || exit 4; fi; printf "%s\n" "$line" >> "$f" || exit 4; chmod go-w "$HOME" "$d" "$f" 2>/dev/null; command -v restorecon >/dev/null 2>&1 && restorecon -F "$d" "$f" >/dev/null 2>&1; grep -qF -e "$2" "$f" && echo added'"#;
 
-/// Drops every line holding the first key, but only while the second one is in the file. Writes
-/// through the same file, so its owner, its mode and any link to it stay as they are.
-const DROP: &str = r#"sh -c 'umask 077; IFS= read -r old || exit 3; IFS= read -r new || exit 3; [ -n "$old" ] && [ -n "$new" ] || exit 3; f="$HOME/.ssh/authorized_keys"; n=$(grep -cF -e "$old" "$f") || { echo 0; exit 0; }; t=$(mktemp "$HOME/.ssh/patchbay.XXXXXX") || exit 4; grep -vF -e "$old" "$f" > "$t"; if grep -qF -e "$new" "$t"; then cat "$t" > "$f" && echo "$n"; r=$?; else r=5; fi; rm -f "$t"; exit $r'"#;
+/// Drops every line holding the first key, but only while the second one is in the file. The new
+/// file takes the old one's place in one step, so nobody is ever locked out by half a file. A
+/// linked file is written through instead, so that it stays linked.
+const DROP: &str = r#"sh -c 'umask 077; IFS= read -r old || exit 3; IFS= read -r new || exit 3; [ -n "$old" ] && [ -n "$new" ] || exit 3; f="$HOME/.ssh/authorized_keys"; n=$(grep -cF -e "$old" "$f") || { echo 0; exit 0; }; t=$(mktemp "$HOME/.ssh/patchbay.XXXXXX") || exit 4; r=0; cp -p "$f" "$t" || { rm -f "$t"; exit 4; }; grep -vF -e "$old" "$f" > "$t"; if [ $? -gt 1 ]; then r=4; elif grep -qF -e "$new" "$t"; then if [ -L "$f" ]; then cat "$t" > "$f"; else mv -f "$t" "$f"; fi && echo "$n" || r=4; else r=5; fi; rm -f "$t"; exit $r'"#;
 
 fn no(status: Option<u32>, said: String) -> AppError {
     let e = AppError::new(Code::Io, match status {
@@ -92,5 +93,19 @@ mod tests {
         assert_eq!(run(d.path(), DROP, "AAAAold\nAAAAtwo\n"), (Some(0), "0".into()));
         assert_eq!(run(d.path(), DROP, "\n\n").0, Some(3));
         assert_eq!(std::fs::read_dir(d.path().join(".ssh")).unwrap().count(), 1, "nothing is left behind");
+        // The mode stays, and so does a link to a file kept elsewhere.
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        std::fs::write(&f, "a AAAAold\na AAAAtwo\n").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(run(d.path(), DROP, "AAAAold\nAAAAtwo\n").1, "1");
+        assert_eq!((read().as_str(), mode(&f)), ("a AAAAtwo\n", 0o644));
+        let real = d.path().join("kept-elsewhere");
+        std::fs::write(&real, "a AAAAold\na AAAAtwo\n").unwrap();
+        std::fs::remove_file(&f).unwrap();
+        std::os::unix::fs::symlink(&real, &f).unwrap();
+        assert_eq!(run(d.path(), DROP, "AAAAold\nAAAAtwo\n").1, "1");
+        assert!(f.symlink_metadata().unwrap().is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "a AAAAtwo\n");
     }
 }

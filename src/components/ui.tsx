@@ -255,6 +255,15 @@ export function Check({ checked, onChange, children, disabled }: { checked: bool
   );
 }
 
+/** For things that are on or off right now, such as an open port. */
+export function Switch({ on, onChange, label, disabled }: { on: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
+  return (
+    <button type="button" role="switch" className="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={() => onChange(!on)}>
+      <i />
+    </button>
+  );
+}
+
 export function SecretInput({ id, value, onChange, placeholder, autoFocus, describedBy, visible, label }: { id?: string; value: string; onChange: (v: string) => void; placeholder?: string; autoFocus?: boolean; describedBy?: string; visible?: boolean; label?: string }) {
   const [shown, setShown] = useState(false);
   return (

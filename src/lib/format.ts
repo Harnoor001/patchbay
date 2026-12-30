@@ -39,3 +39,11 @@ export function list(items: string[]): string {
   if (items.length < 2) return items[0] ?? "";
   return `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 }
+
+/** A time in a list: the hour for this year, the year for older things. */
+export function stamp(t: number | null, now = new Date()): string {
+  if (!t) return "";
+  const d = new Date(t);
+  const day = { day: "numeric", month: "short" } as const;
+  return d.getFullYear() === now.getFullYear() ? d.toLocaleString("en-GB", { ...day, hour: "2-digit", minute: "2-digit" }) : d.toLocaleDateString("en-GB", { ...day, year: "numeric" });
+}

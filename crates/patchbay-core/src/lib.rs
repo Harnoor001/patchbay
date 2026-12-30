@@ -18,6 +18,7 @@ pub mod secrets;
 pub mod session;
 pub mod ssh_config;
 pub mod store;
+pub mod updates;
 pub mod validate;
 
 pub use crate::core::{Core, Paths, Platform};

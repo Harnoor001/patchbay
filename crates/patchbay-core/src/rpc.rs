@@ -18,6 +18,7 @@ use crate::model::*;
 use crate::secrets::{Secret, passphrase_account};
 use crate::session::files::OnConflict;
 use crate::session::prompt::Answer;
+use crate::updates;
 use crate::validate;
 
 fn args<T: DeserializeOwned>(v: Value) -> Result<T> {
@@ -685,6 +686,11 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
             }
             core.platform.open_url(&url)?;
             Ok(Value::Null)
+        }
+        "check_updates" => {
+            let answer = core.platform.fetch_release().await;
+            let answer = answer.ok_or_else(|| AppError::new(Code::Unreachable, "GitHub could not be reached.").hint("Check your internet connection."))?;
+            out(updates::newer(&answer, env!("CARGO_PKG_VERSION"))?)
         }
         _ => Err(AppError::invalid("That request was not understood.")),
     }
