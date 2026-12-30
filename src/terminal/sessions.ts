@@ -30,7 +30,7 @@ export function terminalTheme(s: TerminalSettings): "dark" | "light" {
   return get().look;
 }
 
-const colours = (s: TerminalSettings) => terminalColours(s.palette, terminalTheme(s));
+const colours = (s: TerminalSettings) => terminalColours(s.palette, terminalTheme(s), get().snap!.settings.finish);
 const fontStack = (s: TerminalSettings) => `${s.fontFamily ? `"${s.fontFamily.replace(/"/g, "")}", ` : ""}"${DEFAULT_FONT}", Menlo, monospace`;
 
 /** Sends keystrokes in order: one request at a time, joining whatever is typed meanwhile. */
@@ -359,6 +359,7 @@ export class Session extends Link {
     const { meter } = this;
     this.term.write(b, () => meter?.drawn(b.length));
     const tab = find(this.tabId);
+    if (tab && get().view === "overview") dispatchEvent(new CustomEvent("patchbay:traffic", { detail: tab.hostId }));
     if (tab && !tab.unread && (get().view !== "sessions" || tab.group !== activeGroup()?.id)) patch(this.tabId, { unread: true });
   }
 

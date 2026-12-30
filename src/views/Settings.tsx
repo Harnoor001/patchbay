@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { Icon } from "../components/Icon";
-import { Jack } from "../components/Jack";
+import { Cable, Jack } from "../components/Jack";
 import { type Release, updateNow } from "../components/updates";
 import { Button, Check, Dialog, Field, IconButton, SecretInput, Segmented } from "../components/ui";
 import { list, plural } from "../lib/format";
+import { FINISHES, SIZES, nextSize } from "../lib/finish";
 import { asError, ipc } from "../lib/ipc";
 import { attempt, refresh, saveSettings, toast, useStore } from "../lib/store";
-import type { TerminalSettings } from "../lib/types";
+import type { Finish, TerminalSettings } from "../lib/types";
 import { PALETTES, terminalColours } from "../terminal/themes";
 import { terminalTheme } from "../terminal/sessions";
 import { Authorities } from "./Authorities";
@@ -19,7 +20,7 @@ export function Settings() {
   const s = snap.settings;
   const t = s.terminal;
   const edit = (c: Partial<TerminalSettings>) => saveSettings((x) => ({ ...x, terminal: { ...x.terminal, ...c } }));
-  const colours = terminalColours(t.palette, terminalTheme(t));
+  const colours = terminalColours(t.palette, terminalTheme(t), s.finish);
   const hidden = snap.keys.filter((k) => k.hidden);
   const [custom, setCustom] = useState(!FONTS.includes(t.fontFamily));
 
@@ -43,6 +44,21 @@ export function Settings() {
       <section>
         <h2>Appearance</h2>
         <Segmented label="Theme" value={s.theme} onChange={(theme) => saveSettings((x) => ({ ...x, theme }))} options={[{ value: "system", label: "Match system" }, { value: "light", label: "Light" }, { value: "dark", label: "Dark" }]} />
+        <div className="finishes" role="radiogroup" aria-label="Finish">
+          {FINISHES.map((f) => (
+            <label key={f.id} className={s.finish === f.id ? "on" : ""}>
+              <input type="radio" name="finish" checked={s.finish === f.id} onChange={() => saveSettings((x) => ({ ...x, finish: f.id }))} />
+              <Swatch finish={f.id} />
+              {f.name}
+            </label>
+          ))}
+        </div>
+        <div className="stepper" role="group" aria-label="Interface text size">
+          <span className="grow"><strong>Text size</strong><small>The whole interface grows with it. The terminal&rsquo;s own size is below.</small></span>
+          <Button disabled={s.interfaceSize <= SIZES[0]} aria-label="Smaller text" onClick={() => resize(-1)}><span className="a-small">A</span></Button>
+          <output aria-live="polite">{s.interfaceSize}%</output>
+          <Button disabled={s.interfaceSize >= SIZES.at(-1)!} aria-label="Larger text" onClick={() => resize(1)}><span className="a-large">A</span></Button>
+        </div>
       </section>
 
       <section>
@@ -111,6 +127,17 @@ export function Settings() {
 
       <Updates />
     </div>
+  );
+}
+
+const resize = (by: number) => saveSettings((x) => ({ ...x, interfaceSize: nextSize(x.interfaceSize, by) }));
+
+/** The case, a sheet and a cord in one finish. */
+function Swatch({ finish }: { finish: Finish }) {
+  return (
+    <span className="swatch plate" data-finish={finish}>
+      <svg viewBox="0 0 120 64" aria-hidden><Cable className="live" style={{ color: "var(--cord-1)" }} d="M-6 20C40 24 62 56 126 40" /></svg>
+    </span>
   );
 }
 

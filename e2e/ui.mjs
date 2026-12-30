@@ -18,6 +18,48 @@ const openHost = async (a, name) => {
 };
 const tab = (a, name) => a.page.getByRole("tab", { name: new RegExp(name) });
 
+/** Runs in the page: words with less than 4.5:1 against what is behind them, 3:1 when large, and cords with less than 3:1. */
+const contrasts = () => {
+  const c = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
+  const rgba = (v) => {
+    c.clearRect(0, 0, 1, 1);
+    c.fillStyle = v;
+    c.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = c.getImageData(0, 0, 1, 1).data;
+    return [r, g, b, a / 255];
+  };
+  const over = (top, under) => [0, 1, 2].map((i) => top[i] * top[3] + under[i] * (1 - top[3]));
+  const light = (x) => {
+    const [r, g, b] = x.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const ratio = (a, b) => {
+    const [x, y] = [light(a), light(b)].sort((p, q) => q - p);
+    return (x + 0.05) / (y + 0.05);
+  };
+  const behind = (e) => {
+    const layers = [];
+    for (let x = e; x; x = x.parentElement) layers.unshift(rgba(getComputedStyle(x).backgroundColor));
+    return layers.reduce((under, top) => over(top, under), [255, 255, 255]);
+  };
+  const out = [];
+  for (const e of document.querySelectorAll("body *")) {
+    if (e.closest(".xterm, .swatch, .toasts, svg, .sample, :disabled, .cord.dim") || !e.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
+    if (![...e.childNodes].some((n) => n.nodeType === 3 && n.data.trim())) continue;
+    const s = getComputedStyle(e);
+    const under = behind(e);
+    const got = ratio(over(rgba(s.color), under), under);
+    const size = Number.parseFloat(s.fontSize);
+    const least = size >= 24 || (size >= 18.6 && s.fontWeight >= 660) ? 3 : 4.5;
+    if (got < least) out.push(`"${e.textContent.trim().slice(0, 24)}" ${got.toFixed(2)}`);
+  }
+  for (const e of document.querySelectorAll(".bay .cable-body")) {
+    const got = ratio(rgba(getComputedStyle(e).stroke), behind(e.closest(".bay")));
+    if (got < 3) out.push(`cord ${getComputedStyle(e).color} ${got.toFixed(2)}`);
+  }
+  return out;
+};
+
 const scenarios = {
   async keys(step) {
     const a = await app(browser, base, "keys");
@@ -627,6 +669,7 @@ const scenarios = {
       execFileSync("rm", [join(a.home, "say-no")]);
       await a.button("Try again").click();
       await a.state("Open");
+      await until(async () => (await a.screen()).trim(), "the shell's prompt");
       await a.type("echo here-$((9*9))");
       await a.sees("here-81");
       same(await page.locator(".status").getByRole("button", { name: "Files" }).count(), 0, "no server tools for this one");
@@ -1167,6 +1210,122 @@ const scenarios = {
     return a;
   },
 
+  async looks(step) {
+    const a = await app(browser, base, "looks");
+    const { page } = a;
+    const css = (sel, what) => page.locator(sel).first().evaluate((e, w) => getComputedStyle(e)[w], what);
+    const root = () => page.evaluate(() => Math.round(Number.parseFloat(getComputedStyle(document.documentElement).fontSize) * 10) / 10);
+    await step("a cable lies loose until its host is connected, then sits in the socket", async () => {
+      same(await page.locator(".cord .plug").count(), 4, "loose ends");
+      await openHost(a, "lab");
+      await trust(a);
+      await a.state("Connected");
+      await a.nav("Overview");
+      await until(async () => (await page.locator(".cord .plug").count()) === 3, "one end is seated");
+      same(await page.locator(".cord.live").count(), 1, "bright cables");
+    });
+    await step("light runs along the cable when the server sends something, and only then", async () => {
+      const lights = () => page.locator(".cable-light").evaluateAll((all) => all.filter((e) => e.getAnimations().length).length);
+      await sleep(1000);
+      same(await lights(), 0, "lights while it is quiet");
+      await a.nav("Active sessions");
+      await a.type("for i in 1 2 3 4 5 6 7 8 9; do echo line $i; sleep 0.4; done");
+      await a.nav("Overview");
+      await until(async () => (await lights()) === 1, "a light on the busy cable");
+      await until(async () => (await lights()) === 0, "it goes out", 9000);
+    });
+    await step("cables swing when moved, and come to rest", async () => {
+      const shapes = () => page.locator(".cable-body").evaluateAll((all) => all.map((e) => e.getAttribute("d")).join());
+      await page.setViewportSize({ width: 1020, height: 760 });
+      const seen = new Set();
+      for (let i = 0; i < 8; i++) {
+        seen.add(await shapes());
+        await sleep(30);
+      }
+      ok(seen.size > 3, `only ${seen.size} shapes`);
+      await sleep(1800);
+      const rest = await shapes();
+      await sleep(200);
+      same(await shapes(), rest, "shape at rest");
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await page.setViewportSize({ width: 1180, height: 760 });
+      await sleep(100);
+      const still = await shapes();
+      await sleep(150);
+      same(await shapes(), still, "shape with less motion");
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+    });
+    await step("the interface grows with its own text size, and the terminal with its own", async () => {
+      same(await root(), 16, "size to begin with");
+      await page.keyboard.press("Meta+=");
+      await until(async () => (await root()) === 17.6, "110%");
+      same(Number.parseFloat(await css("body", "fontSize")).toFixed(1), "15.4", "words");
+      same(a.db().settings.terminal.fontSize, 13, "the terminal's size");
+      await a.nav("Active sessions");
+      await page.keyboard.press("Meta+=");
+      await until(() => a.db().settings.terminal.fontSize === 14, "the terminal grew");
+      same(await root(), 17.6, "the interface did not");
+      await a.nav("Settings");
+      await a.button("Larger text").click();
+      await page.getByText("120%", { exact: true }).waitFor();
+      await page.keyboard.press("Meta+0");
+      await until(async () => (await root()) === 16, "back to 100%");
+      same(a.db().settings.interfaceSize, 100, "saved size");
+    });
+    await step("nothing is cut off or pushed out at the largest size, or in the smallest window", async () => {
+      const wide = [];
+      for (const [size, width, height] of [[160, 1180, 760], [130, 820, 520], [80, 820, 520]]) {
+        await page.setViewportSize({ width, height });
+        await a.nav("Settings");
+        for (let tries = 0, now = await root(); now !== (16 * size) / 100; now = await root()) {
+          if (++tries > 9) throw new Error(`the size stays at ${now}`);
+          await a.button(now < (16 * size) / 100 ? "Larger text" : "Smaller text").click();
+          await until(async () => (await root()) !== now, "another size");
+        }
+        for (const view of ["Overview", "Hosts", "SSH keys", "Ports", "Commands", "Settings", "Active sessions"]) {
+          await a.nav(view);
+          await sleep(60);
+          const out = await page.evaluate(() => {
+            const edge = document.querySelector("main").getBoundingClientRect().right;
+            return [...document.querySelectorAll("main :is(button, input, h1, h2, select)")].filter((e) => e.checkVisibility({ visibilityProperty: true }) && !e.closest(".tabs, .segmented, .choices, .finishes, .check") && e.getBoundingClientRect().right > edge + 1).map((e) => e.getAttribute("aria-label") || e.textContent.trim().slice(0, 30));
+          });
+          if (out.length) wide.push(`${size}% ${width}px ${view}: ${out.join(", ")}`);
+        }
+        if (size === 160) {
+          await a.nav("Overview");
+          await a.shot("looks-largest");
+        }
+      }
+      same(wide, [], "controls outside the window");
+      await page.setViewportSize({ width: 1180, height: 760 });
+      await page.keyboard.press("Escape");
+      await a.nav("Overview");
+      await page.keyboard.press("Meta+0");
+      await until(async () => (await root()) === 16, "back to 100%");
+    });
+    await step("every finish can be read, light and dark", async () => {
+      const poor = [];
+      await a.nav("Settings");
+      for (const finish of ["Ultramarine", "Oxblood", "Evergreen", "Graphite"]) {
+        await a.nav("Settings");
+        await page.locator(".finishes label", { hasText: finish }).click();
+        await until(() => a.db().settings.finish === finish.toLowerCase(), "saved finish");
+        for (const colorScheme of ["light", "dark"]) {
+          await page.emulateMedia({ colorScheme });
+          for (const view of ["Settings", "Hosts", "SSH keys", "Overview", "Active sessions"]) {
+            await a.nav(view);
+            await page.mouse.move(4, 400);
+            await sleep(240);
+            for (const x of await page.evaluate(contrasts)) poor.push(`${finish} ${colorScheme} ${view}: ${x}`);
+          }
+          await a.nav("Overview");
+          await a.shot(`looks-${finish.toLowerCase()}-${colorScheme}`);
+        }
+      }
+      same([...new Set(poor)], [], "hard to read");
+    });
+    return a;
+  },
   async protection(step) {
     const a = await app(browser, base, "protection", { theme: "dark" });
     const { page } = a;

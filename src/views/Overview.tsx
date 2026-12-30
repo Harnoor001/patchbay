@@ -1,5 +1,6 @@
 import { type PointerEvent, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Jack, cordColor, cordPath } from "../components/Jack";
+import { type CordSpec, Cords, type Point } from "../components/Cords";
+import { Cable, Jack, Plug } from "../components/Jack";
 import { dropMenu, hostMenu, plugMenu } from "../components/hostMenu";
 import { Icon } from "../components/Icon";
 import { Button, Menu, type MenuAt, MenuButton, cx, useSize } from "../components/ui";
@@ -12,11 +13,6 @@ import { connectHost } from "../terminal/sessions";
 
 const MOST_HOSTS = 12;
 const MOST_KEYS = 10;
-
-interface Point {
-  x: number;
-  y: number;
-}
 
 /** What a host is plugged into: a key, or one of the two neutral sockets. */
 const sourceOf = (h: Host) => {
@@ -70,14 +66,15 @@ export function Overview() {
 function Nothing() {
   return (
     <div className="empty">
-      <svg width="220" height="90" viewBox="0 0 220 90" aria-hidden>
-        <path className="empty-cord" d="M20 26C80 86 110 8 168 52" />
-        <g transform="translate(10 16)" style={{ color: "var(--cord-1)" }}>
-          <circle className="jack-ring" cx="10" cy="10" r="8" />
-          <circle className="jack-pin" cx="10" cy="10" r="5.4" />
-        </g>
-        <circle className="jack-ring" cx="196" cy="60" r="8" style={{ color: "var(--ink-3)" }} />
-      </svg>
+      <div className="plate empty-art">
+        <svg viewBox="0 0 340 120" aria-hidden>
+          <g style={{ color: "var(--cord-1)" }}>
+            <Cable className="live" d="M-20 34C70 40 70 104 150 92C176 88 186 74 204 66" />
+            <Plug transform="translate(206 65) rotate(-20)" />
+          </g>
+        </svg>
+        <Jack size={34} />
+      </div>
       <h2>Nothing is plugged in yet</h2>
       <p>Add a server you connect to, and make a key if you do not have one. Your keys stay on this computer.</p>
       <div className="row">
@@ -137,7 +134,7 @@ interface BayProps {
 /** The patchbay itself: keys on the left, machines on the right, a cord for each pairing. */
 function Bay({ hosts, keys, live, usesAgent, usesPassword, moreKeys, moreHosts }: BayProps) {
   const box = useRef<HTMLDivElement>(null);
-  const [points, setPoints] = useState<{ plugs: Record<string, Point>; sockets: Record<string, Point> }>({ plugs: {}, sockets: {} });
+  const [points, setPoints] = useState<{ plugs: Record<string, Point>; sockets: Record<string, Point>; scale: number }>({ plugs: {}, sockets: {}, scale: 1 });
   const [focus, setFocus] = useState<{ key?: string; host?: string }>({});
   const [drag, setDrag] = useState<{ key: Key; from: Point; to: Point; over: string | null } | null>(null);
   const [menu, setMenu] = useState<{ at: MenuAt; key?: Key; host?: Host } | null>(null);
@@ -154,7 +151,7 @@ function Bay({ hosts, keys, live, usesAgent, usesPassword, moreKeys, moreHosts }
       }
       return out;
     };
-    const next = { plugs: read("data-plug"), sockets: read("data-socket") };
+    const next = { plugs: read("data-plug"), sockets: read("data-socket"), scale: Number.parseFloat(getComputedStyle(document.documentElement).fontSize) / 16 };
     setPoints((old) => (JSON.stringify(old) === JSON.stringify(next) ? old : next));
   }, []);
   useLayoutEffect(measure);
@@ -206,18 +203,20 @@ function Bay({ hosts, keys, live, usesAgent, usesPassword, moreKeys, moreHosts }
     addEventListener("pointercancel", end);
   };
 
-  const cords = hosts.flatMap((h) => {
+  const rest = 46 * points.scale; // Where a loose plug lies, just short of its socket.
+  const cords = hosts.flatMap((h): CordSpec[] => {
     const source = sourceOf(h);
-    const a = points.plugs[source];
-    const b = points.sockets[h.id];
-    if (!a || !b) return [];
-    const cord = keys.find((k) => k.id === source)?.cord;
+    const from = points.plugs[source];
+    const at = points.sockets[h.id];
+    if (!from || !at) return [];
     const lit = focus.key === source || focus.host === h.id;
-    return [{ id: h.id, d: cordPath(a.x, a.y, b.x, b.y), cord, neutral: cord === undefined, lit, dim: !!(focus.key || focus.host) && !lit, live: live[h.id] }];
+    const seated = !!live[h.id];
+    return [{ id: h.id, from, to: seated ? at : { x: at.x - rest, y: at.y }, seated, cord: keys.find((k) => k.id === source)?.cord, lit, dim: !!(focus.key || focus.host) && !lit, live: live[h.id] === "connected", busy: live[h.id] === "connecting" }];
   });
+  if (drag) cords.push({ id: "held", from: drag.from, to: drag.to, seated: false, cord: drag.key.cord, lit: true, held: true });
 
   return (
-    <section className={cx("bay", drag && "bay-dragging")} ref={box} aria-label="Keys and the hosts they open">
+    <section className={cx("plate bay", drag && "bay-dragging")} ref={box} aria-label="Keys and the hosts they open">
       <div className="bay-keys">
         <h2>Keys</h2>
         <ul>
@@ -242,7 +241,7 @@ function Bay({ hosts, keys, live, usesAgent, usesPassword, moreKeys, moreHosts }
                   setMenu({ at: { x: r.left, y: r.bottom + 4 }, key: k });
                 }}
               >
-                <Jack cord={k.cord} state="plug" />
+                <Jack cord={k.cord} state="plug" size={28} />
               </button>
             </li>
           ))}
@@ -253,21 +252,7 @@ function Bay({ hosts, keys, live, usesAgent, usesPassword, moreKeys, moreHosts }
         {!keys.length && <Button small icon="key" onClick={() => set({ view: "keys", keyDialog: "generate" })}>Generate a key</Button>}
       </div>
 
-      <svg className="cords" aria-hidden>
-        {cords.map((c) => (
-          <g key={c.id} className={cx("cord", c.lit && "lit", c.dim && "dim", c.live && "live", c.live === "connecting" && "busy", c.neutral && "neutral")} style={{ color: cordColor(c.cord) }}>
-            <path className="cord-shade" d={c.d} />
-            <path className="cord-line" d={c.d} />
-          </g>
-        ))}
-        {drag && (
-          <g className="cord lit" style={{ color: cordColor(drag.key.cord) }}>
-            <path className="cord-shade" d={cordPath(drag.from.x, drag.from.y, drag.to.x, drag.to.y)} />
-            <path className="cord-line" d={cordPath(drag.from.x, drag.from.y, drag.to.x, drag.to.y)} />
-            <circle className="cord-end" cx={drag.to.x} cy={drag.to.y} r="7" />
-          </g>
-        )}
-      </svg>
+      <Cords cords={cords} scale={points.scale} />
 
       <div className="bay-hosts">
         <h2>Hosts</h2>
@@ -290,10 +275,10 @@ function Bay({ hosts, keys, live, usesAgent, usesPassword, moreKeys, moreHosts }
               >
                 <button type="button" className="bay-open" onClick={() => void connectHost(h.id)} onFocus={() => setFocus({ host: h.id })} onBlur={() => setFocus({})}>
                   <span data-socket={h.id} className="bay-socket">
-                    <Jack cord={key?.cord} state={status === "connected" ? "live" : status === "connecting" ? "busy" : status === "failed" ? "failed" : "idle"} />
+                    <Jack size={28} cord={key?.cord} state={status === "connected" ? "live" : status === "connecting" ? "busy" : status === "failed" ? "failed" : "idle"} />
                   </span>
                   <span className="bay-name">
-                    <strong>{h.name}{h.pinned && <Icon name="pin" size={12} />}</strong>
+                    <strong>{h.name}{h.pinned && <Icon name="pin" size={13} />}</strong>
                     <small>{h.description || address(p)}</small>
                   </span>
                   <span className="bay-when">{status === "connected" ? "Connected" : status === "connecting" ? "Connecting" : status === "failed" ? "Failed" : ago(h.lastConnectedAt)}</span>
@@ -324,7 +309,7 @@ function Neutral({ id, name, note, onFocus }: { id: string; name: string; note: 
         <strong>{name}</strong>
         <small>{note}</small>
       </span>
-      <span className="bay-plug" data-plug={id}><Jack state="plug" /></span>
+      <span className="bay-plug" data-plug={id}><Jack state="plug" size={28} /></span>
     </li>
   );
 }

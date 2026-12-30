@@ -4,6 +4,7 @@ import {
   House, Keyboard, Laptop, Play, Rows2, ScrollText, Square, Upload,
 } from "lucide-react";
 import type { ReactNode } from "react";
+import { rem } from "./Jack";
 
 const lucide = {
   import: ArrowDownToLine, check: Check, down: ChevronDown, right: ChevronRight, alert: CircleAlert, copy: Copy, enter: CornerDownLeft, download: Download,
@@ -70,13 +71,14 @@ const own: Record<string, ReactNode> = {
 export type IconName = keyof typeof lucide | "overview" | "hosts" | "keys" | "sessions" | "ports" | "commands" | "settings";
 
 export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
+  const scaled = { width: rem(size), height: rem(size) };
   if (name in own) {
     return (
-      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <svg style={scaled} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
         {own[name]}
       </svg>
     );
   }
   const L = lucide[name as keyof typeof lucide];
-  return <L size={size} strokeWidth={1.7} aria-hidden />;
+  return <L style={scaled} strokeWidth={1.7} aria-hidden />;
 }

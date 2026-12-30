@@ -21,13 +21,13 @@ export function Route({ stage, names, cord, state }: { stage: Omit<StageEvent, "
   const at = state === "done" ? names.length : (stage?.hop ?? 1) - 1;
   return (
     <ol className="route" style={{ color: cordColor(cord) }}>
-      <li className="done"><Jack cord={cord} state="plug" /><span>This computer</span></li>
+      <li className="done"><Jack size={36} cord={cord} state="plug" /><span>This computer</span></li>
       {names.map((n, i) => {
         const s = i < at ? "done" : i > at ? "wait" : state;
         return (
           <li key={i} className={s}>
             <i className="route-cord" />
-            <Jack cord={cord} state={s === "done" ? "live" : s === "busy" ? "busy" : s === "failed" ? "failed" : "idle"} />
+            <Jack size={36} cord={cord} state={s === "done" ? "live" : s === "busy" ? "busy" : s === "failed" ? "failed" : "idle"} />
             <span>{n}</span>
           </li>
         );

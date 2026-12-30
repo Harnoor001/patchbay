@@ -60,6 +60,8 @@ await Promise.all(
     for (const n of ["University Lab Server", "Cloud Development Machine"]) {
       await a.nav("Hosts");
       await a.button(`Connect to ${n}`).click();
+      await a.button("Trust and connect").waitFor();
+      if (n === "University Lab Server") await shot("connecting");
       await a.button("Trust and connect").click();
       await a.state("Connected");
     }
@@ -107,6 +109,7 @@ await Promise.all(
     await shot("commands");
     await a.nav("Overview");
     await page.mouse.move(700, 700);
+    await sleep(1500);
     await shot("overview");
     await a.nav("Hosts");
     await shot("hosts");
@@ -118,7 +121,6 @@ await Promise.all(
     await page.keyboard.press("Escape");
     await a.nav("SSH keys");
     await page.locator(".key-list button", { hasText: "Lab H100" }).click();
-    await page.locator(".key-detail").evaluate((e) => e.scrollTo(0, 260));
     await shot("keys");
     await a.nav("Settings");
     await shot("settings");

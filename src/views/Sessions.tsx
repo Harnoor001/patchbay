@@ -69,10 +69,10 @@ export function Sessions({ visible }: { visible: boolean }) {
 
   // New font, colours or theme: every open terminal follows at once.
   const appLook = useStore((s) => s.look);
-  const terminal = snap.settings.terminal;
+  const { terminal, finish } = snap.settings;
   useEffect(() => {
     eachSession((s) => s.apply(terminal));
-  }, [terminal, appLook]);
+  }, [terminal, appLook, finish]);
 
   const placed = group && place(group.layout);
   return (
@@ -88,7 +88,7 @@ export function Sessions({ visible }: { visible: boolean }) {
           </MenuButton>
         </header>
       )}
-      <div ref={stage} className="stage" style={{ "--term-bg": terminalColours(terminal.palette, terminalTheme(terminal)).background } as CSSProperties}>
+      <div ref={stage} className="stage" style={{ "--term-bg": terminalColours(terminal.palette, terminalTheme(terminal), finish).background } as CSSProperties}>
         {tabs.map((t) => {
           const box = placed?.boxes[t.id];
           return (
@@ -368,7 +368,7 @@ function Progress({ tab }: { tab: Tab }) {
   const { key, profile } = look(tab, snap);
   if (tab.pane.kind === "local") return null;
   return (
-    <div className="cover">
+    <div className="cover plate">
       <div className="cover-in">
         <Route stage={tab.stage} names={hopNames(tab, snap)} cord={key?.cord} state="busy" />
         {tab.prompts.length ? (
@@ -449,7 +449,7 @@ function Failed({ tab, mine }: { tab: Tab; mine: boolean }) {
   const local = tab.pane.kind === "local";
   const wrongSignIn = tab.error?.code === "authFailed" || tab.error?.code === "keyMissing";
   return (
-    <div className="cover">
+    <div className="cover plate">
       <div className="cover-in">
         {!local && <Route stage={tab.stage} names={hopNames(tab, snap)} cord={key?.cord} state="failed" />}
         <div className="failure" role="alert">

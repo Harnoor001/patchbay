@@ -82,6 +82,20 @@ fn show(app: &AppHandle) {
     }
 }
 
+/// `--case` in app.css, behind the page, so opening and resizing never flash white.
+fn case_colour(finish: &str, dark: bool) -> (u8, u8, u8) {
+    match (finish, dark) {
+        ("oxblood", false) => (241, 195, 204),
+        ("oxblood", true) => (28, 6, 9),
+        ("evergreen", false) => (192, 216, 198),
+        ("evergreen", true) => (3, 18, 11),
+        ("graphite", false) => (208, 209, 211),
+        ("graphite", true) => (14, 14, 15),
+        (_, false) => (185, 211, 246),
+        (_, true) => (6, 13, 32),
+    }
+}
+
 fn open_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
         .title("Patchbay")
@@ -99,8 +113,9 @@ fn open_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .hidden_title(true)
         .traffic_light_position(tauri::LogicalPosition::new(19.0, 26.0));
     let window = builder.build()?;
-    // Matches the page, so opening and resizing never flash white.
-    let (r, g, b) = if window.theme()? == Theme::Dark { (19, 28, 29) } else { (222, 230, 225) };
+    let (theme, finish) = app.state::<Core>().store.read(|db| (db.settings.theme.clone(), db.settings.finish.clone()));
+    let dark = theme == "dark" || (theme != "light" && window.theme()? == Theme::Dark);
+    let (r, g, b) = case_colour(&finish, dark);
     window.set_background_color(Some(Color(r, g, b, 255)))?;
     Ok(window)
 }

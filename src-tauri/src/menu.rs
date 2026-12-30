@@ -44,9 +44,9 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
                 .separator()
                 .item(&item("sidebar", "Show or Hide Sidebar", Some("Cmd+B"))?)
                 .separator()
-                .item(&item("zoom-in", "Bigger Terminal Text", Some("Cmd+="))?)
-                .item(&item("zoom-out", "Smaller Terminal Text", Some("Cmd+-"))?)
-                .item(&item("zoom-reset", "Default Terminal Text", Some("Cmd+0"))?)
+                .item(&item("zoom-in", "Bigger Text", Some("Cmd+="))?)
+                .item(&item("zoom-out", "Smaller Text", Some("Cmd+-"))?)
+                .item(&item("zoom-reset", "Default Text Size", Some("Cmd+0"))?)
                 .separator()
                 .fullscreen()
                 .build()?,

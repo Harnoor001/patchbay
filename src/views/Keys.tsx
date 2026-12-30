@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Icon } from "../components/Icon";
-import { CORD_NAMES, Jack, cordColor } from "../components/Jack";
+import { CORD_NAMES, Cable, Jack, cordColor } from "../components/Jack";
 import { ask } from "../components/Overlays";
 import { Button, Check, CopyButton, Dialog, Field, MenuButton, SecretInput, Segmented, cx } from "../components/ui";
 import { date, list, plural } from "../lib/format";
@@ -135,7 +135,11 @@ function Detail({ k }: { k: Key }) {
 
   return (
     <article className="key-detail">
-      <div className="key-title">
+      <div className="key-title plate">
+        <svg className="key-art" viewBox="0 0 300 120" preserveAspectRatio="xMaxYMid slice" aria-hidden>
+          {used.length > 0 && <Cable className="live" style={{ color: cordColor(k.cord) }} d="M238 50C240 116 128 58 52 132" />}
+        </svg>
+        <Jack size={44} cord={k.cord} state={used.length ? "plug" : "idle"} />
         <input className="title-input" aria-label="Key name" value={name} maxLength={80} onChange={(e) => setName(e.target.value)} onBlur={() => dirty && name.trim() && void edit({})} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
         <input className="description-input" aria-label="Description" placeholder="Add a description, such as Lab H100" value={description} maxLength={300} onChange={(e) => setDescription(e.target.value)} onBlur={() => dirty && name.trim() && void edit({})} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
       </div>
@@ -166,7 +170,7 @@ function Detail({ k }: { k: Key }) {
           <dt>Cord</dt>
           <dd className="cord-picker" role="radiogroup" aria-label="Cord colour">
             {CORD_NAMES.map((n, i) => (
-              <button key={n} type="button" role="radio" aria-checked={i === k.cord} aria-label={n} title={n} style={{ color: cordColor(i) }} onClick={() => void edit({ cord: i })} />
+              <button key={n} type="button" role="radio" aria-checked={i === k.cord} aria-label={n} title={n} onClick={() => void edit({ cord: i })}><Jack cord={i} state="plug" size={24} /></button>
             ))}
           </dd>
         </div>

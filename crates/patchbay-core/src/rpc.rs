@@ -282,6 +282,7 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
             let mut s: Settings = args(a)?;
             // These are changed by their own requests, which ask the owner first.
             (s.touch_id, s.local_terminal) = core.store.read(|db| (db.settings.touch_id, db.settings.local_terminal));
+            s.interface_size = s.interface_size.clamp(80, 160);
             let t = &mut s.terminal;
             t.font_size = t.font_size.clamp(8.0, 32.0);
             t.line_height = t.line_height.clamp(1.0, 2.0);

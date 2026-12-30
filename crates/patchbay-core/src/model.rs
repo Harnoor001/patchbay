@@ -294,6 +294,10 @@ impl Default for TerminalSettings {
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub theme: String,
+    /// The colour of the case: "ultramarine", "oxblood", "evergreen" or "graphite".
+    pub finish: String,
+    /// The size of the interface in percent. The terminal has its own.
+    pub interface_size: u16,
     pub terminal: TerminalSettings,
     pub confirm_close: bool,
     /// "builtin", or the id of another terminal app to open connections in.
@@ -316,6 +320,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: "system".into(),
+            finish: "ultramarine".into(),
+            interface_size: 100,
             terminal: TerminalSettings::default(),
             confirm_close: true,
             open_in: "builtin".into(),

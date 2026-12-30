@@ -1,6 +1,8 @@
 import { Component, type ReactNode, useEffect, useLayoutEffect, useMemo } from "react";
 import { HostSheet } from "./components/HostSheet";
 import { Icon } from "./components/Icon";
+import { JackDefs } from "./components/Jack";
+import { nextSize } from "./lib/finish";
 import { KeyDialogs } from "./components/KeyDialogs";
 import { ask, Overlays } from "./components/Overlays";
 import { Palette } from "./components/Palette";
@@ -29,8 +31,11 @@ const VIEWS: { id: View; label: string }[] = [
   { id: "commands", label: "Commands" },
 ];
 
-const zoom = (by: number | null) =>
-  saveSettings((s) => ({ ...s, terminal: { ...s.terminal, fontSize: by === null ? 13 : Math.min(32, Math.max(8, s.terminal.fontSize + by)) } }));
+/** With a terminal in front it is the terminal's text that grows, and everywhere else the interface. */
+const zoom = (by: number | null) => {
+  if (get().view === "sessions" && get().activeTab) saveSettings((s) => ({ ...s, terminal: { ...s.terminal, fontSize: by === null ? 13 : Math.min(32, Math.max(8, s.terminal.fontSize + by)) } }));
+  else saveSettings((s) => ({ ...s, interfaceSize: by === null ? 100 : nextSize(s.interfaceSize, by) }));
+};
 
 /** Opening the sessions puts the keyboard in the terminal that was used last. */
 const showSessions = () => {
@@ -134,6 +139,15 @@ function shortcut(e: KeyboardEvent) {
 
 function useTheme() {
   const theme = useStore((s) => s.snap?.settings.theme ?? "system");
+  const finish = useStore((s) => s.snap?.settings.finish ?? "ultramarine");
+  const size = useStore((s) => s.snap?.settings.interfaceSize ?? 100);
+  useLayoutEffect(() => {
+    document.documentElement.dataset.finish = finish;
+  }, [finish]);
+  useLayoutEffect(() => {
+    document.documentElement.style.fontSize = `${(16 * size) / 100}px`;
+    dispatchEvent(new Event("resize")); // Whatever is measured in pixels is measured again.
+  }, [size]);
   useLayoutEffect(() => {
     const dark = matchMedia("(prefers-color-scheme: dark)");
     const apply = () => {
@@ -210,6 +224,7 @@ export function App() {
   };
   return (
     <div className={cx("app", !sidebar && "app-wide")}>
+      <JackDefs />
       {sidebar && (
         <nav className="side" aria-label="Main">
           <div className="side-top" data-tauri-drag-region />
