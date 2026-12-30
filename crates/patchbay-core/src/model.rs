@@ -1,0 +1,283 @@
+//! Everything that is saved to disk. No secret ever appears in these types: saved passwords
+//! and passphrases live in the OS keychain, and only a "there is one" flag lives here.
+
+use serde::{Deserialize, Serialize};
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+pub fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum AuthMethod {
+    #[default]
+    Key,
+    Agent,
+    Password,
+}
+
+/// A machine to pass through on the way to the target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Jump {
+    /// Another saved host, with its own profile, key and known_hosts entry.
+    Host { host_id: String, profile_id: Option<String> },
+    /// A bare address. Uses the agent, then the same key as the target.
+    Address { hostname: String, port: u16, username: Option<String> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Advanced {
+    pub connect_timeout_secs: u32,
+    /// 0 turns keepalives off.
+    pub keepalive_secs: u32,
+    pub term: String,
+    /// Typed into the shell once it is open.
+    pub startup_command: String,
+    pub env: Vec<EnvVar>,
+}
+
+impl Default for Advanced {
+    fn default() -> Self {
+        Self {
+            connect_timeout_secs: 15,
+            keepalive_secs: 30,
+            term: "xterm-256color".into(),
+            startup_command: String::new(),
+            env: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvVar {
+    pub name: String,
+    pub value: String,
+}
+
+/// One way of reaching a host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Profile {
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    pub hostname: String,
+    pub port: u16,
+    pub username: String,
+    #[serde(default)]
+    pub auth: AuthMethod,
+    #[serde(default)]
+    pub key_id: Option<String>,
+    #[serde(default)]
+    pub jumps: Vec<Jump>,
+    #[serde(default)]
+    pub advanced: Advanced,
+    #[serde(default)]
+    pub has_saved_password: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastResult {
+    pub ok: bool,
+    pub at: i64,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+/// Where a host came from, so a later change to `~/.ssh/config` can be offered as an update.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigOrigin {
+    pub alias: String,
+    pub signature: String,
+    /// The profile the config entry was read into.
+    pub profile_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Host {
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
+    pub profiles: Vec<Profile>,
+    #[serde(default)]
+    pub default_profile_id: String,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+    #[serde(default)]
+    pub last_connected_at: Option<i64>,
+    #[serde(default)]
+    pub last_result: Option<LastResult>,
+    #[serde(default)]
+    pub config_origin: Option<ConfigOrigin>,
+}
+
+impl Host {
+    pub fn profile(&self, id: Option<&str>) -> Option<&Profile> {
+        let wanted = id.unwrap_or(&self.default_profile_id);
+        self.profiles
+            .iter()
+            .find(|p| p.id == wanted)
+            .or_else(|| if id.is_none() { self.profiles.first() } else { None })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Workspace {
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum KeyOrigin {
+    #[default]
+    Discovered,
+    Imported,
+    Generated,
+}
+
+/// What the user has said about a key. The key itself stays in its file.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct KeyRecord {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    /// Index into the cord palette.
+    pub cord: u8,
+    pub private_path: Option<String>,
+    pub public_path: Option<String>,
+    pub fingerprint: Option<String>,
+    pub hidden: bool,
+    pub origin: KeyOrigin,
+    pub added_at: i64,
+    pub has_saved_passphrase: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryEntry {
+    pub id: String,
+    pub host_id: String,
+    pub profile_id: String,
+    pub key_id: Option<String>,
+    pub started_at: i64,
+    pub ended_at: Option<i64>,
+    pub ok: bool,
+    pub message: Option<String>,
+    /// The other terminal app it was opened in. How it went there is not known.
+    #[serde(default)]
+    pub opened_in: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TerminalSettings {
+    pub font_family: String,
+    pub font_size: f32,
+    pub line_height: f32,
+    pub cursor_style: String,
+    pub cursor_blink: bool,
+    pub scrollback: u32,
+    /// "app" follows the app theme, otherwise "dark" or "light".
+    pub theme: String,
+    pub copy_on_select: bool,
+    pub option_as_meta: bool,
+}
+
+impl Default for TerminalSettings {
+    fn default() -> Self {
+        Self {
+            font_family: String::new(),
+            font_size: 13.0,
+            line_height: 1.25,
+            cursor_style: "block".into(),
+            cursor_blink: true,
+            scrollback: 10_000,
+            theme: "app".into(),
+            copy_on_select: false,
+            option_as_meta: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    pub theme: String,
+    pub terminal: TerminalSettings,
+    pub confirm_close: bool,
+    /// "builtin", or the id of another terminal app to open connections in.
+    pub open_in: String,
+    pub watch_ssh_config: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: "system".into(),
+            terminal: TerminalSettings::default(),
+            confirm_close: true,
+            open_in: "builtin".into(),
+            watch_ssh_config: true,
+        }
+    }
+}
+
+pub const SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Database {
+    pub version: u32,
+    pub hosts: Vec<Host>,
+    pub keys: Vec<KeyRecord>,
+    pub workspaces: Vec<Workspace>,
+    pub settings: Settings,
+    pub history: Vec<HistoryEntry>,
+    /// Aliases the user chose not to import.
+    pub ignored_aliases: Vec<String>,
+    pub first_import_done: bool,
+}
+
+impl Default for Database {
+    fn default() -> Self {
+        Self {
+            version: SCHEMA_VERSION,
+            hosts: vec![],
+            keys: vec![],
+            workspaces: vec![],
+            settings: Settings::default(),
+            history: vec![],
+            ignored_aliases: vec![],
+            first_import_done: false,
+        }
+    }
+}

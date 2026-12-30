@@ -1,0 +1,65 @@
+import {
+  ArrowDownToLine, Check, ChevronDown, ChevronRight, CircleAlert, Copy, CornerDownLeft, Download, Ellipsis, Eye, EyeOff, FileKey, Folder, FolderPlus,
+  KeyRound, ListFilter, Lock, Pencil, Pin, PinOff, Plus, Radar, RotateCw, Search, Share, Trash2, TriangleAlert, Unplug, X, ExternalLink, CopyPlus, FolderSearch, Terminal, UserKey,
+} from "lucide-react";
+import type { ReactNode } from "react";
+
+const lucide = {
+  import: ArrowDownToLine, check: Check, down: ChevronDown, right: ChevronRight, alert: CircleAlert, copy: Copy, enter: CornerDownLeft, download: Download,
+  more: Ellipsis, eye: Eye, eyeOff: EyeOff, fileKey: FileKey, folder: Folder, folderPlus: FolderPlus, key: KeyRound, filter: ListFilter, lock: Lock,
+  edit: Pencil, pin: Pin, unpin: PinOff, plus: Plus, probe: Radar, reload: RotateCw, search: Search, share: Share, trash: Trash2, warn: TriangleAlert,
+  unplug: Unplug, close: X, external: ExternalLink, duplicate: CopyPlus, reveal: FolderSearch, terminal: Terminal, agent: UserKey,
+};
+
+// The five places in the app, drawn from its own parts: sockets, cords and panels.
+const own: Record<string, ReactNode> = {
+  overview: (
+    <>
+      <circle cx="5" cy="6" r="2.6" />
+      <circle cx="19" cy="18" r="2.6" />
+      <path d="M7.6 6.2c6 .6 2.6 11 8.8 11.6" />
+    </>
+  ),
+  hosts: (
+    <>
+      <rect x="3" y="4" width="18" height="7" rx="1.8" />
+      <rect x="3" y="13" width="18" height="7" rx="1.8" />
+      <circle cx="7" cy="7.5" r="1" fill="currentColor" stroke="none" />
+      <circle cx="7" cy="16.5" r="1" fill="currentColor" stroke="none" />
+      <path d="M12 7.5h5M12 16.5h5" />
+    </>
+  ),
+  keys: (
+    <>
+      <circle cx="7.5" cy="12" r="4" />
+      <path d="M11.5 12H21M17.5 12v3.2M20.9 12v2.4" />
+    </>
+  ),
+  sessions: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2.4" />
+      <path d="m7 9.5 3 2.7-3 2.7M12.6 15.2H17" />
+    </>
+  ),
+  settings: (
+    <>
+      <path d="M4 7.5h7.4M16.6 7.5H20M4 16.5h3.4M12.6 16.5H20" />
+      <circle cx="14" cy="7.5" r="2.6" />
+      <circle cx="10" cy="16.5" r="2.6" />
+    </>
+  ),
+};
+
+export type IconName = keyof typeof lucide | "overview" | "hosts" | "keys" | "sessions" | "settings";
+
+export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
+  if (name in own) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+        {own[name]}
+      </svg>
+    );
+  }
+  const L = lucide[name as keyof typeof lucide];
+  return <L size={size} strokeWidth={1.7} aria-hidden />;
+}

@@ -1,0 +1,9 @@
+name: patchbay-test
+services:
+  sshd:
+    build: .
+    container_name: patchbay-test-sshd
+    init: true
+    volumes: ["../.run/keys:/keys:ro"]
+    ports:
+      - "127.0.0.1:2201-2206:2201-2206"

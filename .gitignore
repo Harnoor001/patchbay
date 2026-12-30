@@ -1,0 +1,20 @@
+node_modules
+dist
+target
+.DS_Store
+*.log
+e2e/.run
+src-tauri/gen
+.signing-identity
+
+# Never commit keys, certificates or local settings.
+*.pem
+*.key
+*.p12
+*.cer
+*.mobileprovision
+*.ppk
+id_*
+known_hosts
+patchbay.json
+.env*

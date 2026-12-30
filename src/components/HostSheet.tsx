@@ -1,0 +1,346 @@
+import { useMemo, useRef, useState } from "react";
+import { AUTH_LABEL, address, allTags } from "../lib/hosts";
+import { asError, ipc } from "../lib/ipc";
+import { parsePasted } from "../lib/sshCommand";
+import { refresh, set, toast, uid, useStore } from "../lib/store";
+import type { AppError, AuthMethod, ConnectionInfo, Host, Jump, Profile, Question, SessionEvent } from "../lib/types";
+import { connectHost } from "../terminal/sessions";
+import { PromptCard, STAGES } from "./Connecting";
+import { Icon } from "./Icon";
+import { Jack } from "./Jack";
+import { ask } from "./Overlays";
+import { Button, Dialog, Field, IconButton, MenuButton, SecretInput, Segmented, cx } from "./ui";
+
+const newProfile = (username: string, keyId: string | null): Profile => ({
+  id: uid(), name: "Direct", hostname: "", port: 22, username, auth: keyId ? "key" : "password", keyId, jumps: [], hasSavedPassword: false,
+  advanced: { connectTimeoutSecs: 15, keepaliveSecs: 30, term: "xterm-256color", startupCommand: "", env: [] },
+});
+
+type Test = { state: "running"; id: string; stage: string; prompt: { id: string; question: Question } | null } | { state: "ok"; info: ConnectionInfo } | { state: "failed"; error: AppError };
+
+export function HostSheet() {
+  const sheet = useStore((s) => s.sheet);
+  return sheet ? <Form key={sheet.host?.id ?? "new"} original={sheet.host} startOn={sheet.profileId} /> : null;
+}
+
+function Form({ original, startOn }: { original: Host | null; startOn?: string }) {
+  const snap = useStore((s) => s.snap)!;
+  const keys = snap.keys.filter((k) => !k.hidden);
+  const [host, setHost] = useState<Host>(() => {
+    if (original) return structuredClone(original);
+    const first = newProfile("", keys.find((k) => k.hasPrivate)?.id ?? null);
+    return {
+      id: "", name: "", description: "", notes: "", tags: [], workspaceId: null, pinned: false, profiles: [first], defaultProfileId: first.id,
+      createdAt: 0, updatedAt: 0, lastConnectedAt: null, lastResult: null, configOrigin: null,
+    };
+  });
+  const [on, setOn] = useState(startOn ?? host.defaultProfileId);
+  const [passwords, setPasswords] = useState<Record<string, string>>({});
+  const [tag, setTag] = useState("");
+  const [error, setError] = useState<AppError | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [test, setTest] = useState<Test | null>(null);
+  const [more, setMore] = useState(false);
+  const before = useRef(JSON.stringify(host));
+  const p = host.profiles.find((x) => x.id === on) ?? host.profiles[0];
+  const suggestions = useMemo(() => allTags(snap.hosts).filter((t) => !host.tags.includes(t)), [snap.hosts, host.tags]);
+  const dirty = JSON.stringify(host) !== before.current || Object.keys(passwords).length > 0;
+
+  const edit = (c: Partial<Host>) => setHost((h) => ({ ...h, ...c }));
+  const editProfile = (c: Partial<Profile>) => {
+    setTest(null);
+    setError(null);
+    setHost((h) => ({ ...h, profiles: h.profiles.map((x) => (x.id === p.id ? { ...x, ...c } : x)) }));
+  };
+  const editAdvanced = (c: Partial<Profile["advanced"]>) => editProfile({ advanced: { ...p.advanced, ...c } });
+
+  const stop = () => {
+    if (test?.state === "running") void ipc.call("close_session", { id: test.id }).catch(() => {});
+  };
+  const close = () => {
+    const go = () => {
+      stop();
+      set({ sheet: null });
+    };
+    if (!dirty) return go();
+    ask({ title: "Discard your changes?", body: <p>What you entered for {host.name || "this host"} has not been saved.</p>, action: "Discard changes", danger: true, run: go });
+  };
+
+  const pasted = (text: string) => {
+    const x = parsePasted(text);
+    if (!x) return editProfile({ hostname: text });
+    const key = x.identityFile && keys.find((k) => k.privatePath?.endsWith(`/${x.identityFile!.split("/").at(-1)}`));
+    editProfile({
+      hostname: x.hostname ?? "",
+      ...(x.username && { username: x.username }),
+      ...(x.port && { port: x.port }),
+      ...(key && { auth: "key" as const, keyId: key.id }),
+      ...(x.jumps?.length && { jumps: x.jumps.map((j): Jump => ({ kind: "address", ...j })) }),
+    });
+  };
+
+  const addTag = (raw: string) => {
+    const t = raw.trim().replace(/^#/, "");
+    if (t && !host.tags.some((x) => x.toLowerCase() === t.toLowerCase())) edit({ tags: [...host.tags, t] });
+    setTag("");
+  };
+
+  const save = async (connect: boolean) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const draft = { ...host, name: host.name.trim() || p.hostname, tags: tag.trim() ? [...host.tags, tag.trim()] : host.tags };
+      const saved = await ipc.call<Host>("save_host", { host: draft, passwords });
+      await refresh();
+      stop();
+      set({ sheet: null });
+      toast(original ? `Saved ${saved.name}.` : `Added ${saved.name}.`);
+      if (connect) void connectHost(saved.id, { profileId: p.id });
+    } catch (e) {
+      setError(asError(e));
+      setBusy(false);
+    }
+  };
+
+  const runTest = async () => {
+    const id = uid();
+    setError(null);
+    setTest({ state: "running", id, stage: STAGES.resolving, prompt: null });
+    const mine = (f: (t: Extract<Test, { state: "running" }>) => Test) => setTest((t) => (t?.state === "running" && t.id === id ? f(t) : t));
+    const onEvent = (e: SessionEvent) => {
+      if (e.type === "stage") mine((t) => ({ ...t, stage: e.hops > 1 ? `${STAGES[e.stage]}, ${e.label}` : STAGES[e.stage] }));
+      if (e.type === "prompt") mine((t) => ({ ...t, prompt: e }));
+      if (e.type === "promptClosed") mine((t) => ({ ...t, prompt: null }));
+    };
+    try {
+      const info = await ipc.testConnection({ sessionId: id, profile: p, hostId: original?.id ?? null, password: passwords[p.id] || null }, onEvent);
+      mine(() => ({ state: "ok", info }));
+    } catch (e) {
+      const error = asError(e);
+      mine(() => ({ state: "failed", error }));
+      if (error.code === "cancelled") setTest(null);
+    }
+  };
+
+  const addProfile = (from: Profile) => {
+    const n = { ...structuredClone(from), id: uid(), name: `Profile ${host.profiles.length + 1}`, hasSavedPassword: false };
+    edit({ profiles: [...host.profiles, n] });
+    setOn(n.id);
+    setTest(null);
+  };
+
+  const key = keys.find((k) => k.id === p.keyId);
+  const others = snap.hosts.filter((h) => h.id !== host.id);
+  const addressReady = p.hostname.trim() && p.username.trim() && (p.auth !== "key" || p.keyId);
+
+  return (
+    <Dialog
+      side
+      title={original ? `Edit ${original.name}` : "New host"}
+      onClose={close}
+      busy={busy}
+      footer={
+        <>
+          <Button icon="probe" disabled={!addressReady || test?.state === "running"} busy={test?.state === "running"} onClick={runTest}>Test connection</Button>
+          <span className="grow" />
+          <Button onClick={() => void save(false)} disabled={!addressReady} busy={busy}>Save</Button>
+          <Button tone="primary" onClick={() => void save(true)} disabled={!addressReady || busy}>Save and connect</Button>
+        </>
+      }
+    >
+      <form className="form" onSubmit={(e) => { e.preventDefault(); if (addressReady) void save(false); }}>
+        <Field label="Name" wide>{(id) => <input id={id} className="input" autoFocus value={host.name} maxLength={80} placeholder={p.hostname || "DGX H100"} onChange={(e) => edit({ name: e.target.value })} />}</Field>
+        <Field label="Description" wide>{(id) => <input id={id} className="input" value={host.description} maxLength={300} placeholder="Research server" onChange={(e) => edit({ description: e.target.value })} />}</Field>
+
+        <fieldset className="profile field-wide">
+          <legend>Connection</legend>
+          <div className="profile-tabs">
+            {host.profiles.map((x) => (
+              <button key={x.id} type="button" aria-pressed={x.id === p.id} onClick={() => { setOn(x.id); setTest(null); }}>
+                {x.name || "Unnamed"}{host.profiles.length > 1 && x.id === host.defaultProfileId && <small>Default</small>}
+              </button>
+            ))}
+            <Button small tone="ghost" icon="plus" onClick={() => addProfile(p)}>Add profile</Button>
+          </div>
+          <div className="form">
+            {host.profiles.length > 1 && (
+              <div className="profile-name field-wide">
+                <Field label="Profile name">{(id) => <input id={id} className="input" value={p.name} maxLength={60} placeholder="Through the bastion" onChange={(e) => editProfile({ name: e.target.value })} />}</Field>
+                <MenuButton
+                  className="icon-btn"
+                  label="Profile options"
+                  right
+                  items={() => [
+                    { label: "Make this the default", icon: "check", disabled: p.id === host.defaultProfileId, run: () => edit({ defaultProfileId: p.id }) },
+                    {
+                      label: "Remove profile", icon: "trash", danger: true,
+                      run: () => {
+                        const rest = host.profiles.filter((x) => x.id !== p.id);
+                        edit({ profiles: rest, defaultProfileId: p.id === host.defaultProfileId ? rest[0].id : host.defaultProfileId });
+                        setOn(rest[0].id);
+                      },
+                    },
+                  ]}
+                />
+              </div>
+            )}
+            <div className="address field-wide">
+              <Field label="Address">
+                {(id) => <input id={id} className="input mono" value={p.hostname} placeholder="dgx.example.edu" spellCheck={false} autoCapitalize="off" autoCorrect="off" onChange={(e) => editProfile({ hostname: e.target.value })} onPaste={(e) => { const t = e.clipboardData.getData("text"); if (parsePasted(t)) { e.preventDefault(); pasted(t); } }} onBlur={(e) => parsePasted(e.target.value) && pasted(e.target.value)} />}
+              </Field>
+              <Field label="Port">
+                {(id) => <input id={id} className="input mono" inputMode="numeric" value={p.port || ""} onChange={(e) => editProfile({ port: Math.min(65535, Number(e.target.value.replace(/\D/g, "")) || 0) })} />}
+              </Field>
+            </div>
+            <Field label="Username" wide>{(id) => <input id={id} className="input mono" value={p.username} placeholder={snap.localUser} spellCheck={false} autoCapitalize="off" autoCorrect="off" onChange={(e) => editProfile({ username: e.target.value })} />}</Field>
+            <Field label="Sign in with" wide>
+              {() => <Segmented label="Sign in with" value={p.auth} onChange={(auth: AuthMethod) => editProfile({ auth, keyId: auth === "key" ? (p.keyId ?? keys[0]?.id ?? null) : p.keyId })} options={(Object.keys(AUTH_LABEL) as AuthMethod[]).map((a) => ({ value: a, label: AUTH_LABEL[a] }))} />}
+            </Field>
+            {p.auth === "key" && (
+              <Field label="Key" hint={key && !key.hasPrivate ? "The private half of this key is not on this computer." : key?.description} wide>
+                {(id, d) => (
+                  <div className="with-jack">
+                    <Jack cord={key?.cord} state={key ? "plug" : "idle"} />
+                    <select id={id} aria-describedby={d} className="input" value={p.keyId ?? ""} onChange={(e) => editProfile({ keyId: e.target.value || null })}>
+                      {!key && <option value="">Choose a key</option>}
+                      {keys.map((k) => <option key={k.id} value={k.id}>{k.name}{k.fileName !== k.name ? ` (${k.fileName})` : ""}</option>)}
+                    </select>
+                  </div>
+                )}
+              </Field>
+            )}
+            {p.auth === "agent" && <p className="field-wide muted">{snap.agentRunning ? "Offers the keys your SSH agent is holding, such as those from a password manager." : "No SSH agent is running right now."}</p>}
+            {p.auth === "password" && (
+              <Field label="Password" hint={passwords[p.id] ? "Will be saved in Keychain." : p.hasSavedPassword ? "A password is saved in Keychain. Type a new one to replace it." : "Leave empty to be asked each time."} wide>
+                {(id, d) => (
+                  <div className="row nowrap">
+                    <SecretInput id={id} describedBy={d} value={passwords[p.id] ?? ""} placeholder={p.hasSavedPassword && passwords[p.id] === undefined ? "Saved" : ""} onChange={(v) => { setTest(null); setPasswords((o) => { const n = { ...o, [p.id]: v }; if (!v) delete n[p.id]; return n; }); }} />
+                    {p.hasSavedPassword && (
+                      <Button onClick={() => { setPasswords((o) => ({ ...o, [p.id]: "" })); editProfile({ hasSavedPassword: false }); }}>Forget</Button>
+                    )}
+                  </div>
+                )}
+              </Field>
+            )}
+            <Jumps p={p} others={others} onChange={(jumps) => editProfile({ jumps })} />
+            <div className="field-wide">
+              <button type="button" className="disclosure" aria-expanded={more} onClick={() => setMore(!more)}><Icon name={more ? "down" : "right"} size={14} /> Advanced</button>
+            </div>
+            {more && (
+              <>
+                <Field label="Run after connecting" hint="Typed into the shell for you, for example: cd /data && tmux attach" wide>{(id, d) => <input id={id} aria-describedby={d} className="input mono" value={p.advanced.startupCommand} spellCheck={false} onChange={(e) => editAdvanced({ startupCommand: e.target.value })} />}</Field>
+                <Field label="Give up connecting after (seconds)">{(id) => <input id={id} type="number" min={3} max={120} className="input" value={p.advanced.connectTimeoutSecs} onChange={(e) => editAdvanced({ connectTimeoutSecs: Number(e.target.value) })} />}</Field>
+                <Field label="Keep-alive every (seconds)" hint="0 turns it off">{(id, d) => <input id={id} aria-describedby={d} type="number" min={0} max={3600} className="input" value={p.advanced.keepaliveSecs} onChange={(e) => editAdvanced({ keepaliveSecs: Number(e.target.value) })} />}</Field>
+                <Field label="Terminal type" wide>{(id) => <input id={id} className="input mono" value={p.advanced.term} spellCheck={false} onChange={(e) => editAdvanced({ term: e.target.value })} />}</Field>
+                <div className="field field-wide">
+                  <span className="label">Environment variables</span>
+                  {p.advanced.env.map((v, i) => (
+                    <div key={i} className="row nowrap">
+                      <input className="input mono" aria-label="Variable name" placeholder="NAME" value={v.name} spellCheck={false} onChange={(e) => editAdvanced({ env: p.advanced.env.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)) })} />
+                      <input className="input mono" aria-label="Variable value" placeholder="value" value={v.value} spellCheck={false} onChange={(e) => editAdvanced({ env: p.advanced.env.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)) })} />
+                      <IconButton icon="close" label="Remove variable" onClick={() => editAdvanced({ env: p.advanced.env.filter((_, j) => j !== i) })} />
+                    </div>
+                  ))}
+                  <Button small tone="ghost" icon="plus" onClick={() => editAdvanced({ env: [...p.advanced.env, { name: "", value: "" }] })}>Add variable</Button>
+                  <p className="field-note">Servers accept only the names in their AcceptEnv setting.</p>
+                </div>
+              </>
+            )}
+          </div>
+          {test && <TestResult test={test} onStop={stop} />}
+        </fieldset>
+
+        {error && <div className="failure field-wide" role="alert"><h3>{error.message}</h3>{error.hint && <p>{error.hint}</p>}</div>}
+
+        <Field label="Tags" wide>
+          {(id) => (
+            <div className="tag-box">
+              {host.tags.map((t) => <span key={t} className="tag">{t}<button type="button" aria-label={`Remove tag ${t}`} onClick={() => edit({ tags: host.tags.filter((x) => x !== t) })}><Icon name="close" size={11} /></button></span>)}
+              <input
+                id={id}
+                list={`${id}-all`}
+                value={tag}
+                maxLength={40}
+                placeholder={host.tags.length ? "" : "gpu, research"}
+                onChange={(e) => (e.target.value.endsWith(",") ? addTag(e.target.value.slice(0, -1)) : setTag(e.target.value))}
+                onBlur={() => addTag(tag)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && tag.trim()) { e.preventDefault(); addTag(tag); }
+                  if (e.key === "Backspace" && !tag && host.tags.length) edit({ tags: host.tags.slice(0, -1) });
+                }}
+              />
+              <datalist id={`${id}-all`}>{suggestions.map((t) => <option key={t} value={t} />)}</datalist>
+            </div>
+          )}
+        </Field>
+        {snap.workspaces.length > 0 && (
+          <Field label="Workspace" wide>
+            {(id) => <select id={id} className="input" value={host.workspaceId ?? ""} onChange={(e) => edit({ workspaceId: e.target.value || null })}><option value="">None</option>{snap.workspaces.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</select>}
+          </Field>
+        )}
+        <Field label="Notes" wide>{(id) => <textarea id={id} className="input" rows={4} value={host.notes} placeholder="Queue rules, data paths, who to ask" onChange={(e) => edit({ notes: e.target.value })} />}</Field>
+        {host.configOrigin && <p className="field-wide muted">Imported from the entry {host.configOrigin.alias} in ~/.ssh/config. Changes here do not change that file.</p>}
+        <button type="submit" hidden />
+      </form>
+    </Dialog>
+  );
+}
+
+function Jumps({ p, others, onChange }: { p: Profile; others: Host[]; onChange: (j: Jump[]) => void }) {
+  const [typing, setTyping] = useState<string | null>(null);
+  const name = (j: Jump) => (j.kind === "host" ? (others.find((h) => h.id === j.hostId)?.name ?? "Deleted host") : `${j.username ? `${j.username}@` : ""}${j.hostname}${j.port === 22 ? "" : `:${j.port}`}`);
+  const add = () => {
+    const x = typing && parsePasted(typing.includes("@") || typing.includes(":") ? typing : `x@${typing}`);
+    if (x && x.hostname) onChange([...p.jumps, { kind: "address", hostname: x.hostname, port: x.port ?? 22, username: typing!.includes("@") ? (x.username ?? null) : null }]);
+    setTyping(null);
+  };
+  return (
+    <div className="field field-wide">
+      <span className="label">Jump hosts</span>
+      {p.jumps.length > 0 && (
+        <ol className="jumps">
+          {p.jumps.map((j, i) => (
+            <li key={i}><Jack size={15} />{name(j)}<IconButton icon="close" size={13} label={`Remove ${name(j)}`} onClick={() => onChange(p.jumps.filter((_, x) => x !== i))} /></li>
+          ))}
+        </ol>
+      )}
+      {typing === null ? (
+        <MenuButton
+          className="btn btn-ghost btn-small"
+          label="Add a jump host"
+          items={() => [
+            ...(others.length ? [{ heading: "Pass through" }, ...others.map((h) => ({ label: h.name, note: address(h.profiles[0]), run: () => onChange([...p.jumps, { kind: "host" as const, hostId: h.id, profileId: null }]) })), "line" as const] : []),
+            { label: "Another address\u2026", icon: "edit" as const, run: () => setTyping("") },
+          ]}
+        >
+          <Icon name="plus" size={14} /> Add a jump host
+        </MenuButton>
+      ) : (
+        <div className="row nowrap">
+          <input className="input mono" autoFocus aria-label="Jump host address" placeholder="user@bastion.example.edu" value={typing} onChange={(e) => setTyping(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); add(); } if (e.key === "Escape") { e.stopPropagation(); setTyping(null); } }} />
+          <Button onClick={add} disabled={!typing.trim()}>Add</Button>
+        </div>
+      )}
+      {!p.jumps.length && typing === null && <p className="field-note">For machines you can only reach through another one.</p>}
+    </div>
+  );
+}
+
+function TestResult({ test, onStop }: { test: Test; onStop: () => void }) {
+  const keys = useStore((s) => s.snap!.keys);
+  if (test.state === "running") {
+    return test.prompt ? (
+      <PromptCard key={test.prompt.id} id={test.prompt.id} q={test.prompt.question} keys={keys} />
+    ) : (
+      <div className="test" role="status"><span className="spinner" /> <span className="grow">{test.stage}</span><Button small onClick={onStop}>Stop</Button></div>
+    );
+  }
+  if (test.state === "failed") return <div className="failure" role="alert"><h3>{test.error.message}</h3>{test.error.hint && <p>{test.error.hint}</p>}</div>;
+  return (
+    <div className={cx("test", "test-ok")} role="status">
+      <Icon name="check" />
+      <div className="grow"><strong>It works. Signed in with {test.info.signedInWith}.</strong><small>{test.info.serverVersion.replace(/^SSH-2.0-/, "")}</small></div>
+    </div>
+  );
+}
+

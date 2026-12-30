@@ -1,0 +1,197 @@
+//! Input checks. Nothing here is ever passed to a shell, but bad values are still refused
+//! early so the user gets a clear message instead of a protocol error.
+
+use crate::error::{AppError, Result};
+use crate::model::{Advanced, Host, Jump, Profile};
+
+fn has_control(s: &str) -> bool {
+    s.chars().any(|c| c.is_control())
+}
+
+pub fn hostname(raw: &str) -> Result<String> {
+    let s = raw.trim();
+    // Accept the bracketed IPv6 form people paste.
+    let s = s.strip_prefix('[').and_then(|x| x.strip_suffix(']')).unwrap_or(s);
+    if s.is_empty() {
+        return Err(AppError::invalid("Enter a hostname or IP address."));
+    }
+    if s.len() > 253 {
+        return Err(AppError::invalid("That hostname is too long."));
+    }
+    if s.contains(':') {
+        // Only an IPv6 address may contain a colon. A zone id is allowed after '%'.
+        let (addr, zone) = s.split_once('%').map_or((s, None), |(a, z)| (a, Some(z)));
+        let zone_ok = zone.is_none_or(|z| {
+            !z.is_empty() && z.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+        });
+        if addr.parse::<std::net::Ipv6Addr>().is_err() || !zone_ok {
+            return Err(AppError::invalid("That is not a valid address.")
+                .hint("Put the port in its own field."));
+        }
+        return Ok(s.to_string());
+    }
+    let ok = s.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    if !ok || s.starts_with('-') || s.starts_with('.') || s.contains("..") {
+        return Err(AppError::invalid("That is not a valid hostname or IP address.")
+            .hint("Use letters, digits, dots and hyphens, for example dgx.example.edu."));
+    }
+    Ok(s.to_string())
+}
+
+pub fn username(raw: &str) -> Result<String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Err(AppError::invalid("Enter the username to sign in with."));
+    }
+    if s.len() > 128 || has_control(s) || s.chars().any(char::is_whitespace) || s.starts_with('-') {
+        return Err(AppError::invalid("That username has characters SSH cannot use."));
+    }
+    Ok(s.to_string())
+}
+
+pub fn port(p: u16) -> Result<u16> {
+    if p == 0 { Err(AppError::invalid("The port must be between 1 and 65535.")) } else { Ok(p) }
+}
+
+pub fn label(raw: &str, what: &str, max: usize) -> Result<String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Err(AppError::invalid(format!("Give the {what} a name.")));
+    }
+    if s.chars().count() > max || has_control(s) {
+        return Err(AppError::invalid(format!("That {what} name is too long or has odd characters.")));
+    }
+    Ok(s.to_string())
+}
+
+/// A bare file name for a new key: no folders, no hidden files, nothing that reads as an option.
+pub fn key_file_name(raw: &str) -> Result<String> {
+    let s = raw.trim();
+    let ok = !s.is_empty()
+        && s.len() <= 100
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '@'))
+        && !s.starts_with(['.', '-']);
+    if !ok {
+        return Err(AppError::invalid("Use letters, digits, dots, hyphens and underscores for the file name."));
+    }
+    let reserved = ["config", "known_hosts", "known_hosts.old", "authorized_keys", "environment", "rc"];
+    if s.ends_with(".pub") || reserved.contains(&s) {
+        return Err(AppError::invalid("That file name has another meaning in the .ssh folder.")
+            .hint("Pick a different name. The .pub file is created for you."));
+    }
+    Ok(s.to_string())
+}
+
+fn advanced(a: &mut Advanced) -> Result<()> {
+    a.connect_timeout_secs = a.connect_timeout_secs.clamp(3, 120);
+    a.keepalive_secs = a.keepalive_secs.min(3600);
+    a.term = a.term.trim().to_string();
+    if a.term.is_empty() {
+        a.term = "xterm-256color".into();
+    }
+    if !a.term.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '+')) {
+        return Err(AppError::invalid("That terminal type is not valid. xterm-256color works almost everywhere."));
+    }
+    if a.startup_command.len() > 4096 || a.startup_command.contains('\0') {
+        return Err(AppError::invalid("The startup command is too long."));
+    }
+    a.env.retain(|e| !e.name.trim().is_empty());
+    for e in &mut a.env {
+        e.name = e.name.trim().to_string();
+        let ok = e.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && !e.name.starts_with(|c: char| c.is_ascii_digit());
+        if !ok || has_control(&e.value) {
+            return Err(AppError::invalid(format!("\"{}\" is not a valid environment variable.", e.name)));
+        }
+    }
+    Ok(())
+}
+
+pub fn profile(p: &mut Profile) -> Result<()> {
+    p.name = label(&p.name, "profile", 60)?;
+    p.hostname = hostname(&p.hostname)?;
+    p.username = username(&p.username)?;
+    port(p.port)?;
+    if p.jumps.len() > 8 {
+        return Err(AppError::invalid("A connection can pass through at most 8 machines."));
+    }
+    for j in &mut p.jumps {
+        if let Jump::Address { hostname: h, port: prt, username: u } = j {
+            *h = hostname(h)?;
+            port(*prt)?;
+            if let Some(name) = u {
+                *u = if name.trim().is_empty() { None } else { Some(username(name)?) };
+            }
+        }
+    }
+    advanced(&mut p.advanced)
+}
+
+pub fn host(h: &mut Host) -> Result<()> {
+    h.name = label(&h.name, "host", 80)?;
+    h.description = h.description.trim().chars().take(300).collect();
+    h.notes = h.notes.chars().take(20_000).collect();
+    let mut tags: Vec<String> = vec![];
+    for t in &h.tags {
+        let t = t.trim().trim_start_matches('#').trim();
+        if !t.is_empty()
+            && !has_control(t)
+            && t.chars().count() <= 40
+            && !tags.iter().any(|x| x.eq_ignore_ascii_case(t))
+        {
+            tags.push(t.to_string());
+        }
+    }
+    h.tags = tags;
+    if h.profiles.is_empty() {
+        return Err(AppError::invalid("A host needs at least one connection profile."));
+    }
+    for p in &mut h.profiles {
+        profile(p)?;
+    }
+    Ok(())
+}
+
+/// Text from a server or a file, made safe to show: control characters and direction
+/// overrides are removed so it cannot disguise itself.
+pub fn printable(s: &str, max: usize) -> String {
+    s.chars()
+        .filter(|c| {
+            *c == '\n'
+                || *c == '\t'
+                || !(c.is_control() || matches!(*c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}'))
+        })
+        .take(max)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hostnames() {
+        for ok in ["dgx.example.edu", "10.0.0.4", "::1", "[fe80::1%en0]", "my_host", "bücher.example"] {
+            assert!(hostname(ok).is_ok(), "{ok}");
+        }
+        assert_eq!(hostname("[::1]").unwrap(), "::1");
+        for bad in ["", "-oProxyCommand=x", "a b", "a;b", "$(id)", "host:22", "a..b", "a/b", "`x`", "a\nb"] {
+            assert!(hostname(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn key_names() {
+        for ok in ["id_ed25519", "lab-dgx", "a.b"] {
+            assert!(key_file_name(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "../x", "a/b", ".hidden", "-f", "config", "x.pub", "known_hosts", "a b"] {
+            assert!(key_file_name(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn strips_disguises() {
+        assert_eq!(printable("ok\u{1b}[31m\u{202e}txt", 99), "ok[31mtxt");
+    }
+}

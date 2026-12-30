@@ -1,0 +1,73 @@
+// Lets people paste what they already have: `user@host:22`, `ssh://…` or a whole ssh command.
+
+export interface Parsed {
+  hostname?: string;
+  username?: string;
+  port?: number;
+  identityFile?: string;
+  jumps?: { hostname: string; port: number; username: string | null }[];
+}
+
+function words(s: string): string[] {
+  return [...s.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3]);
+}
+
+export function parseDestination(s: string): { hostname: string; port: number; username: string | null } | null {
+  let rest = s.trim().replace(/^ssh:\/\//, "").replace(/\/+$/, "");
+  let username: string | null = null;
+  const at = rest.lastIndexOf("@");
+  if (at > 0) {
+    username = rest.slice(0, at);
+    rest = rest.slice(at + 1);
+  }
+  let hostname = rest;
+  let port = 22;
+  const bracket = rest.match(/^\[([^\]]+)\](?::(\d+))?$/);
+  if (bracket) {
+    hostname = bracket[1];
+    port = Number(bracket[2] ?? 22);
+  } else if ((rest.match(/:/g) ?? []).length === 1) {
+    const [h, p] = rest.split(":");
+    if (!/^\d+$/.test(p)) return null;
+    hostname = h;
+    port = Number(p);
+  }
+  if (!hostname || /\s/.test(hostname) || port < 1 || port > 65535) return null;
+  return { hostname, port, username };
+}
+
+// Options of ssh(1) that take a value, so it is not mistaken for the destination.
+const TAKES_VALUE = new Set([..."BbcDEeFIiJLlmOoPpQRSWw"]);
+
+/** Returns null unless the text says more than a plain hostname would. */
+export function parsePasted(text: string): Parsed | null {
+  const t = text.trim();
+  if (!t.startsWith("ssh ")) {
+    if (!t.includes("@") && !t.startsWith("ssh://") && !/^[^:]+:\d+$/.test(t)) return null;
+    const d = parseDestination(t);
+    return d && { hostname: d.hostname, port: d.port, username: d.username ?? undefined };
+  }
+  const out: Parsed = {};
+  const w = words(t).slice(1);
+  for (let i = 0; i < w.length; i++) {
+    const a = w[i];
+    if (a.startsWith("-") && a.length > 1) {
+      const flag = a[1];
+      if (!TAKES_VALUE.has(flag)) continue;
+      const value = a.length > 2 ? a.slice(2) : (w[++i] ?? "");
+      if (flag === "p") out.port = Number(value) || undefined;
+      if (flag === "l") out.username = value;
+      if (flag === "i") out.identityFile = value;
+      if (flag === "J") out.jumps = value.split(",").flatMap((j) => parseDestination(j) ?? []);
+    } else if (!out.hostname) {
+      const d = parseDestination(a);
+      if (!d) return null;
+      out.hostname = d.hostname;
+      if (d.port !== 22) out.port ??= d.port;
+      if (d.username) out.username ??= d.username;
+    } else {
+      break; // The remote command. Not used.
+    }
+  }
+  return out.hostname ? out : null;
+}
