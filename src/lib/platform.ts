@@ -29,7 +29,7 @@ const HINTS = {
 export const keyHint = (command: keyof typeof HINTS) => HINTS[command][isMac ? 0 : 1];
 
 const MAC: Record<string, string> = {
-  k: "palette", t: "palette", d: "split-right", n: "new-host", ",": "settings", w: "close-tab", r: "reconnect", b: "sidebar", f: "find", enter: "enter-password",
+  k: "palette", t: "palette", d: "split-right", n: "new-host", ",": "settings", w: "close-tab", r: "reconnect", f: "find", enter: "enter-password",
   "=": "zoom-in", "+": "zoom-in", "-": "zoom-out", "0": "zoom-reset", "]": "next-pane", "[": "previous-pane",
 };
 const MAC_SHIFT: Record<string, string> = {
@@ -40,7 +40,7 @@ const MAC_SHIFT: Record<string, string> = {
 // nothing to a shell, and are what Windows Terminal uses.
 const CTRL: Record<string, string> = { ",": "settings", "=": "zoom-in", "+": "zoom-in", "-": "zoom-out", "0": "zoom-reset" };
 const CTRL_SHIFT: Record<string, string> = {
-  k: "palette", t: "palette", n: "new-host", g: "new-key", w: "close-tab", r: "reconnect", b: "sidebar", f: "find", "}": "next-tab", "{": "previous-tab",
+  k: "palette", t: "palette", n: "new-host", g: "new-key", w: "close-tab", r: "reconnect", f: "find", "}": "next-tab", "{": "previous-tab",
   d: "split-right", e: "split-down", o: "files", i: "server", l: "local", enter: "enter-password",
 };
 

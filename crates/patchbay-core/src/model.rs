@@ -47,6 +47,8 @@ pub struct Advanced {
     pub tmux: bool,
     /// Let the server ask this computer's agent to sign.
     pub forward_agent: bool,
+    /// Show windows of programs that run on the server.
+    pub forward_x11: bool,
 }
 
 impl Default for Advanced {
@@ -59,6 +61,7 @@ impl Default for Advanced {
             env: Vec::new(),
             tmux: false,
             forward_agent: false,
+            forward_x11: false,
         }
     }
 }
@@ -70,6 +73,61 @@ pub struct EnvVar {
     pub value: String,
 }
 
+/// What the other side speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Protocol {
+    #[default]
+    Ssh,
+    Telnet,
+    Serial,
+}
+
+impl Protocol {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ssh => "SSH",
+            Self::Telnet => "Telnet",
+            Self::Serial => "a serial port",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Parity {
+    #[default]
+    None,
+    Odd,
+    Even,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Flow {
+    #[default]
+    None,
+    Software,
+    Hardware,
+}
+
+/// How a serial port is set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Line {
+    pub speed: u32,
+    pub data_bits: u8,
+    pub parity: Parity,
+    pub stop_bits: u8,
+    pub flow: Flow,
+}
+
+impl Default for Line {
+    fn default() -> Self {
+        Self { speed: 115_200, data_bits: 8, parity: Parity::None, stop_bits: 1, flow: Flow::None }
+    }
+}
+
 /// One way of reaching a host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -77,8 +135,12 @@ pub struct Profile {
     #[serde(default)]
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub protocol: Protocol,
+    /// For a serial port, its path.
     pub hostname: String,
     pub port: u16,
+    /// May be empty where nobody asks for one.
     pub username: String,
     #[serde(default)]
     pub auth: AuthMethod,
@@ -91,6 +153,8 @@ pub struct Profile {
     pub proxy_command: String,
     #[serde(default)]
     pub advanced: Advanced,
+    #[serde(default)]
+    pub line: Line,
     #[serde(default)]
     pub has_saved_password: bool,
 }
@@ -294,8 +358,6 @@ impl Default for TerminalSettings {
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub theme: String,
-    /// The colour of the case: "ultramarine", "oxblood", "evergreen" or "graphite".
-    pub finish: String,
     /// The size of the interface in percent. The terminal has its own.
     pub interface_size: u16,
     pub terminal: TerminalSettings,
@@ -320,7 +382,6 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: "system".into(),
-            finish: "ultramarine".into(),
             interface_size: 100,
             terminal: TerminalSettings::default(),
             confirm_close: true,

@@ -1,7 +1,7 @@
 import { type CSSProperties, type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
 import { PromptCard, Route, STAGES } from "../components/Connecting";
 import { Icon } from "../components/Icon";
-import { Jack } from "../components/Jack";
+import { Cursor, type CursorState } from "../components/Cursor";
 import { ask } from "../components/Overlays";
 import { PasswordOffer } from "../components/PasswordOffer";
 import { Button, IconButton, Menu, type MenuAt, MenuButton, type MenuItem, cx, useSize } from "../components/ui";
@@ -37,7 +37,7 @@ function paneNote(t: Tab): string {
   return "";
 }
 
-const jackState = (t: Tab) => (t.state === "connected" ? "live" : t.state === "connecting" || t.again ? "busy" : t.error ? "failed" : "idle");
+const shape = (t: Tab): CursorState => (t.state === "connected" ? "live" : t.state === "connecting" || t.again ? "busy" : t.error ? "failed" : "idle");
 
 /** Closing a live terminal ends whatever is running in it, so that is confirmed first. */
 export function requestClose(ids: string[]) {
@@ -61,38 +61,47 @@ export function requestClose(ids: string[]) {
   });
 }
 
+/** The open sessions, in the bar at the top of the window. */
+export function Tabs() {
+  const snap = useStore((s) => s.snap)!;
+  const tabs = useStore((s) => s.tabs);
+  const groups = useStore((s) => s.groups);
+  const here = useStore((s) => s.view === "sessions");
+  const active = useStore((s) => s.tabs.find((t) => t.id === s.activeTab)?.group);
+  return (
+    <div className="tabs">
+      {groups.length > 0 && (
+        <div role="tablist" aria-label="Open sessions">
+          {groups.map((g) => <GroupTab key={g.id} g={g} tabs={tabs} snap={snap} on={here && g.id === active} />)}
+        </div>
+      )}
+      <MenuButton className="icon-btn" label="Open another session" right items={() => newItems(snap)}>
+        <Icon name="plus" size={17} />
+      </MenuButton>
+    </div>
+  );
+}
+
 export function Sessions({ visible }: { visible: boolean }) {
   const snap = useStore((s) => s.snap)!;
   const tabs = useStore((s) => s.tabs);
   const groups = useStore((s) => s.groups);
   const active = useStore((s) => s.activeTab);
-  const sidebar = useStore((s) => s.sidebar);
   const current = tabs.find((t) => t.id === active);
   const group = groups.find((g) => g.id === current?.group);
   const stage = useRef<HTMLDivElement>(null);
 
   // New font, colours or theme: every open terminal follows at once.
   const appLook = useStore((s) => s.look);
-  const { terminal, finish } = snap.settings;
+  const { terminal } = snap.settings;
   useEffect(() => {
     eachSession((s) => s.apply(terminal));
-  }, [terminal, appLook, finish]);
+  }, [terminal, appLook, snap.keys]);
 
   const placed = group && place(group.layout);
   return (
     <div className="sessions" hidden={!visible}>
-      {groups.length > 0 && (
-        <header className={cx("tabs", !sidebar && "tabs-inset")} data-tauri-drag-region="deep">
-          {!sidebar && <IconButton icon="hosts" label="Show the sidebar" onClick={() => set({ sidebar: true })} />}
-          <div role="tablist" aria-label="Open sessions">
-            {groups.map((g) => <GroupTab key={g.id} g={g} tabs={tabs} snap={snap} on={g.id === group?.id} />)}
-          </div>
-          <MenuButton className="icon-btn" label="Open another session" items={() => newItems(snap)}>
-            <Icon name="plus" />
-          </MenuButton>
-        </header>
-      )}
-      <div ref={stage} className="stage" style={{ "--term-bg": terminalColours(terminal.palette, terminalTheme(terminal), finish).background } as CSSProperties}>
+      <div ref={stage} className="stage" style={{ "--term-bg": terminalColours(terminal.palette, terminalTheme(terminal)).background } as CSSProperties}>
         {tabs.map((t) => {
           const box = placed?.boxes[t.id];
           return (
@@ -108,9 +117,8 @@ export function Sessions({ visible }: { visible: boolean }) {
           );
         })}
         {group && placed?.dividers.map((d) => <Handle key={d.path} group={group.id} d={d} stage={stage} />)}
-        {!groups.length && <NoSessions hosts={[...snap.hosts].sort(byUse).slice(0, 6)} snap={snap} />}
       </div>
-      {current && group && <StatusBar tab={current} group={group} />}
+      {current && group && <Foot tab={current} group={group} />}
     </div>
   );
 }
@@ -119,7 +127,7 @@ function newItems(snap: Snapshot): MenuItem[] {
   const cord = (h: Host) => snap.keys.find((k) => k.id === defaultProfile(h).keyId)?.cord;
   return [
     { heading: "Connect to" },
-    ...[...snap.hosts].sort(byUse).slice(0, 12).map((h): MenuItem => ({ label: h.name, mark: <Jack size={15} cord={cord(h)} />, run: () => void connectHost(h.id, { app: "builtin", another: true }) })),
+    ...[...snap.hosts].sort(byUse).slice(0, 12).map((h): MenuItem => ({ label: h.name, mark: <Cursor cord={cord(h)} />, run: () => void connectHost(h.id, { app: "builtin", another: true }) })),
     "line",
     { label: `Terminal on this ${COMPUTER}`, icon: "laptop", note: keyHint("local"), run: openLocal },
     { label: "Find a host\u2026", icon: "search", note: keyHint("palette"), run: () => set({ palette: true }) },
@@ -137,11 +145,10 @@ function GroupTab({ g, tabs, snap, on }: { g: Group; tabs: Tab[]; snap: Snapshot
   const note = lone || (host && host.profiles.length > 1 ? profile?.name : "");
   return (
     <div className={cx("tab", on && "on", all.some((t) => t.unread) && "unread", all.some((t) => t.prompts.length) && !on && "asking")}>
-      <button type="button" role="tab" aria-selected={on} title={names.length > 1 ? names.join(", ") : profile && address(profile)} onClick={() => showTab(front.id)} onAuxClick={(e) => e.button === 1 && requestClose(ids)}>
-        <Jack size={15} cord={key?.cord} state={jackState(front)} />
+      <button type="button" role="tab" aria-selected={on} title={[names.length > 1 ? names.join(", ") : profile && address(profile), all.length > 1 && plural(all.length, "pane")].filter(Boolean).join(", ")} onClick={() => showTab(front.id)} onAuxClick={(e) => e.button === 1 && requestClose(ids)}>
         <span>{names.length > 1 ? names.join(", ") : place}</span>
         {note && <small>{note}</small>}
-        {all.length > 1 && <small className="tab-panes" aria-label={plural(all.length, "pane")}>{all.length}</small>}
+        <Cursor cord={key?.cord} state={shape(front)} />
       </button>
       <IconButton icon="close" size={13} label={`Close ${place}`} onClick={() => requestClose(ids)} />
     </div>
@@ -186,31 +193,6 @@ function Handle({ group, d, stage }: { group: string; d: Divider; stage: React.R
   );
 }
 
-function NoSessions({ hosts, snap }: { hosts: Host[]; snap: Snapshot }) {
-  return (
-    <div className="empty">
-      <h2>No open sessions</h2>
-      <p>{hosts.length ? "Pick a host to open a terminal on it." : "Add a host first, then connect to it with one click."}</p>
-      {hosts.length ? (
-        <ul className="pick-list">
-          {hosts.map((h) => (
-            <li key={h.id}>
-              <button type="button" onClick={() => void connectHost(h.id, { app: "builtin" })}>
-                <Jack cord={snap.keys.find((k) => k.id === defaultProfile(h).keyId)?.cord} />
-                <span className="grow"><strong>{h.name}</strong><small>{address(defaultProfile(h))}</small></span>
-                <Icon name="right" />
-              </button>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <Button tone="primary" icon="plus" onClick={() => set({ sheet: { host: null } })}>New host</Button>
-      )}
-      <button type="button" className="link" onClick={openLocal}>Open a terminal on this {COMPUTER}</button>
-    </div>
-  );
-}
-
 interface PaneProps {
   tab: Tab;
   /** On screen. */
@@ -241,9 +223,9 @@ function Pane({ tab, on, mine, all, many, style }: PaneProps) {
     >
       {many && (
         <header className="pane-head">
-          <Jack size={13} cord={key?.cord} state={jackState(tab)} />
-          <strong>{place}</strong>
-          {note && <small>{note}</small>}
+          <strong>{note || place}</strong>
+          <Cursor cord={key?.cord} state={shape(tab)} />
+          {note && <small>{place}</small>}
           <span className="grow" />
           {all && <small className="pane-typing">Typing here too</small>}
           <IconButton icon="close" size={12} label={`Close ${note || "terminal"} on ${place}`} onClick={() => requestClose([tab.id])} />
@@ -276,9 +258,11 @@ function Term({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean }) {
       if (!live || !el.current) return;
       s.mount(el.current);
       s.show(true);
+      // Closing another tab, for example, leaves the keyboard with nobody.
+      if (document.activeElement === document.body && get().activeTab === tab.id && get().view === "sessions") s.term.focus();
     });
     return () => void (live = false);
-  }, [on, s]);
+  }, [on, s, tab.id]);
   useSize(el, () => on && s.fit());
 
   useEffect(() => {
@@ -372,7 +356,7 @@ function Progress({ tab }: { tab: Tab }) {
   const { key, profile } = look(tab, snap);
   if (tab.pane.kind === "local") return null;
   return (
-    <div className="cover plate">
+    <div className="cover">
       <div className="cover-in">
         <Route stage={tab.stage} names={hopNames(tab, snap)} cord={key?.cord} state="busy" />
         {tab.prompts.length ? (
@@ -453,7 +437,7 @@ function Failed({ tab, mine }: { tab: Tab; mine: boolean }) {
   const local = tab.pane.kind === "local";
   const wrongSignIn = tab.error?.code === "authFailed" || tab.error?.code === "keyMissing";
   return (
-    <div className="cover plate">
+    <div className="cover">
       <div className="cover-in">
         {!local && <Route stage={tab.stage} names={hopNames(tab, snap)} cord={key?.cord} state="failed" />}
         <div className="failure" role="alert">
@@ -481,7 +465,7 @@ export function commandItems(tab: Tab, snap: Snapshot): MenuItem[] {
   ];
 }
 
-function StatusBar({ tab, group }: { tab: Tab; group: Group }) {
+function Foot({ tab, group }: { tab: Tab; group: Group }) {
   const snap = useStore((s) => s.snap)!;
   const tabs = useStore((s) => s.tabs);
   const { profile } = look(tab, snap);
@@ -489,24 +473,26 @@ function StatusBar({ tab, group }: { tab: Tab; group: Group }) {
   const on = tab.state === "connected";
   const local = tab.pane.kind === "local";
   const ids = panes(group.layout);
+  /** Until the first sign-in there is nothing to look at or to split. */
+  const been = tab.opened || ids.length > 1;
   const terminals = ids.filter((id) => tabs.some((t) => t.id === id && isTerminal(t)));
   const shows = (kind: string) => ids.some((id) => tabs.some((t) => t.id === id && t.pane.kind === kind && t.hostId === tab.hostId));
   return (
-    <footer className="status">
-      <span className={cx("status-state", on && "on")}>{on ? `${local ? "Open" : "Connected"} for ${duration(Date.now() - tab.since)}` : tab.state === "connecting" ? "Connecting" : "Not connected"}</span>
+    <footer className="foot">
+      <span className={cx(on && "strong on")}>{on ? `${local ? "Open" : "Connected"} for ${duration(Date.now() - tab.since)}` : tab.state === "connecting" ? "Connecting" : "Not connected"}</span>
       {group.typeInAll ? (
-        <button type="button" className="status-all" onClick={() => typeInAll(false)}>Typing in all {terminals.length} terminals <Icon name="close" size={12} /></button>
+        <button type="button" className="foot-all" onClick={() => typeInAll(false)}>Typing in all {terminals.length} terminals<Icon name="close" size={12} /></button>
       ) : (
         <>
-          {profile && !local && <span className="status-address">{address(profile)}</span>}
-          {tab.info && on && !local && <span className="status-tech" title={`${tab.info.serverVersion}\nKey exchange: ${tab.info.keyExchange}\nCipher: ${tab.info.cipher}\nHost key: ${tab.info.hostKeyFingerprint}${tab.info.vouchedBy ? `\nVouched for by: ${tab.info.vouchedBy}` : ""}`}>Signed in with {tab.info.signedInWith}</span>}
+          {profile && !local && <span className="foot-address">{address(profile)}</span>}
+          {tab.info && on && !local && <span className="foot-tech" title={`${tab.info.serverVersion}\nKey exchange: ${tab.info.keyExchange}\nCipher: ${tab.info.cipher}\nHost key: ${tab.info.hostKeyFingerprint}${tab.info.vouchedBy ? `\nVouched for by: ${tab.info.vouchedBy}` : ""}`}>Signed in with {tab.info.signedInWith}</span>}
         </>
       )}
       <span className="grow" />
-      {!local && <button type="button" aria-pressed={shows("files")} title={keyHint("files")} onClick={() => togglePane("files")}><Icon name="folder" size={13} /> Files</button>}
-      {!local && <button type="button" aria-pressed={shows("server")} title={keyHint("server")} onClick={() => togglePane("server")}><Icon name="gauge" size={13} /> Server</button>}
-      <MenuButton label="Commands" items={() => commandItems(tab, snap)}><Icon name="commands" size={13} /> Commands</MenuButton>
-      <MenuButton
+      {been && !local && <button type="button" aria-pressed={shows("files")} title={`Files, ${keyHint("files")}`} onClick={() => togglePane("files")}>Files</button>}
+      {been && !local && <button type="button" aria-pressed={shows("server")} title={`Server status, ${keyHint("server")}`} onClick={() => togglePane("server")}>Status</button>}
+      {been && <MenuButton label="Commands" items={() => commandItems(tab, snap)}>Commands</MenuButton>}
+      {been && <MenuButton
         label="Split"
         items={() => [
           { label: "Split right", icon: "splitRight", note: keyHint("split-right"), run: () => splitPane("row") },
@@ -515,12 +501,12 @@ function StatusBar({ tab, group }: { tab: Tab; group: Group }) {
           { label: "Type in all panes", icon: "keyboard", note: keyHint("type-in-all"), disabled: terminals.length < 2, checked: group.typeInAll, run: () => typeInAll() },
         ]}
       >
-        <Icon name="splitRight" size={13} /> Split
-      </MenuButton>
+        Split
+      </MenuButton>}
       {on ? (
-        <button type="button" onClick={() => link(tab.id).disconnect()}><Icon name="unplug" size={13} /> Disconnect</button>
-      ) : tab.state === "ended" ? (
-        <button type="button" onClick={() => void link(tab.id).connect()}><Icon name="reload" size={13} /> Reconnect</button>
+        <button type="button" onClick={() => link(tab.id).disconnect()}>Disconnect</button>
+      ) : been && tab.state === "ended" ? (
+        <button type="button" className="strong" onClick={() => void link(tab.id).connect()}>Reconnect</button>
       ) : null}
     </footer>
   );

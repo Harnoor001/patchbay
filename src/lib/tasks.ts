@@ -125,7 +125,7 @@ export async function runOn(name: string, command: string, hosts: Host[]) {
   set((s) => {
     const kept = s.runs.slice(0, 9);
     const gone = s.runs.slice(9).map((r) => `run:${r.id}:`);
-    return { runs: [run, ...kept], view: "commands", tasks: Object.fromEntries(Object.entries(s.tasks).filter(([k]) => !gone.some((g) => k.startsWith(g)))) };
+    return { runs: [run, ...kept], view: "commands", chosen: { ...s.chosen, commands: run.id }, tasks: Object.fromEntries(Object.entries(s.tasks).filter(([k]) => !gone.some((g) => k.startsWith(g)))) };
   });
   const queue = [...hosts];
   const worker = async () => {

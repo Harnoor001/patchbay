@@ -1,20 +1,20 @@
 import { useMemo, useRef, useState } from "react";
 import { AUTH_LABEL, address, allTags } from "../lib/hosts";
 import { asError, ipc } from "../lib/ipc";
-import { COMPUTER, VAULT, baseName } from "../lib/platform";
+import { COMPUTER, VAULT, baseName, isWindows } from "../lib/platform";
 import { parsePasted } from "../lib/sshCommand";
 import { refresh, set, toast, uid, useStore } from "../lib/store";
 import type { AppError, AuthMethod, ConnectionInfo, Host, Jump, Profile, Question, SessionEvent } from "../lib/types";
 import { connectHost } from "../terminal/sessions";
 import { PromptCard, STAGES } from "./Connecting";
 import { Icon } from "./Icon";
-import { Jack } from "./Jack";
+import { Cursor } from "./Cursor";
 import { ask } from "./Overlays";
 import { Button, Dialog, Field, IconButton, MenuButton, SecretInput, Segmented, Check, cx } from "./ui";
 
 const newProfile = (username: string, keyId: string | null): Profile => ({
   id: uid(), name: "Direct", hostname: "", port: 22, username, auth: keyId ? "key" : "password", keyId, jumps: [], proxyCommand: "", hasSavedPassword: false,
-  advanced: { connectTimeoutSecs: 15, keepaliveSecs: 30, term: "xterm-256color", startupCommand: "", env: [], tmux: false, forwardAgent: false },
+  advanced: { connectTimeoutSecs: 15, keepaliveSecs: 30, term: "xterm-256color", startupCommand: "", env: [], tmux: false, forwardAgent: false, forwardX11: false },
 });
 
 type Test = { state: "running"; id: string; stage: string; prompt: { id: string; question: Question } | null } | { state: "ok"; info: ConnectionInfo } | { state: "failed"; error: AppError };
@@ -214,8 +214,8 @@ function Form({ original, startOn }: { original: Host | null; startOn?: string }
             {p.auth === "key" && (
               <Field label="Key" hint={key && !key.hasPrivate ? "The private half of this key is not on this computer." : key?.description} wide>
                 {(id, d) => (
-                  <div className="with-jack">
-                    <Jack cord={key?.cord} state={key ? "plug" : "idle"} />
+                  <div className="with-cursor">
+                    <Cursor cord={key?.cord} state={key ? "live" : "idle"} />
                     <select id={id} aria-describedby={d} className="input" value={p.keyId ?? ""} onChange={(e) => editProfile({ keyId: e.target.value || null })}>
                       {!key && <option value="">Choose a key</option>}
                       {keys.map((k) => <option key={k.id} value={k.id}>{k.name}{k.fileName !== k.name ? ` (${k.fileName})` : ""}</option>)}
@@ -246,6 +246,10 @@ function Form({ original, startOn }: { original: Host | null; startOn?: string }
                   <Check checked={p.advanced.forwardAgent} onChange={(forwardAgent) => editAdvanced({ forwardAgent })}>
                     Lend my SSH agent to this server
                     <small>Lets you go on to other servers from there. Anyone in charge of this server could use your keys while you are connected, so switch it on only where you trust them.</small>
+                  </Check>
+                  <Check checked={p.advanced.forwardX11} onChange={(forwardX11) => editAdvanced({ forwardX11 })}>
+                    Show windows of programs on this server
+                    <small>Plots, editors and other X11 programs open here, with {isWindows ? "an X server such as the free VcXsrv running on this PC" : "the free XQuartz app"}. A program on the server can also see and use your other {isWindows ? "windows there" : "XQuartz windows"} while you are connected.</small>
                   </Check>
                 </div>
                 {!p.jumps.length && (
@@ -322,7 +326,7 @@ function Jumps({ p, others, onChange }: { p: Profile; others: Host[]; onChange: 
       {p.jumps.length > 0 && (
         <ol className="jumps">
           {p.jumps.map((j, i) => (
-            <li key={i}><Jack size={15} />{name(j)}<IconButton icon="close" size={13} label={`Remove ${name(j)}`} onClick={() => onChange(p.jumps.filter((_, x) => x !== i))} /></li>
+            <li key={i}>{name(j)}<IconButton icon="close" size={13} label={`Remove ${name(j)}`} onClick={() => onChange(p.jumps.filter((_, x) => x !== i))} /></li>
           ))}
         </ol>
       )}

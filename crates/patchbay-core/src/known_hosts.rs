@@ -257,7 +257,7 @@ impl KnownHosts {
             text.push('\n');
         }
         let algorithm = public.split_ascii_whitespace().next().unwrap_or_default();
-        let comment = crate::validate::printable(&key.comment().to_string(), 200);
+        let comment = crate::validate::printable(key.comment().as_ref(), 200);
         text.push_str(format!("@cert-authority {patterns} {algorithm} {} {comment}", B64.encode(&wire)).trim_end());
         text.push('\n');
         self.save(&text)

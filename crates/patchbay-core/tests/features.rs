@@ -16,6 +16,7 @@ use patchbay_core::secrets::{password_account, secret_for_tests as secret};
 use patchbay_core::session::Event;
 use patchbay_core::session::files::{Kind, OnConflict, State, Transfer};
 use patchbay_core::session::prompt::{Answer, Question};
+use patchbay_core::session::x11::Display;
 use patchbay_core::{Code, rpc};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -478,6 +479,75 @@ async fn the_agent_is_lent_only_where_asked() {
     s.sees("onward-64").await;
     agent.kill().unwrap();
     agent.wait().unwrap();
+}
+
+/// A program on the server reaches this Mac's display with the display's own password, which the
+/// server never sees. A real X server, on the test machine, answers one as well.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs e2e/sshd"]
+async fn windows_from_the_server_are_shown_here() {
+    let l = lab();
+    let dir = tempfile::tempdir().unwrap();
+    let real = "0123456789abcdef0123456789abcdef";
+    let entry = |display: &str| {
+        let data: Vec<u8> = (0..16).map(|i| u8::from_str_radix(&real[i * 2..i * 2 + 2], 16).unwrap()).collect();
+        let mut out = 65535u16.to_be_bytes().to_vec();
+        for f in [b"", display.as_bytes(), b"MIT-MAGIC-COOKIE-1", &data[..]] {
+            out.extend((f.len() as u16).to_be_bytes());
+            out.extend(f);
+        }
+        out
+    };
+    let authority = dir.path().join("authority");
+    // X servers for Windows listen on a port, the others on a socket.
+    #[cfg(windows)]
+    let (screen, name) = {
+        let screen = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let number = screen.local_addr().unwrap().port() - 6000;
+        (screen, format!("localhost:{number}"))
+    };
+    #[cfg(unix)]
+    let name = dir.path().join("screen:0").to_str().unwrap().to_owned();
+    #[cfg(unix)]
+    let screen = tokio::net::UnixListener::bind(&name).unwrap();
+    let number = name.rsplit(':').next().unwrap();
+    std::fs::write(&authority, [entry(number), entry("87")].concat()).unwrap();
+    let mut p = l.profile(2201, Some("id_ed25519"));
+
+    // Not asked for, so nothing is lent.
+    let s = l.open(&l.host(p.clone()), trust);
+    s.connected().await;
+    s.type_in("echo \"display[$DISPLAY]\"\n").await;
+    s.sees("display[]").await;
+
+    p.advanced.forward_x11 = true;
+    let h = l.host(p);
+    let s = l.open(&h, trust);
+    s.connected().await;
+    let needs = if cfg!(windows) { "VcXsrv" } else { "XQuartz" };
+    s.until("a word about what is missing", |e, _| e.iter().any(|e| matches!(e, Event::Notice { message } if message.contains(needs))).then_some(())).await;
+
+    *l.os.display.lock().unwrap() = Display::parse(&name, Some(authority.clone()));
+    let s = l.open(&h, trust);
+    s.connected().await;
+    s.type_in("echo real-$(xauth list | grep -c 0123456789abcdef); xdpyinfo; echo over-$((3*3))\n").await;
+    let (mut program, _) = tokio::time::timeout(Duration::from_secs(10), screen.accept()).await.expect("a program came").unwrap();
+    let mut hello = [0; 48];
+    program.read_exact(&mut hello).await.unwrap();
+    assert_eq!((hello[0], &hello[12..30], hello[32], hello[47]), (b'l', &b"MIT-MAGIC-COOKIE-1"[..], 0x01, 0xef));
+    drop(program);
+    s.sees("over-9").await;
+    s.sees("real-0\r\n").await; // The real password is nowhere on the server.
+    // With another password nothing gets through.
+    s.type_in("xauth add $DISPLAY . 00000000000000000000000000000000; xdpyinfo; echo done-$((5*5))\n").await;
+    s.sees("done-25").await;
+    assert!(tokio::time::timeout(Duration::from_millis(300), screen.accept()).await.is_err(), "turned away");
+
+    *l.os.display.lock().unwrap() = Display::parse("localhost:87", Some(authority));
+    let s = l.open(&h, trust);
+    s.connected().await;
+    s.type_in("xdpyinfo | grep dimensions\n").await;
+    s.sees("640x480 pixels").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

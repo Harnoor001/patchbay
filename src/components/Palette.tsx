@@ -4,9 +4,9 @@ import { ipc } from "../lib/ipc";
 import { COMPUTER, isMac } from "../lib/platform";
 import { attempt, go, saveSettings, set, toast, useStore } from "../lib/store";
 import { portKey, switchPort } from "../lib/tasks";
-import { closeTab, connectHost, isTerminal, openFor, openLocal, session } from "../terminal/sessions";
+import { closeTab, connectHost, isTerminal, openFor, openLocal, session, showTab } from "../terminal/sessions";
 import { Icon, type IconName } from "./Icon";
-import { Jack } from "./Jack";
+import { Cursor } from "./Cursor";
 import { cx } from "./ui";
 
 interface Item {
@@ -46,7 +46,7 @@ function Inner() {
         if (!main && !q) continue;
         out.push({
           id: h.id + p.id, label: main ? h.name : `${h.name}, ${p.name}`, note: address(p), verb: live && main ? "Show" : "Connect",
-          mark: <Jack size={17} cord={p.auth === "key" ? cord(p.keyId) : null} state={live && main ? "live" : "idle"} />,
+          mark: <Cursor cord={p.auth === "key" ? cord(p.keyId) : null} state={live && main ? "live" : "idle"} />,
           run: (another) => void connectHost(h.id, { profileId: p.id, another }), score: 10 + rank(h.name, q) + (main ? 0.5 : 0),
         });
       }
@@ -59,7 +59,7 @@ function Inner() {
       const r = Math.max(rank(k.name, q), rank(k.description, q), rank(`Copy public key ${k.name}`, q));
       if (q && r) {
         out.push({
-          id: k.id, label: `Copy public key ${k.name}`, note: k.description, verb: "Copy", mark: <Jack size={17} cord={k.cord} state="plug" />, score: r,
+          id: k.id, label: `Copy public key ${k.name}`, note: k.description, verb: "Copy", mark: <Cursor cord={k.cord} state="live" />, score: r,
           run: async () => {
             if ((await attempt(ipc.call("copy_public_key", { id: k.id, form: "line" }))).ok) toast(`Copied the public key of ${k.name}.`);
           },
@@ -88,10 +88,9 @@ function Inner() {
     command("Commands", "commands", () => go("commands"));
     command("New port", "ports", () => set({ portSheet: {} }), "Open");
     command("Run a command on several hosts", "commands", () => set({ runSheet: { name: "", command: "" } }), "Choose");
-    command("Overview", "overview", () => go("overview"));
     command("Hosts", "hosts", () => go("hosts"));
     command("SSH keys", "keys", () => go("keys"));
-    command("Active sessions", "sessions", () => go("sessions"));
+    if (active) command("Active sessions", "sessions", () => showTab(active));
     command("Settings", "settings", () => go("settings"));
     command("New host", "plus", () => set({ sheet: { host: null } }), "Open");
     command("Generate a key", "key", () => set({ view: "keys", keyDialog: "generate" }), "Open");
@@ -116,7 +115,6 @@ function Inner() {
     <dialog ref={ref} className="palette" aria-label="Find or connect" onCancel={(e) => { e.preventDefault(); close(); }} onClick={(e) => e.target === ref.current && close()}>
       <div className="palette-in">
         <div className="palette-search">
-          <Icon name="search" size={18} />
           <input
             autoFocus
             role="combobox"

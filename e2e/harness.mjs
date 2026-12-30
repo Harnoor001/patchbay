@@ -114,7 +114,9 @@ export async function app(browser, base, name, { home = scratch(), theme = "ligh
     has: (f) => existsSync(join(home, f)),
     write: (f, t) => writeFileSync(join(home, f), t, { mode: 0o600 }),
     db: () => JSON.parse(readFileSync(join(home, "data/patchbay.json"), "utf8")),
-    nav: (label) => page.locator(".side").getByRole("button", { name: label }).click(),
+    nav: (label) => page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: label }).click(),
+    /** A host, key, port or command in the list of names. */
+    name: (n) => page.getByRole("option", { name: typeof n === "string" ? new RegExp(`^${n}(,|$)`) : n }),
     button: (n, scope = page) => scope.getByRole("button", { name: n, exact: true }),
     shot: async (n) => {
       await page.evaluate(() => document.fonts.ready);
@@ -131,7 +133,7 @@ export async function app(browser, base, name, { home = scratch(), theme = "ligh
       await page.keyboard.press("Enter");
     },
     sees: (text, ms = 5000) => until(async () => (await a.screen()).includes(text), `terminal shows "${text}"`, ms, a),
-    state: (t) => page.locator(".status-state", { hasText: new RegExp(`^${t}`) }).waitFor(),
+    state: (t) => page.locator(".sessions .foot > span:first-child", { hasText: new RegExp(`^${t}`) }).waitFor(),
   };
   apps.set(name, a);
   return a;

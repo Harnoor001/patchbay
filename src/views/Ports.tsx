@@ -1,14 +1,14 @@
 import { useEffect, useState } from "react";
 import { PromptCard } from "../components/Connecting";
 import { Icon } from "../components/Icon";
-import { Jack } from "../components/Jack";
 import { ask } from "../components/Overlays";
-import { Button, Dialog, Field, MenuButton, Segmented, Switch, cx } from "../components/ui";
+import { Acts, Address, Fact, Facts, Page } from "../components/Page";
+import { Button, Dialog, Field, MenuButton, Segmented } from "../components/ui";
 import { duration, plural } from "../lib/format";
-import { byUse, defaultProfile } from "../lib/hosts";
+import { address, byUse, defaultProfile } from "../lib/hosts";
 import { asError, ipc } from "../lib/ipc";
 import { COMPUTER } from "../lib/platform";
-import { type Task, attempt, get, refresh, set, toast, useStore } from "../lib/store";
+import { type Task, attempt, choose, get, refresh, set, toast, useStore } from "../lib/store";
 import { forget, portKey, switchPort } from "../lib/tasks";
 import type { AppError, Forward, ForwardKind, Host } from "../lib/types";
 
@@ -35,43 +35,65 @@ export function sentence(f: Forward, host: string): string {
   return `Port ${f.listenPort} on ${host} leads to port ${f.targetPort} on ${target || `this ${COMPUTER}`}`;
 }
 
+const nameOf = (f: Forward) => f.name || (f.kind === "dynamic" ? "SOCKS proxy" : `Port ${f.targetPort}`);
+const isOn = (t?: Task) => !!t && (t.state !== "ended" || !!t.again);
+const hasPage = (f: Forward) => f.kind === "local" && !NO_PAGE.has(f.targetPort);
+const url = (f: Forward) => `http://localhost:${f.listenPort}`;
+const browse = (f: Forward) => void attempt(ipc.call("open_url", { text: url(f) }));
+
 export function Ports() {
   const snap = useStore((s) => s.snap)!;
   const tasks = useStore((s) => s.tasks);
+  const picked = useStore((s) => s.chosen.ports);
   const groups = [...snap.hosts].sort(byUse).map((h) => ({ h, list: snap.forwards.filter((f) => f.hostId === h.id) })).filter((g) => g.list.length);
+  const all = groups.flatMap((g) => g.list.map((f) => ({ f, h: g.h })));
+  const current = all.find((x) => x.f.id === picked) ?? all[0];
+  const add = <button type="button" className="strong" disabled={!snap.hosts.length} onClick={() => set({ portSheet: {} })}>New port</button>;
   return (
-    <div className="page">
-      <header className="page-head" data-tauri-drag-region="deep">
-        <h1>Ports</h1>
-        <Button tone="primary" icon="plus" disabled={!snap.hosts.length} onClick={() => set({ portSheet: {} })}>New port</Button>
-      </header>
-      {!groups.length ? (
-        <div className="empty">
-          <h2>No ports yet</h2>
+    <Page
+      label="Ports"
+      groups={groups.map(({ h, list }) => ({
+        id: h.id,
+        says: h.name,
+        label: h.name,
+        names: list.map((f) => {
+          const t = tasks[portKey(f.id)];
+          const said = saysState(t);
+          return {
+            id: f.id, name: nameOf(f), cord: snap.keys.find((k) => k.id === defaultProfile(h).keyId)?.cord, says: said ?? "Closed",
+            state: t?.state === "on" ? "live" : isOn(t) ? "busy" : t?.error && t.error.code !== "cancelled" ? "failed" : "idle",
+            note: f.kind === "remote" ? `Port ${f.listenPort} there` : `localhost:${f.listenPort}`, more: said ?? "Closed",
+          };
+        }),
+      }))}
+      chosen={current?.f.id}
+      picked={picked === current?.f.id}
+      onChoose={(id) => choose("ports", id)}
+      onOpen={(id) => {
+        const f = snap.forwards.find((x) => x.id === id);
+        if (!isOn(tasks[portKey(id)])) switchPort(id, true);
+        else if (f && hasPage(f)) browse(f);
+      }}
+      panel={current && <Details key={current.f.id} f={current.f} h={current.h} t={tasks[portKey(current.f.id)]} />}
+      empty={!all.length ? (
+        <div className="nothing">
+          <h1>No ports yet</h1>
           <p>Open something that runs on a server, such as a notebook or a database, as if it ran on this {COMPUTER}. It stays open while you look at other things.</p>
-          <Button tone="primary" icon="plus" disabled={!snap.hosts.length} onClick={() => set({ portSheet: {} })}>New port</Button>
-          {!snap.hosts.length && <p className="muted">Add a host first.</p>}
+          <div className="row"><Button tone="primary" disabled={!snap.hosts.length} onClick={() => set({ portSheet: {} })}>New port</Button></div>
+          {!snap.hosts.length && <p>Add a host first.</p>}
         </div>
-      ) : (
-        groups.map(({ h, list }) => (
-          <section key={h.id} className="group">
-            <header>
-              <Jack size={16} cord={snap.keys.find((k) => k.id === defaultProfile(h).keyId)?.cord} state={list.some((f) => tasks[portKey(f.id)]?.state === "on") ? "live" : "idle"} />
-              <h2>{h.name}</h2>
-            </header>
-            <ul className="ports">{list.map((f) => <Row key={f.id} f={f} h={h} t={tasks[portKey(f.id)]} />)}</ul>
-          </section>
-        ))
-      )}
-    </div>
+      ) : undefined}
+      foot={add}
+    />
   );
 }
 
-function Row({ f, h, t }: { f: Forward; h: Host; t?: Task }) {
+const saysState = (t?: Task) =>
+  t?.prompts.length ? "Needs you" : t?.state === "connecting" ? "Opening" : t?.state === "on" ? (t.status?.open ? plural(t.status.open, "connection") : "Open") : t?.again ? "Trying again" : t?.error && t.error.code !== "cancelled" ? "Did not open" : null;
+
+function Details({ f, h, t }: { f: Forward; h: Host; t?: Task }) {
   const keys = useStore((s) => s.snap!.keys);
-  const on = !!t && (t.state !== "ended" || !!t.again);
-  const page = f.kind === "local" && !NO_PAGE.has(f.targetPort);
-  const url = `http://localhost:${f.listenPort}`;
+  const on = isOn(t);
   const [, tick] = useState(0);
   useEffect(() => {
     if (!t?.again?.at) return;
@@ -80,7 +102,7 @@ function Row({ f, h, t }: { f: Forward; h: Host; t?: Task }) {
   }, [t?.again?.at]);
   const remove = () =>
     ask({
-      title: `Delete ${f.name || `port ${f.listenPort}`}?`,
+      title: `Delete ${nameOf(f)}?`,
       body: <p>{on ? "It is closed first. " : ""}Nothing changes on the server.</p>,
       action: "Delete port",
       danger: true,
@@ -90,34 +112,40 @@ function Row({ f, h, t }: { f: Forward; h: Host; t?: Task }) {
       },
     });
   return (
-    <li className={cx("port", t?.state === "on" && "on")}>
-      <Switch on={on} label={`${f.name || `Port ${f.listenPort}`} on ${h.name}`} onChange={(v) => switchPort(f.id, v)} />
-      <span className="grow">
-        <strong>{f.name || (f.kind === "dynamic" ? "SOCKS proxy" : `Port ${f.targetPort}`)}</strong>
-        <small>{sentence(f, h.name)}</small>
-        {t?.state === "ended" && t.error && t.error.code !== "cancelled" && (
-          <small className="bad" role="alert">{t.error.message} {t.again ? `Trying again in ${duration(Math.max(1000, t.again.at - Date.now()))}.` : t.error.hint}</small>
-        )}
-        {t?.status?.problem && <small className="warn">{t.status.problem}</small>}
-      </span>
-      <span className="port-state" role="status">
-        {t?.state === "connecting" && !t.prompts.length && "Opening"}
-        {t?.state === "on" && (t.status?.open ? plural(t.status.open, "connection") : "Open")}
-      </span>
-      {t?.state === "on" && page && <Button small icon="globe" onClick={() => void attempt(ipc.call("open_url", { text: url }))}>Open in browser</Button>}
-      <MenuButton
-        className="icon-btn"
-        label={`More for ${f.name || `port ${f.listenPort}`}`}
-        right
-        items={() => [
-          { label: "Copy address", icon: "copy", run: () => void attempt(ipc.call("copy_text", { text: page ? url : `localhost:${f.kind === "remote" ? f.targetPort : f.listenPort}` })).then((r) => r.ok && toast("Copied the address.")) },
-          { label: "Edit\u2026", icon: "edit", run: () => set({ portSheet: { id: f.id } }) },
-          "line",
-          { label: "Delete\u2026", icon: "trash", danger: true, run: remove },
-        ]}
-      />
+    <>
+      <Acts>
+        <Button tone="primary" onClick={() => switchPort(f.id, !on)}>{on ? "Close port" : "Open port"}</Button>
+        {t?.state === "on" && hasPage(f) && <Button onClick={() => browse(f)}>Open in browser</Button>}
+        <MenuButton
+          className="btn btn-plain"
+          label={`More for ${nameOf(f)}`}
+          right
+          items={() => [
+            { label: "Copy address", icon: "copy", run: () => void attempt(ipc.call("copy_text", { text: hasPage(f) ? url(f) : `localhost:${f.kind === "remote" ? f.targetPort : f.listenPort}` })).then((r) => r.ok && toast("Copied the address.")) },
+            { label: "Edit\u2026", icon: "edit", run: () => set({ portSheet: { id: f.id } }) },
+            "line",
+            { label: "Delete\u2026", icon: "trash", danger: true, run: remove },
+          ]}
+        >
+          More
+        </MenuButton>
+      </Acts>
       {t?.prompts.slice(0, 1).map((p) => <PromptCard key={p.id} id={p.id} q={p.question} keys={keys} />)}
-    </li>
+      {t?.state === "ended" && t.error && t.error.code !== "cancelled" && (
+        <div className="failure" role="alert">
+          <h3>{t.error.message}</h3>
+          <p>{t.again ? `Trying again in ${duration(Math.max(1000, t.again.at - Date.now()))}.` : t.error.hint}</p>
+        </div>
+      )}
+      <p>{sentence(f, h.name)}.</p>
+      <Facts>
+        <Fact name="State"><span role="status">{saysState(t) ?? "Closed"}</span>{t?.status?.problem && <small className="bad">{t.status.problem}</small>}</Fact>
+        <Fact name="Host"><button type="button" className="fact-btn" onClick={() => choose("hosts", h.id)}>{h.name}</button><small><Address>{address(defaultProfile(h))}</Address></small></Fact>
+        {f.kind !== "remote" && <Fact name={`This ${COMPUTER}`}><code>localhost:{f.listenPort}</code></Fact>}
+        {f.kind === "local" && <Fact name="Server"><code>{f.targetHost}:{f.targetPort}</code></Fact>}
+        {f.kind === "remote" && <><Fact name="Server"><code>localhost:{f.listenPort}</code></Fact><Fact name={`This ${COMPUTER}`}><code>{f.targetHost}:{f.targetPort}</code></Fact></>}
+      </Facts>
+    </>
   );
 }
 
@@ -157,7 +185,7 @@ function Form({ id, hostId }: { id?: string; hostId?: string }) {
       const saved = await ipc.call<Forward>("save_forward", f);
       await refresh();
       close();
-      set({ view: "ports" });
+      choose("ports", saved.id);
       const running = get().tasks[portKey(saved.id)];
       if (open || (running && running.state !== "ended")) switchPort(saved.id, true);
     } catch (e) {

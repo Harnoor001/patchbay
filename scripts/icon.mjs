@@ -1,47 +1,26 @@
 // Draws the app icon and hands it to `tauri icon`. Run with: node scripts/icon.mjs
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { webkit } from "playwright-core";
 
-const jack = (x, y, plugged) => `
-  <g transform="translate(${x} ${y}) scale(.8)">
-    <circle cy="14" r="124" fill="#030716" opacity=".45" filter="url(#soft)"/>
-    <circle r="122" fill="url(#metal)"/>
-    <circle r="101" fill="#141828"/>
-    <circle r="82" fill="#05070f" stroke="#ffbf3f" stroke-width="27"/>
-    ${plugged ? `<circle r="88" fill="#ffbf3f"/><circle r="88" fill="url(#gloss)"/><circle r="22" fill="#10131f" opacity=".75"/>` : ""}
-  </g>`;
-const cord = "M322 324C322 806 702 236 702 700";
-const line = (width, colour, more = "") => `<path d="${cord}" stroke="${colour}" stroke-width="${width}" ${more}/>`;
+const font = readFileSync("node_modules/@fontsource-variable/mona-sans/files/mona-sans-latin-wght-normal.woff2").toString("base64");
+// The first letter of the name with a cursor after it, the way every host stands in the app.
 const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <defs>
-    <linearGradient id="p" x2="0" y2="1"><stop stop-color="#3357b8"/><stop offset=".5" stop-color="#1b3485"/><stop offset="1" stop-color="#0f1f5c"/></linearGradient>
-    <linearGradient id="metal" x2="0" y2="1"><stop stop-color="#fdfdfe"/><stop offset=".48" stop-color="#a9adb9"/><stop offset="1" stop-color="#5d6271"/></linearGradient>
-    <radialGradient id="gloss" cx=".36" cy=".28" r=".85"><stop stop-color="#fff" stop-opacity=".62"/><stop offset=".42" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".38"/></radialGradient>
-    <filter id="s" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="14" stdDeviation="14" flood-opacity=".34"/></filter>
-    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="16"/></filter>
-    <clipPath id="c"><rect x="100" y="100" width="824" height="824" rx="186"/></clipPath>
+    <filter id="s" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="12" stdDeviation="13" flood-opacity=".3"/></filter>
   </defs>
-  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#p)" filter="url(#s)"/>
-  <g clip-path="url(#c)">
-    ${jack(702, 324, false)}${jack(322, 700, false)}${jack(322, 324, false)}${jack(702, 700, false)}
-    <g fill="none" stroke-linecap="round">
-      ${line(92, "#030716", 'opacity=".5" transform="translate(0 34)" filter="url(#soft)"')}
-      ${line(86, "#7a4d06")}
-      ${line(70, "#ffbf3f", 'transform="translate(0 -3)"')}
-      ${line(70, "#2a1a02", 'stroke-dasharray="7 15" stroke-linecap="butt" opacity=".2"')}
-      ${line(11, "#fff2cf", 'transform="translate(16 -10)" opacity=".75"')}
-    </g>
-    ${jack(322, 324, true)}${jack(702, 700, true)}
-  </g>
-  <rect x="103" y="103" width="818" height="818" rx="183" fill="none" stroke="#fff" stroke-width="5" opacity=".16"/>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="#0f0f0f" filter="url(#s)"/>
+  <rect x="102" y="102" width="820" height="820" rx="184" fill="none" stroke="#fff" stroke-width="4" opacity=".14"/>
+  <text x="211" y="686" font-family="Mona" font-weight="560" font-size="490" letter-spacing="-12" fill="#fff">P</text>
+  <rect x="559" y="329" width="222" height="357" rx="14" fill="#ffbf3f"/>
 </svg>`;
 const dir = mkdtempSync(join(tmpdir(), "patchbay-icon-"));
 const browser = await webkit.launch();
 const page = await browser.newPage({ viewport: { width: 1024, height: 1024 } });
-await page.setContent(`<body style="margin:0;background:transparent">${svg}`);
+await page.setContent(`<style>@font-face{font-family:Mona;font-weight:200 900;src:url(data:font/woff2;base64,${font})}</style><body style="margin:0;background:transparent">${svg}`);
+await page.evaluate(() => document.fonts.load('560 490px Mona', "P"));
 await page.screenshot({ path: join(dir, "icon.png"), omitBackground: true });
 await browser.close();
 execFileSync("npx", ["tauri", "icon", join(dir, "icon.png"), "-o", join(dir, "all")], { stdio: "ignore" });

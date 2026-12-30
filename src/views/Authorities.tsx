@@ -29,8 +29,7 @@ export function Authorities() {
       },
     });
   return (
-    <section>
-      <h2>Certificate authorities</h2>
+    <>
       <p className="muted">Companies and universities often sign their servers&rsquo; keys. Trust the signing key once, and you are not asked about each server. Kept in ~/.ssh/known_hosts, so ssh trusts it too.</p>
       {all.length > 0 && (
         <ul className="pick-list">
@@ -44,7 +43,7 @@ export function Authorities() {
       )}
       <div className="row"><Button icon="plus" onClick={() => setAdding(true)}>Trust an authority</Button></div>
       {adding && <Add onClose={() => setAdding(false)} onDone={load} />}
-    </section>
+    </>
   );
 }
 

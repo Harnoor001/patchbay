@@ -27,6 +27,7 @@ pub struct ConfigEntry {
     pub env: Vec<(String, String)>,
     pub proxy_command: Option<String>,
     pub forward_agent: bool,
+    pub forward_x11: bool,
     pub forwards: Vec<ConfigForward>,
     /// Settings Patchbay does not carry over, in plain words.
     pub notes: Vec<String>,
@@ -56,6 +57,9 @@ impl ConfigEntry {
         // Added later, and only when used, so entries imported by an older version still match.
         if self.proxy_command.is_some() || self.forward_agent || !self.forwards.is_empty() {
             s += &format!("{:?}", (&self.proxy_command, self.forward_agent, &self.forwards));
+        }
+        if self.forward_x11 {
+            s += "x11";
         }
         Sha1::digest(s.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
     }
@@ -266,9 +270,7 @@ impl Reader<'_> {
             }
         }
         let forward_agent = first("forwardagent").is_some_and(|v| v.eq_ignore_ascii_case("yes"));
-        if first("forwardx11").is_some() && !no("forwardx11") {
-            notes.push("X11 forwarding is not carried over.".into());
-        }
+        let forward_x11 = first("forwardx11").is_some_and(|v| v.eq_ignore_ascii_case("yes"));
         for (k, label) in [
             ("certificatefile", "CertificateFile"), ("identityagent", "IdentityAgent"),
             ("hostkeyalias", "HostKeyAlias"), ("userknownhostsfile", "UserKnownHostsFile"),
@@ -295,6 +297,7 @@ impl Reader<'_> {
             env,
             proxy_command,
             forward_agent,
+            forward_x11,
             forwards,
             notes,
             file: file.display().to_string(),

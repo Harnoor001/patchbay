@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::connect::Connection;
 use super::files::Files;
-use super::{Event, Sink};
+use super::{Event, Sink, x11};
 use crate::error::{AppError, Code, Result};
 use crate::model::Advanced;
 use crate::secrets::Secret;
@@ -55,6 +55,10 @@ impl Backlog {
 
 pub enum Input {
     Data(Bytes),
+    /// A password that Patchbay types. It is never shown, even where typing is.
+    Secret(Bytes),
+    /// The long pause that gets the attention of a router or a boot loader. Not for SSH.
+    Break,
     Resize,
 }
 
@@ -124,6 +128,7 @@ fn refused(what: &str) -> AppError {
         .hint("This account may only be allowed to transfer files or forward ports.")
 }
 
+#[allow(clippy::too_many_arguments)] // Each one is a different thing the session needs.
 pub async fn run(
     conn: &Connection,
     channel: Channel<Msg>,
@@ -150,6 +155,12 @@ pub async fn run(
         write.request_pty(true, &advanced.term, cols, rows, 0, 0, &modes).await.map_err(|_| refused("a terminal"))?;
         if !accepted(&mut read, &mut early).await {
             return Err(refused("a terminal"));
+        }
+        if let Some(cookie) = conn.display_cookie().filter(|_| advanced.forward_x11) {
+            let _ = write.request_x11(true, false, x11::PROTOCOL, cookie, 0).await;
+            if !accepted(&mut read, &mut early).await {
+                sink.event(Event::Notice { message: "This server does not show windows here. Whoever runs it has to install xauth and set \u{201c}X11Forwarding yes\u{201d}.".into() });
+            }
         }
     }
     let mut startup = matches!(start, Start::Shell { .. }).then(|| advanced.startup_command.trim_end()).filter(|s| !s.trim().is_empty());
@@ -191,7 +202,8 @@ pub async fn run(
         let mut sent = (cols, rows);
         while let Some(i) = input.recv().await {
             let ok = match i {
-                Input::Data(b) => write.data_bytes(b).await.is_ok(),
+                Input::Data(b) | Input::Secret(b) => write.data_bytes(b).await.is_ok(),
+                Input::Break => true,
                 Input::Resize => {
                     let now = *controls.size.lock().unwrap();
                     let changed = now != sent;

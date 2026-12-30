@@ -215,7 +215,7 @@ impl Platform for Desktop {
         {
             let window = self.0.get_webview_window("main").ok_or_else(|| failed("Sharing"))?;
             let text = text.to_owned();
-            return self.0.run_on_main_thread(move || mac::share(&window, &text, at)).map_err(|_| failed("Sharing"));
+            self.0.run_on_main_thread(move || mac::share(&window, &text, at)).map_err(|_| failed("Sharing"))
         }
         #[cfg(not(target_os = "macos"))]
         {

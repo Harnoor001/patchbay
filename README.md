@@ -5,11 +5,13 @@
 <p align="center">An SSH manager for macOS and Windows that shows which key opens which server.</p>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/overview-dark.png">
-  <img src="docs/overview-light.png" alt="The Overview: keys on the left, servers on the right, joined by coloured cords">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/hosts-dark.png">
+  <img src="docs/hosts-light.png" alt="A list of servers in large type, each followed by a coloured cursor, with the details of one beside it">
 </picture>
 
-A patchbay is the panel in a studio or telephone exchange where cords join one socket to another. Here, keys are the plugs and servers are the sockets. Click a server to get a terminal on it, and its cable plugs in. Drag a key to a server to use that key there, or to put it there first. When a server sends something, light runs along its cable.
+Every server is a name with a cursor after it. The colour of the cursor is the key that opens the server. A line means you are not connected, a block means you are. Click a name to see its address, key and last lines of its terminal, and click again to connect.
+
+The name comes from the panel in a studio or telephone exchange where cables join one socket to another. This one joins your keys to your servers.
 
 Everything stays on your computer. There is no account, sync or analytics.
 
@@ -17,14 +19,14 @@ Everything stays on your computer. There is no account, sync or analytics.
 
 **Hosts**
 - Name, address, username, port, tags, notes, workspaces and pinning
-- Instant search, and filters for tag, sign-in method and status
+- Start typing anywhere to find one, and filter by tag, sign-in method and status
 - Several profiles for one server, such as direct, through a bastion, or as another user
-- Jump hosts, proxy commands, startup commands, environment variables and agent forwarding
+- Jump hosts, proxy commands, startup commands, environment variables, agent forwarding, and X11 forwarding with [XQuartz](https://www.xquartz.org) on a Mac or an X server such as [VcXsrv](https://github.com/marchaesen/vcxsrv) on Windows
 - Test a connection before saving it
 - Paste a whole `ssh user@host -p 2222 -J bastion` command and the form fills itself in
 
 **SSH keys**
-- Finds the keys in `~/.ssh` and shows type, fingerprint and the servers that use each one
+- Finds the keys in `~/.ssh` and shows type, fingerprint and every server each one opens
 - Points out missing halves, mismatched pairs and files other accounts can read
 - Generates Ed25519, RSA and ECDSA keys, and imports existing ones without overwriting anything
 - Puts a key on a server and checks that it works before using it
@@ -45,7 +47,7 @@ Everything stays on your computer. There is no account, sync or analytics.
 
 **Files, ports and commands**
 - Browse a server's files beside its terminal. Upload, download, rename, delete, or edit one in your own editor
-- Open a port with one switch: a notebook on the server in your browser, a page on your computer for the server, or a SOCKS proxy
+- Open a port with one click: a notebook on the server in your browser, a page on your computer for the server, or a SOCKS proxy
 - Save commands, and run one on several servers with the results side by side
 - See processor, memory, disk and GPU use as it changes, and open a shell in a Docker or Podman container
 
@@ -55,7 +57,7 @@ Everything stays on your computer. There is no account, sync or analytics.
 - Trust a certificate authority once, and every server it vouches for is known
 
 **Looks**
-- Four finishes: ultramarine, oxblood, evergreen and graphite, each light and dark
+- Light and dark, following your computer or not
 - One setting for the size of the whole interface, and another for the terminal
 
 **~/.ssh/config**
@@ -64,11 +66,11 @@ Everything stays on your computer. There is no account, sync or analytics.
 
 | Terminal | Keys |
 |---|---|
-| ![A terminal session in the dark theme](docs/sessions-dark.png) | ![The key manager](docs/keys-light.png) |
+| ![A terminal session in the dark theme](docs/sessions-dark.png) | ![A key, and the servers it opens](docs/keys-light.png) |
 | **Files beside a terminal** | **Server status** |
 | ![A folder on the server next to a terminal](docs/files-light.png) | ![Processor, memory, GPUs and containers](docs/server-dark.png) |
-| **Hosts** | **Ports** |
-| ![The host list, grouped by workspace](docs/hosts-light.png) | ![Ports with a switch each](docs/ports-light.png) |
+| **One command on several servers** | **Ports** |
+| ![The output of a command from two servers](docs/commands-light.png) | ![A port that leads to a notebook on the server](docs/ports-dark.png) |
 
 ## Install
 
@@ -118,10 +120,10 @@ Then run the installer in `target\release\bundle\nsis`. It installs for your acc
 | `⌘W` | `Ctrl+Shift+W` | Close pane |
 | `⌘R` | `Ctrl+Shift+R` | Reconnect. `Enter` in an ended session does the same |
 | `⌘⏎` | `Ctrl+Shift+Enter` | Enter the saved password where `sudo` asks |
-| `⌘F` | `Ctrl+Shift+F` | Find in the terminal or the host list |
+| `⌘F` | `Ctrl+Shift+F` | Find in the terminal or the list |
 | `⌘C` / `⌘V` | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy / paste in the terminal |
 | `⌘+` / `⌘-` / `⌘0` | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Bigger / smaller / usual text: the terminal's when one is in front, the interface's elsewhere |
-| `⌘B` | `Ctrl+Shift+B` | Show or hide the sidebar |
+| `↑` `↓`, `Enter` | `↑` `↓`, `Enter` | Choose a name in a list, then open it |
 
 On Windows, Ctrl with a letter always goes to the shell. The one exception is `Ctrl+C`, which copies when text is selected.
 
@@ -157,7 +159,7 @@ The tests make their own throwaway keys in `e2e/.run`, which git ignores. They n
 
 ## Not supported yet
 
-X11 forwarding, remote desktops (RDP, VNC), FTP, Telnet and serial ports. Config entries that use an unsupported option are imported with a note saying what was left out. Files can be dropped in from the Finder or File Explorer but not dragged out to it. The share sheet and "Update now" are only on macOS: on Windows, Patchbay says when there is a new version and shows it on GitHub. Linux has not been built as an app or tested.
+Remote desktops (RDP, VNC), FTP, Telnet and serial ports. Config entries that use an unsupported option are imported with a note saying what was left out. Files can be dropped in from the Finder or File Explorer but not dragged out to it. The share sheet and "Update now" are only on macOS: on Windows, Patchbay says when there is a new version and shows it on GitHub. Linux has not been built as an app or tested.
 
 ## Contributors
 

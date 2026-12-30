@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 use super::auth::{self, AuthContext};
 use super::forward::Target;
 use super::prompt::{Answer, Question, Ui};
-use super::{ConnectionInfo, Event, Stage};
+use super::{ConnectionInfo, Event, Stage, x11};
 use crate::agent::Agent;
 use crate::error::{AppError, Code, Result};
 use crate::known_hosts::{KnownHosts, Verdict, fingerprint, wildcard};
@@ -136,6 +136,16 @@ impl Connection {
         *self.shared.agent_socket.lock().unwrap() = Some(socket);
     }
 
+    /// Lets programs on the server show windows on this display, for as long as the connection lasts.
+    pub fn offer_display(&self, display: x11::Display) {
+        self.shared.x11.lock().unwrap().get_or_insert_with(|| x11::Forward::new(display));
+    }
+
+    /// The password the server is to use for the display, if one is offered.
+    pub fn display_cookie(&self) -> Option<String> {
+        self.shared.x11.lock().unwrap().as_ref().map(x11::Forward::cookie_hex)
+    }
+
     /// Runs one command to its end, with `input` as its standard input.
     pub async fn exec(&self, command: &str, input: &[u8], limit: Duration) -> Result<Output> {
         let lost = || AppError::new(Code::ConnectionLost, self.end_reason().unwrap_or_else(|| "The connection was lost.".into()));
@@ -189,6 +199,7 @@ pub struct Shared {
     info: Mutex<ConnectionInfo>,
     remote_ports: Mutex<HashMap<u32, Target>>,
     agent_socket: Mutex<Option<PathBuf>>,
+    x11: Mutex<Option<x11::Forward>>,
 }
 
 pub struct Client {
@@ -372,6 +383,15 @@ impl client::Handler for Client {
     }
 
     /// A program on the server wants a signature. Refused unless this connection offered it.
+    async fn server_channel_open_x11(&mut self, channel: Channel<Msg>, _: &str, _: u32, reply: ChannelOpenHandle, _: &mut Session) -> Result<(), Self::Error> {
+        let Some(display) = self.shared.x11.lock().unwrap().clone() else { return Ok(()) };
+        tokio::spawn(async move {
+            reply.accept().await;
+            display.show(channel).await;
+        });
+        Ok(())
+    }
+
     async fn server_channel_open_agent_forward(&mut self, channel: Channel<Msg>, reply: ChannelOpenHandle, _: &mut Session) -> Result<(), Self::Error> {
         let Some(path) = self.shared.agent_socket.lock().unwrap().clone() else { return Ok(()) };
         tokio::spawn(async move {

@@ -30,7 +30,16 @@ export function terminalTheme(s: TerminalSettings): "dark" | "light" {
   return get().look;
 }
 
-const colours = (s: TerminalSettings) => terminalColours(s.palette, terminalTheme(s), get().snap!.settings.finish);
+/** The colour of the key that a session signs in with. */
+function cordOf(tabId: string) {
+  const { snap } = get();
+  const t = find(tabId);
+  const p = snap?.hosts.find((h) => h.id === t?.hostId)?.profiles.find((x) => x.id === t?.profileId);
+  const keyId = t?.keyId ?? (p?.auth === "key" ? p.keyId : null);
+  return snap?.keys.find((k) => k.id === keyId)?.cord;
+}
+
+const colours = (s: TerminalSettings, tabId: string) => terminalColours(s.palette, terminalTheme(s), cordOf(tabId));
 const fontStack = (s: TerminalSettings) => `${s.fontFamily ? `"${s.fontFamily.replace(/"/g, "")}", ` : ""}"${DEFAULT_FONT}", Menlo, "Cascadia Mono", Consolas, monospace`;
 
 /** Sends keystrokes in order: one request at a time, joining whatever is typed meanwhile. */
@@ -222,7 +231,7 @@ export class Session extends Link {
       cursorInactiveStyle: "outline",
       scrollback: s.scrollback,
       macOptionIsMeta: s.optionAsMeta,
-      theme: colours(s),
+      theme: colours(s, tabId),
       minimumContrastRatio: 3,
       linkHandler: { activate: (e, url) => this.openLink(e, url) },
     });
@@ -380,7 +389,7 @@ export class Session extends Link {
     const { meter } = this;
     this.term.write(b, () => meter?.drawn(b.length));
     const tab = find(this.tabId);
-    if (tab && get().view === "overview") dispatchEvent(new CustomEvent("patchbay:traffic", { detail: tab.hostId }));
+    if (tab && get().view === "hosts") dispatchEvent(new CustomEvent("patchbay:traffic", { detail: tab.hostId }));
     if (tab && !tab.unread && (get().view !== "sessions" || tab.group !== activeGroup()?.id)) patch(this.tabId, { unread: true });
   }
 
@@ -446,7 +455,7 @@ export class Session extends Link {
       cursorBlink: s.cursorBlink,
       scrollback: s.scrollback,
       macOptionIsMeta: s.optionAsMeta,
-      theme: colours(s),
+      theme: colours(s, this.tabId),
     });
     this.fit();
   }
@@ -486,6 +495,20 @@ export function link(tabId: string): Link {
     links.set(tabId, (l = tab && !isTerminal(tab) ? new Link(tabId) : new Session(tabId)));
   }
   return l;
+}
+
+/** The last lines on the screen of the first terminal that is open on a host. */
+export function tailOf(hostId: string, lines = 7): string {
+  const tab = get().tabs.find((t) => t.hostId === hostId && t.state === "connected" && isTerminal(t));
+  const l = tab && links.get(tab.id);
+  if (!(l instanceof Session)) return "";
+  const b = l.term.buffer.active;
+  const out: string[] = [];
+  for (let y = b.baseY + l.term.rows - 1; y >= 0 && out.length < lines; y--) {
+    const text = b.getLine(y)?.translateToString(true) ?? "";
+    if (text || out.length) out.unshift(text);
+  }
+  return out.join("\n").replace(/^\n+/, "");
 }
 
 /** The terminal of a pane that has one. */
@@ -659,7 +682,9 @@ export function closeTab(id: string) {
     };
   });
   const { activeTab, view } = get();
-  if (activeTab && view === "sessions") showTab(activeTab);
+  if (view !== "sessions") return;
+  if (activeTab) showTab(activeTab);
+  else set({ view: "hosts" });
 }
 
 export function stepTab(by: number) {

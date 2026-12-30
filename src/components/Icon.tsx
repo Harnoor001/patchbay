@@ -4,7 +4,7 @@ import {
   House, Keyboard, Laptop, Play, Rows2, ScrollText, Square, Upload,
 } from "lucide-react";
 import type { ReactNode } from "react";
-import { rem } from "./Jack";
+import { rem } from "../lib/sizes";
 
 const lucide = {
   import: ArrowDownToLine, check: Check, down: ChevronDown, right: ChevronRight, alert: CircleAlert, copy: Copy, enter: CornerDownLeft, download: Download,
@@ -15,15 +15,8 @@ const lucide = {
   stop: Square, upload: Upload,
 };
 
-// The places in the app, drawn from its own parts: sockets, cords and panels.
+// The places in the app.
 const own: Record<string, ReactNode> = {
-  overview: (
-    <>
-      <circle cx="5" cy="6" r="2.6" />
-      <circle cx="19" cy="18" r="2.6" />
-      <path d="M7.6 6.2c6 .6 2.6 11 8.8 11.6" />
-    </>
-  ),
   hosts: (
     <>
       <rect x="3" y="4" width="18" height="7" rx="1.8" />
@@ -68,7 +61,7 @@ const own: Record<string, ReactNode> = {
   ),
 };
 
-export type IconName = keyof typeof lucide | "overview" | "hosts" | "keys" | "sessions" | "ports" | "commands" | "settings";
+export type IconName = keyof typeof lucide | "hosts" | "keys" | "sessions" | "ports" | "commands" | "settings";
 
 export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
   const scaled = { width: rem(size), height: rem(size) };

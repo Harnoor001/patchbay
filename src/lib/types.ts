@@ -15,6 +15,7 @@ export interface Advanced {
   /** Keep the shell alive on the server between connections. */
   tmux: boolean;
   forwardAgent: boolean;
+  forwardX11: boolean;
 }
 
 export interface Profile {
@@ -94,11 +95,8 @@ export interface TerminalSettings {
   optionAsMeta: boolean;
 }
 
-export type Finish = "ultramarine" | "oxblood" | "evergreen" | "graphite";
-
 export interface Settings {
   theme: "system" | "light" | "dark";
-  finish: Finish;
   interfaceSize: number;
   terminal: TerminalSettings;
   confirmClose: boolean;

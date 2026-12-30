@@ -32,6 +32,8 @@ There is one codebase, and the system is asked about in few places:
 | SSH agent | `SSH_AUTH_SOCK` | The OpenSSH service's pipe, or `SSH_AUTH_SOCK` when it names a pipe | `agent.rs` |
 | Terminal on this computer | Your login shell | PowerShell | `session/local.rs` |
 | Proxy commands | `/bin/sh` | `cmd.exe`, in a job so that all it started ends with it | `session/connect.rs`, `job.rs` |
+| Windows from a server (X11) | XQuartz, through its socket | An X server such as VcXsrv, through its local port. The first display is tried when `DISPLAY` is not set | `session/x11.rs` |
+| Serial ports | `/dev/cu.…` | `COM1` to `COM256`. Typing waits up to 15 ms, because a port there does one thing at a time | `session/serial.rs`, `validate.rs` |
 | Asking the owner | Touch ID or login password | Windows Hello: face, fingerprint or PIN | `platform.rs`, `win.rs` |
 | Editing a server's file | The default text editor | The app for `.txt` files. Opened by its own type, a script would run | `platform.rs`, `win.rs` |
 | New versions | "Update now" replaces the app | Shown on GitHub | `updates.rs`, `platform.rs` |

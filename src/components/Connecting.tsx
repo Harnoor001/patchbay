@@ -1,10 +1,11 @@
-import { type KeyboardEvent, type ReactNode, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import type { Answer, Key, Question, SessionEvent, Stage } from "../lib/types";
+import { arrive } from "../lib/glide";
 import { ipc } from "../lib/ipc";
 import { VAULT } from "../lib/platform";
 import { attempt } from "../lib/store";
 import { Icon } from "./Icon";
-import { Jack, cordColor } from "./Jack";
+import { Cursor } from "./Cursor";
 import { Button, Check, Field, SecretInput } from "./ui";
 
 export const STAGES: Record<Stage, string> = {
@@ -17,19 +18,19 @@ export const STAGES: Record<Stage, string> = {
 
 type StageEvent = Extract<SessionEvent, { type: "stage" }>;
 
-/** The route being plugged in: this computer, each jump host, then the target. */
-export function Route({ stage, names, cord, state }: { stage: Omit<StageEvent, "type"> | null; names: string[]; cord?: number | null; state: "busy" | "done" | "failed" }) {
-  const at = state === "done" ? names.length : (stage?.hop ?? 1) - 1;
+/** The way there: each jump host, then the server itself. The cursor climbs at the one that is being reached. */
+export function Route({ stage, names, cord, state }: { stage: Omit<StageEvent, "type"> | null; names: string[]; cord?: number | null; state: "busy" | "failed" }) {
+  const at = (stage?.hop ?? 1) - 1;
+  const last = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => arrive(last.current), []);
   return (
-    <ol className="route" style={{ color: cordColor(cord) }}>
-      <li className="done"><Jack size={36} cord={cord} state="plug" /><span>This computer</span></li>
+    <ol className="route">
       {names.map((n, i) => {
         const s = i < at ? "done" : i > at ? "wait" : state;
         return (
           <li key={i} className={s}>
-            <i className="route-cord" />
-            <Jack size={36} cord={cord} state={s === "done" ? "live" : s === "busy" ? "busy" : s === "failed" ? "failed" : "idle"} />
-            <span>{n}</span>
+            <span ref={i === names.length - 1 ? last : undefined}>{n}</span>
+            <Cursor cord={cord} state={s === "done" ? "live" : s === "wait" ? "idle" : s} />
           </li>
         );
       })}
@@ -115,7 +116,7 @@ function Secrets({ q, keys, answer, sent }: { q: Exclude<Question, HostKeyQuesti
   };
   return (
     <div className="prompt" role="group" aria-label="Sign in" onKeyDown={enter}>
-      <h3>{q.kind === "passphrase" && <Jack cord={cord} state="plug" />}{title}</h3>
+      <h3><span>{title}{q.kind === "passphrase" && <Cursor cord={cord} state="live" />}</span></h3>
       {q.kind === "interactive" && q.instructions && <p className="server-text">{q.instructions}</p>}
       {q.kind === "passphrase" && <p>The key file is protected. The passphrase is used here and is not sent to the server.</p>}
       {q.reason && <p className="bad" role="alert">{q.reason}</p>}

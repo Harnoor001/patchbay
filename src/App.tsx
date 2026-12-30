@@ -1,16 +1,15 @@
-import { Component, type ReactNode, useEffect, useLayoutEffect, useMemo } from "react";
+import { Component, type ReactNode, useEffect, useLayoutEffect } from "react";
 import { HostSheet } from "./components/HostSheet";
-import { Icon } from "./components/Icon";
-import { JackDefs } from "./components/Jack";
-import { nextSize } from "./lib/finish";
+import { Cursor } from "./components/Cursor";
 import { KeyDialogs } from "./components/KeyDialogs";
 import { ask, Overlays } from "./components/Overlays";
 import { Palette } from "./components/Palette";
-import { cx } from "./components/ui";
+import { CORDS } from "./lib/cords";
 import { plural } from "./lib/format";
 import { ipc } from "./lib/ipc";
-import { commandFor, keyHint } from "./lib/platform";
+import { commandFor } from "./lib/platform";
 import { type View, get, go, saveSettings, set, toast, toastError, useStore } from "./lib/store";
+import { nextSize } from "./lib/sizes";
 import { openPorts } from "./lib/tasks";
 import type { Dropped } from "./lib/types";
 import { activeGroup, isTerminal, link, openLocal, showTab, splitPane, stepPane, stepTab, togglePane, typeInAll } from "./terminal/sessions";
@@ -18,18 +17,16 @@ import { CommandSheet, Commands, RunSheet } from "./views/Commands";
 import { dropTarget } from "./views/Files";
 import { Hosts } from "./views/Hosts";
 import { Keys, offerImport } from "./views/Keys";
-import { Overview } from "./views/Overview";
 import { PortSheet, Ports } from "./views/Ports";
-import { Sessions, requestClose } from "./views/Sessions";
+import { Sessions, Tabs, requestClose } from "./views/Sessions";
 import { Settings } from "./views/Settings";
 
 const VIEWS: { id: View; label: string }[] = [
-  { id: "overview", label: "Overview" },
   { id: "hosts", label: "Hosts" },
-  { id: "keys", label: "SSH keys" },
-  { id: "sessions", label: "Active sessions" },
+  { id: "keys", label: "Keys" },
   { id: "ports", label: "Ports" },
   { id: "commands", label: "Commands" },
+  { id: "settings", label: "Settings" },
 ];
 
 /** With a terminal in front it is the terminal's text that grows, and everywhere else the interface. */
@@ -42,7 +39,7 @@ const zoom = (by: number | null) => {
 const showSessions = () => {
   const { activeTab } = get();
   if (activeTab) showTab(activeTab);
-  else go("sessions");
+  else toast("No session is open. Choose a host to connect to it.");
 };
 
 const COMMANDS: Record<string, () => void> = {
@@ -50,7 +47,6 @@ const COMMANDS: Record<string, () => void> = {
   "new-key": () => set({ view: "keys", keyDialog: "generate" }),
   palette: () => set((s) => ({ palette: !s.palette })),
   settings: () => go("settings"),
-  overview: () => go("overview"),
   hosts: () => go("hosts"),
   keys: () => go("keys"),
   sessions: showSessions,
@@ -69,7 +65,6 @@ const COMMANDS: Record<string, () => void> = {
   },
   files: () => togglePane("files"),
   server: () => togglePane("server"),
-  sidebar: () => set((s) => ({ sidebar: !s.sidebar })),
   "next-tab": () => stepTab(1),
   "previous-tab": () => stepTab(-1),
   "close-tab": () => {
@@ -122,11 +117,7 @@ function shortcut(e: KeyboardEvent) {
 
 function useTheme() {
   const theme = useStore((s) => s.snap?.settings.theme ?? "system");
-  const finish = useStore((s) => s.snap?.settings.finish ?? "ultramarine");
   const size = useStore((s) => s.snap?.settings.interfaceSize ?? 100);
-  useLayoutEffect(() => {
-    document.documentElement.dataset.finish = finish;
-  }, [finish]);
   useLayoutEffect(() => {
     document.documentElement.style.fontSize = `${(16 * size) / 100}px`;
     dispatchEvent(new Event("resize")); // Whatever is measured in pixels is measured again.
@@ -136,6 +127,7 @@ function useTheme() {
     const apply = () => {
       const t = theme === "system" ? (dark.matches ? "dark" : "light") : theme;
       document.documentElement.dataset.theme = t;
+      CORDS[t].forEach((c, i) => document.documentElement.style.setProperty(`--cord-${i}`, c));
       set({ look: t });
     };
     apply();
@@ -148,13 +140,9 @@ export function App() {
   const snap = useStore((s) => s.snap);
   const fatal = useStore((s) => s.fatal);
   const view = useStore((s) => s.view);
-  const sidebar = useStore((s) => s.sidebar);
-  const tabs = useStore((s) => s.tabs);
   useTheme();
   const tasks = useStore((s) => s.tasks);
-  const open = useMemo(() => tabs.filter((t) => t.state !== "ended").length, [tabs]);
   const ports = openPorts(tasks);
-  const waiting = tabs.some((t) => t.prompts.length > 0);
 
   useEffect(() => {
     addEventListener("keydown", shortcut);
@@ -198,41 +186,25 @@ export function App() {
   }
   if (!snap) return <div className="boot" data-tauri-drag-region role="status" aria-label="Starting" />;
 
-  const counts: Partial<Record<View, number>> = { hosts: snap.hosts.length, keys: snap.keys.filter((k) => !k.hidden).length, sessions: open, ports };
-  const live = (v: View) => v === "sessions" || v === "ports";
-  const asking: Partial<Record<View, boolean>> = {
-    sessions: waiting,
-    ports: Object.entries(tasks).some(([k, t]) => k.startsWith("port:") && t.prompts.length > 0),
-    commands: Object.entries(tasks).some(([k, t]) => k.startsWith("run:") && t.prompts.length > 0),
-  };
+  const asks = (kind: string) => Object.entries(tasks).some(([k, t]) => k.startsWith(kind) && t.prompts.length > 0);
+  /** Something on another page is open, or waits for an answer there. */
+  const mark = (v: View) => (v === "ports" && (asks("port:") ? "busy" : ports ? "live" : null)) || (v === "commands" && view !== v && asks("run:") ? "busy" : null);
   return (
-    <div className={cx("app", !sidebar && "app-wide")}>
-      <JackDefs />
-      {sidebar && (
-        <nav className="side" aria-label="Main">
-          <div className="side-top" data-tauri-drag-region />
-          <button type="button" className="side-find" onClick={() => set({ palette: true })}>
-            <Icon name="search" size={15} /> Find or connect <kbd>{keyHint("palette")}</kbd>
-          </button>
-          <ul>
-            {VIEWS.map((v) => (
-              <li key={v.id}>
-                <button type="button" aria-current={view === v.id ? "page" : undefined} onClick={() => (v.id === "sessions" ? showSessions() : go(v.id))}>
-                  <Icon name={v.id} size={18} />
-                  {v.label}
-                  {counts[v.id] ? <span className={cx("count", live(v.id) && "count-live", asking[v.id] && view !== v.id && "count-waiting")}>{counts[v.id]}</span> : asking[v.id] && view !== v.id && <span className="count count-live count-waiting">!</span>}
-                </button>
-              </li>
-            ))}
-          </ul>
-          <div className="grow" data-tauri-drag-region />
-          <button type="button" className="side-settings" aria-current={view === "settings" ? "page" : undefined} onClick={() => go("settings")}>
-            <Icon name="settings" size={18} /> Settings
-          </button>
+    <div className="app">
+      <header className="bar" data-tauri-drag-region="deep">
+        <nav aria-label="Main">
+          {VIEWS.map((v) => {
+            const state = mark(v.id);
+            return (
+              <button key={v.id} type="button" aria-current={view === v.id ? "page" : undefined} aria-description={state ? (state === "busy" ? "Needs you" : plural(ports, "open port")) : undefined} onClick={() => go(v.id)}>
+                {v.label}{state && <Cursor state={state} />}
+              </button>
+            );
+          })}
         </nav>
-      )}
+        <Tabs />
+      </header>
       <main>
-        {view === "overview" && <Overview />}
         {view === "hosts" && <Hosts />}
         {view === "keys" && <Keys />}
         {view === "ports" && <Ports />}

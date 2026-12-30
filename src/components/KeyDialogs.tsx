@@ -7,7 +7,7 @@ import { forget, start, stop } from "../lib/tasks";
 import type { Host, Key } from "../lib/types";
 import { PromptCard, STAGES } from "./Connecting";
 import { Icon } from "./Icon";
-import { Jack } from "./Jack";
+import { Cursor } from "./Cursor";
 import { Button, Check, Dialog, Field, cx } from "./ui";
 
 const keyOf = (hostId: string, profileId: string) => `key:${hostId}:${profileId}`;
@@ -69,8 +69,8 @@ function Install({ hostId, profileId, keyId: given }: { hostId: string; profileI
           {!given && (
             <Field label="Key">
               {(i) => (
-                <div className="with-jack">
-                  <Jack cord={key.cord} state="plug" />
+                <div className="with-cursor">
+                  <Cursor cord={key.cord} state="live" />
                   <select id={i} className="input" value={keyId} onChange={(e) => setKeyId(e.target.value)}>{choices.map((k) => <option key={k.id} value={k.id}>{k.name}</option>)}</select>
                 </div>
               )}
@@ -135,8 +135,8 @@ function Replace({ id }: { id: string }) {
         {others.length ? (
           <Field label="New key" wide>
             {(i) => (
-              <div className="with-jack">
-                <Jack cord={key?.cord} state={key ? "plug" : "idle"} />
+              <div className="with-cursor">
+                <Cursor cord={key?.cord} state={key ? "live" : "idle"} />
                 <select id={i} className="input" value={next} disabled={running || done.size > 0} onChange={(e) => setNext(e.target.value)}>
                   {!key && <option value="">Choose a key</option>}
                   {others.map((k) => <option key={k.id} value={k.id}>{k.name}</option>)}
@@ -151,9 +151,8 @@ function Replace({ id }: { id: string }) {
           <ul className="replace field-wide">
             {rows.map((r) => (
               <li key={r.name}>
-                <Jack size={16} cord={done.has(r.name) ? key?.cord : old.cord} state={done.has(r.name) ? "live" : tasks[r.name]?.error && !tasks[r.name].byUser ? "failed" : tasks[r.name] && tasks[r.name].state !== "ended" ? "busy" : "idle"} />
                 <Check checked={on.has(r.name)} disabled={running || done.has(r.name)} onChange={(v) => setOn((s) => { const n = new Set(s); if (v) n.add(r.name); else n.delete(r.name); return n; })}>
-                  {r.host.name}{r.host.profiles.length > 1 && <small> {r.p.name}</small>}
+                  {r.host.name}<Cursor cord={done.has(r.name) ? key?.cord : old.cord} state={done.has(r.name) ? "live" : tasks[r.name]?.error && !tasks[r.name].byUser ? "failed" : tasks[r.name] && tasks[r.name].state !== "ended" ? "busy" : "idle"} />{r.host.profiles.length > 1 && <small> {r.p.name}</small>}
                 </Check>
                 <small className={cx(!!tasks[r.name]?.error && !tasks[r.name].byUser && "bad")}>{note(r)}</small>
               </li>

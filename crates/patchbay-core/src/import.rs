@@ -133,6 +133,7 @@ impl Core {
                 }
                 p.proxy_command = e.proxy_command.clone().unwrap_or_default();
                 p.advanced.forward_agent = e.forward_agent;
+                p.advanced.forward_x11 = e.forward_x11;
                 p.advanced.env = e.env.iter().map(|(name, value)| EnvVar { name: name.clone(), value: value.clone() }).collect();
                 h.updated_at = now_ms();
                 let host_id = h.id.clone();
@@ -162,6 +163,7 @@ fn new_host(e: &ConfigEntry) -> Host {
     let profile = Profile {
         id: new_id(),
         name: if e.proxy_jump.is_empty() { "Direct" } else { "Through jump host" }.into(),
+        protocol: Protocol::Ssh,
         hostname: e.hostname.clone(),
         port: e.port,
         username: e.username.clone(),
@@ -170,6 +172,7 @@ fn new_host(e: &ConfigEntry) -> Host {
         jumps: vec![],
         proxy_command: String::new(),
         advanced: Advanced::default(),
+        line: Line::default(),
         has_saved_password: false,
     };
     Host {

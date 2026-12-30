@@ -29,7 +29,9 @@ use crate::session::connect::{self, Connection, Hop, Identity};
 use crate::session::files::{self, Files};
 use crate::session::prompt::{Prompts, Ui};
 use crate::session::shell::{self, Backlog, Controls, End, Input, Start};
-use crate::session::{ConnectionInfo, Event, Sink, Stage, forward, install, local, stats};
+use crate::session::reach::{self, Place, Way};
+use crate::session::telnet::{self, Telnet};
+use crate::session::{ConnectionInfo, Event, Sink, Stage, forward, install, local, serial, stats, x11};
 use crate::store::Store;
 use crate::validate;
 
@@ -111,6 +113,10 @@ pub trait Platform: Send + Sync {
     /// Puts a newer version in place and starts it. Comes back only if that did not work.
     fn update(&self, _version: String) -> Later<Result<()>> {
         Box::pin(async { Err(AppError::not_found("installed app")) })
+    }
+    /// Where programs on a server can show their windows.
+    fn display(&self) -> Option<x11::Display> {
+        x11::Display::from_env()
     }
     /// Other terminal apps on this computer that can open a connection.
     fn terminals(&self) -> Vec<TerminalApp> {
@@ -549,6 +555,11 @@ impl Core {
                 let message = Some(format!("Only reachable through {through}, so it was not checked."));
                 return Probe { host_id: h.id, reachable: false, millis: None, message };
             }
+            if p.protocol == Protocol::Serial {
+                let there = serial::present(&p.hostname);
+                let message = (!there).then(|| "It is not plugged in.".into());
+                return Probe { host_id: h.id, reachable: there, millis: None, message };
+            }
             let mut start = Instant::now();
             let result = connect::open_tcp(&p.hostname, p.port, Duration::from_secs(5), |s| {
                 if s == Stage::Connecting {
@@ -740,7 +751,7 @@ impl Core {
             let mut hops = vec![];
             let mut trail = vec![];
             add_hops(db, host, profile, &mut trail, &mut hops)?;
-            if let Some(target) = hops.last_mut() {
+            if let Some(target) = hops.last_mut().filter(|_| profile.protocol == Protocol::Ssh) {
                 target.given_password = password.filter(|p| !p.is_empty());
             }
             Ok(hops)
@@ -774,7 +785,7 @@ impl Core {
     fn choose(&self, host_id: &str, profile_id: Option<&str>, key_id: Option<String>) -> Result<(Host, Profile)> {
         let host = self.store.read(|db| db.hosts.iter().find(|h| h.id == host_id).cloned()).ok_or_else(|| AppError::not_found("host"))?;
         let mut profile = host.profile(profile_id).cloned().ok_or_else(|| AppError::not_found("profile"))?;
-        if let Some(k) = key_id {
+        if let Some(k) = key_id.filter(|_| profile.protocol == Protocol::Ssh) {
             self.key(&k)?;
             profile.auth = AuthMethod::Key;
             profile.key_id = Some(k);
@@ -788,6 +799,7 @@ impl Core {
             AppError::new(Code::NotFound, "That terminal app is not installed.").hint("Choose another one in Settings.")
         })?;
         let (host, profile) = self.choose(host_id, profile_id, key_id)?;
+        only_ssh(&profile, "Another terminal app")?;
         let hops = self.route(&host, &profile, None)?;
         self.allow_programs(&hops).await?;
         let config = external::config(&hops, &profile.advanced, &self.known.user_file)?;
@@ -826,6 +838,9 @@ impl Core {
         let (host, profile) = self.choose(&req.host_id, req.profile_id.as_deref(), req.key_id)?;
         let hops = self.route(&host, &profile, None)?;
         // Mistakes that can be seen now are reported now.
+        if !matches!(req.purpose, Purpose::Shell) {
+            only_ssh(&profile, "This")?;
+        }
         match &req.purpose {
             Purpose::Container { id, .. } => drop(containers::shell(id)?),
             Purpose::Forward { id } => drop(self.forward(id)?),
@@ -883,7 +898,11 @@ impl Core {
             }
             sink.event(Event::Connected { info: info.clone() });
         };
-        let result = self.serve(&plan, &controls, input, &sink, ready).await;
+        let result = if plan.profile.protocol == Protocol::Ssh {
+            self.serve(&plan, &controls, input, &sink, ready).await
+        } else {
+            self.serve_plain(&plan, &controls, input, &sink, ready).await
+        };
         let was_connected = started.load(Ordering::Relaxed);
         let (event, trouble) = match result {
             Ok(End::Exited(exit_status)) => (Event::Closed { exit_status, by_user: false }, None),
@@ -982,9 +1001,15 @@ impl Core {
             (Purpose::Stats, Some(ch)) => stats::run(&conn, ch, stop, sink, ready).await,
             (purpose, Some(ch)) => {
                 let advanced = &plan.profile.advanced;
-                if advanced.forward_agent && matches!(purpose, Purpose::Shell) {
-                    if let Some(socket) = &self.agent.socket {
+                if advanced.forward_agent && matches!(purpose, Purpose::Shell)
+                    && let Some(socket) = &self.agent.socket {
                         conn.offer_agent(socket.clone());
+                    }
+                if advanced.forward_x11 && matches!(purpose, Purpose::Shell) {
+                    match self.platform.display() {
+                        Some(d) => conn.offer_display(d),
+                        None if cfg!(windows) => sink.event(Event::Notice { message: "Programs on this server can show their windows here only through an X server, such as VcXsrv, which is free. Start it on this PC, then connect again.".into() }),
+                        None => sink.event(Event::Notice { message: "Windows from this server need XQuartz, which is free from xquartz.org. Install it, then log out of your Mac and back in.".into() }),
                     }
                 }
                 let start = match purpose {
@@ -1004,6 +1029,44 @@ impl Core {
         };
         release(conn).await;
         result
+    }
+
+    /// The way to a server that does not speak SSH, through its jump hosts if it has any.
+    async fn way(self: &Arc<Self>, hops: &[Hop], ui: &Ui) -> Result<Way> {
+        self.allow_programs(hops).await?;
+        Way::open(hops, &self.known, ui, &self.auth_context()).await
+    }
+
+    /// A terminal over something other than SSH.
+    async fn serve_plain(
+        self: &Arc<Self>,
+        plan: &Plan,
+        controls: &Arc<Controls>,
+        input: mpsc::Receiver<Input>,
+        sink: &Arc<dyn Sink>,
+        ready: impl FnOnce(&ConnectionInfo),
+    ) -> Result<End> {
+        let ui = Ui::new(sink.clone(), self.prompts.clone(), controls.cancel.clone());
+        let p = &plan.profile;
+        let info = ConnectionInfo { hops: plan.hops.len() + 1, ..Default::default() };
+        if p.protocol == Protocol::Serial {
+            reach::stages(&ui, &plan.host.name, 1)(Stage::Connecting);
+            let (path, line) = (p.hostname.clone(), p.line.clone());
+            let port = tokio::task::spawn_blocking(move || serial::open(&path, &line)).await.map_err(|e| AppError::new(Code::Internal, e.to_string()))??;
+            return serial::run(port, controls, input, sink, || ready(&info)).await;
+        }
+        let (way, stream) = tokio::select! {
+            r = async {
+                let way = self.way(&plan.hops, &ui).await?;
+                let stream = way.to(&place(&plan.host, p), reach::stages(&ui, &plan.host.name, way.hops())).await?;
+                Ok::<_, AppError>((way, stream))
+            } => r?,
+            () = controls.cancel.cancelled() => return Err(AppError::cancelled()),
+        };
+        let size = *controls.size.lock().unwrap();
+        let end = telnet::run(stream, Telnet::new(&p.advanced.term, &p.username, size), controls, input, sink, || ready(&info)).await;
+        way.close().await;
+        end
     }
 
     /// Adds the key, signs in with it and nothing else, and only then relies on it.
@@ -1079,23 +1142,38 @@ impl Core {
         };
         self.check_references(&host)?;
         let mut hops = self.route(&host, &profile, req.password)?;
-        if let Some(target) = hops.last_mut() {
-            if !has_saved {
+        if let Some(target) = hops.last_mut()
+            && !has_saved {
                 // Offering to remember a password makes no sense before the host exists.
                 target.saved_as = None;
             }
-        }
         let (controls, _input) = self.register(&req.session_id, 80, 24)?;
         let ui = Ui::new(sink, self.prompts.clone(), controls.cancel.clone());
-        let result = match self.allow_programs(&hops).await {
-            Ok(()) => connect::connect(&hops, &self.known, &ui, &self.auth_context()).await,
-            Err(e) => Err(e),
+        let result = tokio::select! {
+            r = self.try_out(&host, &profile, &hops, &ui) => r,
+            () = controls.cancel.cancelled() => Err(AppError::cancelled()),
         };
         self.sessions.lock().unwrap().remove(&req.session_id);
-        let conn = result?;
-        let info = conn.info.clone();
-        conn.close().await;
-        Ok(info)
+        result
+    }
+
+    async fn try_out(self: &Arc<Self>, host: &Host, profile: &Profile, hops: &[Hop], ui: &Ui) -> Result<ConnectionInfo> {
+        if profile.protocol == Protocol::Ssh {
+            self.allow_programs(hops).await?;
+            let conn = connect::connect(hops, &self.known, ui, &self.auth_context()).await?;
+            let info = conn.info.clone();
+            conn.close().await;
+            return Ok(info);
+        }
+        if profile.protocol == Protocol::Serial {
+            serial::open(&profile.hostname, &profile.line)?;
+        } else {
+            let way = self.way(hops, ui).await?;
+            let there = way.to(&place(host, profile), reach::stages(ui, &host.name, way.hops())).await;
+            way.close().await;
+            there?;
+        }
+        Ok(ConnectionInfo { hops: hops.len() + 1, ..Default::default() })
     }
 
     fn controls(&self, id: &str) -> Option<Arc<Controls>> {
@@ -1127,7 +1205,7 @@ impl Core {
             None => self.saved_secret(&password_account(&host, &profile)).await?.ok_or_else(|| AppError::not_found("saved password"))?,
         };
         let line = [password.as_bytes(), b"\r"].concat();
-        c.input.send(Input::Data(line.into())).await.map_err(|_| AppError::not_found("session"))
+        c.input.send(Input::Secret(line.into())).await.map_err(|_| AppError::not_found("session"))
     }
 
     /// Saves the password that was just typed, or forgets it because the server refused it.
@@ -1139,6 +1217,12 @@ impl Core {
             Flags(Arc::downgrade(self)).password_saved(&host, &profile);
         }
         Ok(())
+    }
+
+    /// Sends the long pause that a router or boot loader listens for.
+    pub async fn send_break(&self, id: &str) -> Result<()> {
+        let c = self.controls(id).ok_or_else(|| AppError::not_found("session"))?;
+        c.input.send(Input::Break).await.map_err(|_| AppError::not_found("session"))
     }
 
     pub fn resize(&self, id: &str, cols: u32, rows: u32) {
@@ -1250,8 +1334,10 @@ fn enter(trail: &mut Vec<(String, String)>, h: &Host, p: &Profile) -> Result<()>
 fn jump_target<'a>(db: &'a Database, own: &'a Host, host_id: &str, profile_id: Option<&str>) -> Result<(&'a Host, &'a Profile)> {
     let h = if own.id == host_id { Some(own) } else { db.hosts.iter().find(|h| h.id == host_id) };
     let h = h.ok_or_else(|| AppError::invalid("A jump host for this connection has been deleted.").hint("Edit the host and choose another."))?;
-    let p = h.profile(profile_id).or_else(|| h.profile(None));
-    Ok((h, p.ok_or_else(|| AppError::not_found("profile"))?))
+    // One without a profile means the first that can be passed through.
+    let ssh = |p: &&Profile| p.protocol == Protocol::Ssh;
+    let p = h.profile(profile_id).or_else(|| h.profile(None)).filter(ssh).or_else(|| h.profiles.iter().find(ssh));
+    Ok((h, p.ok_or_else(|| AppError::invalid(format!("\u{201c}{}\u{201d} cannot be a jump host, because it does not use SSH.", h.name)))?))
 }
 
 fn jump_trail(db: &Database, h: &Host, p: &Profile, trail: &mut Vec<(String, String)>) -> Result<()> {
@@ -1300,6 +1386,11 @@ fn add_hops(db: &Database, h: &Host, p: &Profile, trail: &mut Vec<(String, Strin
     if out.len() > 16 {
         return Err(AppError::invalid("This connection passes through too many machines."));
     }
+    // Only the machines on the way speak SSH. The last step is made by something else.
+    if p.protocol != Protocol::Ssh {
+        trail.pop();
+        return Ok(());
+    }
     out.push(Hop {
         label: h.name.clone(),
         hostname: p.hostname.clone(),
@@ -1317,6 +1408,23 @@ fn add_hops(db: &Database, h: &Host, p: &Profile, trail: &mut Vec<(String, Strin
     });
     trail.pop();
     Ok(())
+}
+
+pub(crate) fn only_ssh(p: &Profile, what: &str) -> Result<()> {
+    if p.protocol == Protocol::Ssh {
+        return Ok(());
+    }
+    Err(AppError::invalid(format!("{what} needs SSH, and this connection uses {}.", p.protocol.name())))
+}
+
+fn place<'a>(h: &'a Host, p: &'a Profile) -> Place<'a> {
+    Place {
+        label: &h.name,
+        hostname: &p.hostname,
+        port: p.port,
+        timeout: Duration::from_secs(p.advanced.connect_timeout_secs.into()),
+        keepalive: (p.advanced.keepalive_secs > 0).then(|| Duration::from_secs(p.advanced.keepalive_secs.into())),
+    }
 }
 
 /// Hangs up if nobody else is using the connection.

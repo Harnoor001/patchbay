@@ -12,6 +12,7 @@ use patchbay_core::core::{Later, OpenRequest, Purpose, TerminalApp};
 use patchbay_core::model::*;
 use patchbay_core::secrets::{MemoryStore, secret_for_tests as secret};
 use patchbay_core::session::prompt::{Answer, Prompts, Question};
+use patchbay_core::session::x11::Display;
 use patchbay_core::session::{Event, Sink};
 use patchbay_core::{Core, Paths, Platform, Result};
 
@@ -21,6 +22,7 @@ pub struct Fake {
     pub yes: AtomicBool,
     pub asked: Mutex<Vec<String>>,
     pub save_to: Mutex<Option<PathBuf>>,
+    pub display: Mutex<Option<Display>>,
 }
 impl Platform for Fake {
     fn pick_key_file(&self, _: &Path) -> Later<Option<PathBuf>> { Box::pin(async { None }) }
@@ -50,6 +52,7 @@ impl Platform for Fake {
         *OPENED.lock().unwrap() = Some(launch.to_path_buf());
         Ok(())
     }
+    fn display(&self) -> Option<Display> { self.display.lock().unwrap().clone() }
     fn changed(&self) {}
 }
 
@@ -117,6 +120,8 @@ impl Lab {
 
     pub fn profile(&self, port: u16, key: Option<&str>) -> Profile {
         Profile {
+            protocol: Protocol::Ssh,
+            line: Line::default(),
             id: new_id(),
             name: "Direct".into(),
             hostname: "127.0.0.1".into(),

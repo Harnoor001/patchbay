@@ -322,6 +322,7 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
             out(core.edit_host(&r.host_id, |h| {
                 let id = r.profile_id.unwrap_or_else(|| h.default_profile_id.clone());
                 let p = h.profiles.iter_mut().find(|p| p.id == id).ok_or_else(|| AppError::not_found("profile"))?;
+                crate::core::only_ssh(p, "A key")?;
                 p.auth = AuthMethod::Key;
                 p.key_id = Some(r.key_id);
                 h.updated_at = now_ms();
@@ -541,6 +542,14 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
             let r: KeepPassword = args(a)?;
             core.keep_password(&r.id, r.keep)?;
             Ok(Value::Null)
+        }
+        "send_break" => {
+            core.send_break(&args::<Id>(a)?.id).await?;
+            Ok(Value::Null)
+        }
+        "serial_ports" => {
+            let ports = tokio::task::spawn_blocking(crate::session::serial::ports).await.unwrap_or_default();
+            out(ports)
         }
         "answer_prompt" => {
             let r: AnswerPrompt = args(a)?;

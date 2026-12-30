@@ -1,5 +1,5 @@
 import type { ITheme } from "@xterm/xterm";
-import type { Finish } from "../lib/types";
+import { CORDS } from "../lib/cords";
 
 // The other palettes are the work of their projects, all published under the MIT licence:
 // Solarized (Ethan Schoonover), Gruvbox (Pavel Pertsev), Catppuccin, Rosé Pine, and One (Atom).
@@ -19,8 +19,8 @@ function theme([background, foreground, cursor, selection, normal, bright]: Colo
 export const PALETTES: { id: string; name: string; dark: ITheme; light: ITheme }[] = [
   {
     id: "patchbay", name: "Patchbay",
-    dark: theme(["#0a1024", "#e4e8f2", "#e4e8f2", "#2f4175", "2a3145 f28885 73c076 deb866 76acfc d98cd2 53bdc3 cdd3e0", "7f89a3 ffa8a5 96dc98 f6d38a 97c9ff f3abec 7ed9de f2f5fb"]),
-    light: theme(["#fbfcff", "#1a2036", "#1a2036", "#c6d5fb", "1a2036 a43a3d 1e7729 825c00 2a61b1 8e4088 00747b 5f677c", "4c5468 872b2f 10611d 6a4900 1d4e93 743170 005e64 2c3348"]),
+    dark: theme(["#0f0f0f", "#e8e8e8", "#f4f4f4", "#454545", "2f2f2f f28885 73c076 deb866 76acfc d98cd2 53bdc3 cfcfcf", "8a8a8a ffa8a5 96dc98 f6d38a 97c9ff f3abec 7ed9de f5f5f5"]),
+    light: theme(["#ffffff", "#1c1c1c", "#101010", "#d3d3d3", "1c1c1c a43a3d 1e7729 825c00 2a61b1 8e4088 00747b 616161", "555555 872b2f 10611d 6a4900 1d4e93 743170 005e64 2e2e2e"]),
   },
   {
     id: "solarized", name: "Solarized",
@@ -49,17 +49,8 @@ export const PALETTES: { id: string; name: string; dark: ITheme; light: ITheme }
   },
 ];
 
-/** Patchbay's own palette sits on the finish of the case. The others keep the ground their authors gave them. */
-const GROUND: Record<Finish, Record<"dark" | "light", [background: string, selection: string]>> = {
-  ultramarine: { dark: ["#0a1024", "#2f4175"], light: ["#fbfcff", "#c6d5fb"] },
-  oxblood: { dark: ["#1b090e", "#6a2f3d"], light: ["#fffbfb", "#f8cfd6"] },
-  evergreen: { dark: ["#06150f", "#27523f"], light: ["#fafdfb", "#bfe3d0"] },
-  graphite: { dark: ["#0f1013", "#43464f"], light: ["#fcfcfd", "#d5d8e0"] },
-};
-
-export function terminalColours(palette: string, look: "dark" | "light", finish: Finish): ITheme {
+/** In Patchbay's own palette the cursor has the colour of the key that opened the session, as it has everywhere else. */
+export function terminalColours(palette: string, look: "dark" | "light", cord?: number | null): ITheme {
   const p = PALETTES.find((x) => x.id === palette) ?? PALETTES[0];
-  if (p !== PALETTES[0]) return p[look];
-  const [background, selectionBackground] = (GROUND[finish] ?? GROUND.ultramarine)[look];
-  return { ...p[look], background, cursorAccent: background, selectionBackground, selectionInactiveBackground: selectionBackground };
+  return p === PALETTES[0] && cord != null ? { ...p[look], cursor: CORDS[look][cord] } : p[look];
 }
