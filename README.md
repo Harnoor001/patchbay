@@ -106,3 +106,7 @@ The tests make their own throwaway keys in `e2e/.run`, which git ignores. They n
 ## Not supported yet
 
 `ProxyCommand`, port forwarding, file transfer, agent and X11 forwarding, and host certificates. Config entries that use them are imported with a note saying what was left out. Only macOS has been built and tested.
+
+## Licence
+
+[MIT](LICENSE)

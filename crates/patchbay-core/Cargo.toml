@@ -3,6 +3,7 @@ name = "patchbay-core"
 description = "SSH, keys, known_hosts, secrets and storage for Patchbay. No UI dependency."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 publish = false
 
