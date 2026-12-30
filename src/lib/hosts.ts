@@ -1,12 +1,26 @@
-import type { AuthMethod, Host, Key, Profile, Workspace } from "./types";
+import type { AuthMethod, Host, Key, Profile, Protocol, Workspace } from "./types";
 
 export const defaultProfile = (h: Host): Profile =>
   h.profiles.find((p) => p.id === h.defaultProfileId) ?? h.profiles[0];
 
+export const PROTOCOL_LABEL: Record<Protocol, string> = { ssh: "SSH", telnet: "Telnet", serial: "Serial port" };
+export const USUAL_PORT: Record<Protocol, number> = { ssh: 22, telnet: 23, serial: 0 };
+
+export const isSsh = (p?: Profile) => p?.protocol === "ssh";
+/** Whether a click on this host leads to SSH. Files, status, commands, ports and databases need it. */
+export const speaksSsh = (h: Host) => isSsh(defaultProfile(h));
+
+/** /dev/cu.usbserial-110 is called usbserial-110. */
+export const portName = (path: string) => path.replace(/^\/dev\/(cu\.)?/, "");
+
 export function address(p: Profile): string {
+  if (p.protocol === "serial") return `${portName(p.hostname)}, ${p.line.speed}`;
   const host = p.hostname.includes(":") ? `[${p.hostname}]` : p.hostname;
-  return `${p.username}@${host}${p.port === 22 ? "" : `:${p.port}`}`;
+  return `${p.username && `${p.username}@`}${host}${p.port === USUAL_PORT[p.protocol] ? "" : `:${p.port}`}`;
 }
+
+/** As it is written on equipment: 8N1. */
+export const lineCode = ({ line: l }: Profile) => `${l.dataBits}${l.parity[0].toUpperCase()}${l.stopBits}`;
 
 export type Status = "connected" | "connecting" | "failed" | "idle" | "never";
 
@@ -33,7 +47,7 @@ function haystack(h: Host, keys: Key[], workspaces: Workspace[]): string {
     h.description,
     h.notes,
     ...h.tags,
-    ...h.profiles.flatMap((p) => [p.name, p.hostname, p.username, address(p)]),
+    ...h.profiles.flatMap((p) => [p.name, p.hostname, p.username, address(p), isSsh(p) ? "" : PROTOCOL_LABEL[p.protocol]]),
     ...used,
     workspaces.find((w) => w.id === h.workspaceId)?.name ?? "",
   ]
@@ -59,7 +73,7 @@ export function filterHosts(
 ): Host[] {
   const words = f.text.toLowerCase().split(/\s+/).filter(Boolean);
   return hosts.filter((h) => {
-    if (f.auth && !h.profiles.some((p) => p.auth === f.auth)) return false;
+    if (f.auth && !h.profiles.some((p) => isSsh(p) && p.auth === f.auth)) return false;
     if (f.status && statusOf(h, live) !== f.status) return false;
     if (!f.tags.every((t) => h.tags.includes(t))) return false;
     if (!words.length) return true;

@@ -8,12 +8,12 @@ import { hostMenu, keyMenu } from "../components/hostMenu";
 import { Button, Dialog, Menu, type MenuAt, MenuButton, type MenuItem, cx } from "../components/ui";
 import { ago, duration, list, plural } from "../lib/format";
 import { leave } from "../lib/glide";
-import { AUTH_LABEL, type Filters, NO_FILTERS, STATUS_LABEL, type Status, address, allTags, byUse, defaultProfile, filterHosts, hostsUsing, rank, statusOf } from "../lib/hosts";
+import { AUTH_LABEL, type Filters, NO_FILTERS, PROTOCOL_LABEL, STATUS_LABEL, type Status, address, allTags, byUse, defaultProfile, filterHosts, hostsUsing, isSsh, portName, rank, statusOf } from "../lib/hosts";
 import { ipc } from "../lib/ipc";
 import { advice } from "../lib/keyAdvice";
 import { lookToday } from "../components/updates";
 import { attempt, choose, liveHosts, refresh, saveSettings, set, tidy, useStore } from "../lib/store";
-import type { AuthMethod, Host, Key, Probe, Workspace } from "../lib/types";
+import type { AuthMethod, Host, Key, Probe, Profile, Workspace } from "../lib/types";
 import { PromptCard } from "../components/Connecting";
 import { reasons, unwatch, watchKey } from "../lib/watch";
 import { connectHost, openFiles, openStatus, tailOf } from "../terminal/sessions";
@@ -155,6 +155,7 @@ export function Hosts() {
 /** How a host is signed in to by default. */
 function signIn(h: Host, keys: Key[]) {
   const p = defaultProfile(h);
+  if (!isSsh(p)) return { key: undefined, missing: false, name: PROTOCOL_LABEL[p.protocol] };
   const key = p.auth === "key" ? keys.find((k) => k.id === p.keyId) : undefined;
   const missing = p.auth === "key" && (!key || (!key.hasPrivate && !key.inAgent));
   return { key, missing, name: p.auth !== "key" ? AUTH_LABEL[p.auth] : (key?.name ?? "No key chosen") };
@@ -162,9 +163,13 @@ function signIn(h: Host, keys: Key[]) {
 
 function Reach({ p, behind }: { p: Probe | "checking"; behind: boolean }) {
   if (p === "checking") return <>Checking</>;
+  if (p.reachable && p.millis === null) return <>Plugged in</>;
+  if (p.message === "It is not plugged in.") return <span className="bad">Not plugged in</span>;
   if (behind) return <span title={p.message ?? undefined}>Behind a jump host</span>;
   return <span className={cx(!p.reachable && "bad")} title={p.message ?? undefined}>{p.reachable ? `Answers in ${p.millis || "under 1"} ms` : "No answer"}</span>;
 }
+
+const PARITY: Record<Profile["line"]["parity"], string> = { none: "no parity", even: "even parity", odd: "odd parity" };
 
 function Details({ h, status, onOpen }: { h: Host; status: Status; onOpen: () => void }) {
   const { keys, hosts, history } = useStore((s) => s.snap)!;
@@ -177,12 +182,14 @@ function Details({ h, status, onOpen }: { h: Host; status: Status; onOpen: () =>
   const on = status === "connected" || status === "connecting";
   const past = history.filter((e) => e.hostId === h.id && e.endedAt !== null).slice(0, 4);
   const failed = status === "failed" && h.lastResult;
+  const ssh = isSsh(p);
+  const serial = p.protocol === "serial";
   return (
     <>
       <Acts>
         <Button tone="primary" onClick={onOpen}>{on ? "Show" : "Connect"}</Button>
-        <Button onClick={() => openFiles(h.id)}>Files</Button>
-        <Button onClick={() => openStatus(h.id)}>Status</Button>
+        {ssh && <Button onClick={() => openFiles(h.id)}>Files</Button>}
+        {ssh && <Button onClick={() => openStatus(h.id)}>Status</Button>}
         <MenuButton className="btn btn-plain" label={`More for ${h.name}`} right items={() => hostMenu(h)}>More</MenuButton>
       </Acts>
       {failed && (
@@ -193,25 +200,27 @@ function Details({ h, status, onOpen }: { h: Host; status: Status; onOpen: () =>
       )}
       <Facts>
         {h.description && <Fact name="About">{h.description}</Fact>}
-        <Fact name="Address">
-          <Address>{address(p)}</Address>
+        {!ssh && <Fact name="Type">{name}{!serial && <small>Nothing is encrypted</small>}</Fact>}
+        <Fact name={serial ? "Port" : "Address"}>
+          <Address>{serial ? portName(p.hostname) : address(p)}</Address>
           {p.jumps.length > 0 && <small>Through {list(p.jumps.map((j) => (j.kind === "host" ? (hosts.find((x) => x.id === j.hostId)?.name ?? "a deleted host") : j.hostname)))}</small>}
           {p.proxyCommand && <small>Through a proxy command</small>}
         </Fact>
+        {serial && <Fact name="Speed">{p.line.speed}<small>{p.line.dataBits} data bits, {PARITY[p.line.parity]}, {plural(p.line.stopBits, "stop bit")}</small></Fact>}
         {p.lastAddress && p.lastAddress !== p.hostname && <Fact name="IP"><code>{p.lastAddress}</code></Fact>}
-        <Fact name={p.auth === "key" ? "Key" : "Sign-in"}>
+        {ssh && <Fact name={p.auth === "key" ? "Key" : "Sign-in"}>
           <MenuButton className={cx("fact-btn", missing && "bad")} label={`Sign-in for ${h.name}`} items={() => keyMenu(h)}>
             {name} <Icon name="down" size={13} />
           </MenuButton>
           {key && <small>{keyType(key)}, {tidy(key.privatePath ?? key.publicPath) || "in the SSH agent"}</small>}
           {missing && key && <small className="bad">The private key is not on this Mac.</small>}
-        </Fact>
+        </Fact>}
         <Fact name="Password">
           {p.hasSavedPassword ? <Secret what={{ of: "login", hostId: h.id, profileId: p.id }} name={`password of ${h.name}`} /> : <Add h={h} />}
         </Fact>
-        <Fact name="Sudo">
+        {ssh && <Fact name="Sudo">
           {p.hasSavedSudo ? <Secret what={{ of: "sudo", hostId: h.id, profileId: p.id }} name={`sudo password of ${h.name}`} /> : p.hasSavedPassword ? "Same password" : <Add h={h} />}
-        </Fact>
+        </Fact>}
         {h.profiles.length > 1 && (
           <Fact name="Profile">
             <MenuButton className="fact-btn" label={`Profiles of ${h.name}`} items={() => h.profiles.map((x): MenuItem => ({ label: x.name, note: address(x), run: () => void connectHost(h.id, { profileId: x.id }) }))}>
@@ -227,7 +236,7 @@ function Details({ h, status, onOpen }: { h: Host; status: Status; onOpen: () =>
         {h.notes && <Fact name="Notes"><span className="server-text">{h.notes}</span></Fact>}
       </Facts>
       {asking && <PromptCard key={asking.id} id={asking.id} q={asking.question} keys={keys} />}
-      <Databases h={h} />
+      {ssh && <Databases h={h} />}
       {status === "connected" && <Peek hostId={h.id} name={h.name} onOpen={onOpen} />}
       {past.length > 0 && (
         <section>

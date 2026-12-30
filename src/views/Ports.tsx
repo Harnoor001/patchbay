@@ -5,7 +5,7 @@ import { ask } from "../components/Overlays";
 import { Acts, Address, Fact, Facts, Page } from "../components/Page";
 import { Button, Dialog, Field, MenuButton, Segmented } from "../components/ui";
 import { duration, plural } from "../lib/format";
-import { address, byUse, defaultProfile } from "../lib/hosts";
+import { address, byUse, defaultProfile, speaksSsh } from "../lib/hosts";
 import { asError, ipc } from "../lib/ipc";
 import { type Task, attempt, choose, get, refresh, set, toast, useStore } from "../lib/store";
 import { forget, portKey, switchPort } from "../lib/tasks";
@@ -47,7 +47,7 @@ export function Ports() {
   const groups = [...snap.hosts].sort(byUse).map((h) => ({ h, list: snap.forwards.filter((f) => f.hostId === h.id) })).filter((g) => g.list.length);
   const all = groups.flatMap((g) => g.list.map((f) => ({ f, h: g.h })));
   const current = all.find((x) => x.f.id === picked) ?? all[0];
-  const add = <button type="button" className="strong" disabled={!snap.hosts.length} onClick={() => set({ portSheet: {} })}>New port</button>;
+  const add = <button type="button" className="strong" disabled={!snap.hosts.some(speaksSsh)} onClick={() => set({ portSheet: {} })}>New port</button>;
   return (
     <Page
       label="Ports"
@@ -78,7 +78,7 @@ export function Ports() {
         <div className="nothing">
           <h1>No ports yet</h1>
           <p>Open something that runs on a server, such as a notebook or a database, as if it ran on this Mac. It stays open while you look at other things.</p>
-          <div className="row"><Button tone="primary" disabled={!snap.hosts.length} onClick={() => set({ portSheet: {} })}>New port</Button></div>
+          <div className="row"><Button tone="primary" disabled={!snap.hosts.some(speaksSsh)} onClick={() => set({ portSheet: {} })}>New port</Button></div>
           {!snap.hosts.length && <p>Add a host first.</p>}
         </div>
       ) : undefined}
@@ -162,7 +162,7 @@ export function PortSheet() {
 function Form({ id, hostId }: { id?: string; hostId?: string }) {
   const snap = useStore((s) => s.snap)!;
   const old = snap.forwards.find((f) => f.id === id);
-  const hosts = [...snap.hosts].sort(byUse);
+  const hosts = snap.hosts.filter(speaksSsh).sort(byUse);
   const [f, setF] = useState<Forward>(old ?? { id: "", hostId: hostId ?? hosts[0]?.id ?? "", name: "", kind: "local", listenPort: 0, targetHost: "localhost", targetPort: 0, fromConfig: false });
   /** The two ends usually have the same number, so one follows the other until it is changed. */
   const [own, setOwn] = useState(!!old && old.listenPort !== old.targetPort);

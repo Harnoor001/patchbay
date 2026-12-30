@@ -6,7 +6,7 @@ import { Acts, Page } from "../components/Page";
 import { Button, Check, cx } from "../components/ui";
 import { accessKey, callIt, check, inOrder, mine, removeKey, reportOf, seenOn } from "../lib/access";
 import { ago, date, list, plural } from "../lib/format";
-import { address, byUse, defaultProfile } from "../lib/hosts";
+import { address, byUse, defaultProfile, speaksSsh } from "../lib/hosts";
 import { type Task, choose, liveHosts, set, useStore } from "../lib/store";
 import { stop } from "../lib/tasks";
 import type { Access as Report, Holder, Host } from "../lib/types";
@@ -25,7 +25,7 @@ export function Access() {
   const picked = useStore((s) => s.chosen.access);
   const [text, setText] = useState("");
   const live = useMemo(() => liveHosts(tabs), [tabs]);
-  const hosts = useMemo(() => [...snap.hosts].sort(byUse), [snap.hosts]);
+  const hosts = useMemo(() => snap.hosts.filter(speaksSsh).sort(byUse), [snap.hosts]);
   const words = text.toLowerCase().split(/\s+/).filter(Boolean);
   // A person's name finds every server they can get in to.
   const shown = hosts.filter((h) => {

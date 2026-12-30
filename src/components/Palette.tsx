@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { openAccess } from "../lib/access";
 import { KINDS } from "../lib/databases";
-import { address, byUse, filterHosts, NO_FILTERS, rank } from "../lib/hosts";
+import { NO_FILTERS, address, byUse, filterHosts, rank, speaksSsh } from "../lib/hosts";
 import { ipc } from "../lib/ipc";
 import { attempt, go, saveSettings, set, toast, useStore } from "../lib/store";
 import { portKey, switchPort } from "../lib/tasks";
@@ -68,7 +68,7 @@ function Inner() {
       }
     }
     // More about one host, once it is clear which one is meant.
-    for (const h of q ? filterHosts(snap.hosts, { ...NO_FILTERS, text: q.replace(/\b(files|server|status)\b/gi, " ") }, snap.keys, snap.workspaces, {}) : []) {
+    for (const h of q ? filterHosts(snap.hosts.filter(speaksSsh), { ...NO_FILTERS, text: q.replace(/\b(files|server|status)\b/gi, " ") }, snap.keys, snap.workspaces, {}) : []) {
       const score = (label: string) => Math.max(rank(label, q), rank(h.name, q) ? 0.6 : 0);
       out.push({ id: `files ${h.id}`, label: `Files on ${h.name}`, mark: <Icon name="folder" />, verb: "Open", run: () => openFiles(h.id), score: score(`Files on ${h.name}`) });
       out.push({ id: `server ${h.id}`, label: `Status of ${h.name}`, mark: <Icon name="gauge" />, verb: "Open", run: () => openStatus(h.id), score: score(`Status of ${h.name}`) });

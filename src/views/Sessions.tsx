@@ -6,13 +6,13 @@ import { ask } from "../components/Overlays";
 import { PasswordOffer } from "../components/PasswordOffer";
 import { Button, IconButton, Menu, type MenuAt, MenuButton, type MenuItem, cx, useSize } from "../components/ui";
 import { duration, list, plural } from "../lib/format";
-import { address, byUse, defaultProfile } from "../lib/hosts";
+import { address, byUse, defaultProfile, isSsh, lineCode } from "../lib/hosts";
 import { type Divider, panes, place } from "../lib/layout";
 import { type Group, type Tab, get, set, useStore } from "../lib/store";
 import { permit } from "../lib/tell";
 import type { Host, Snapshot } from "../lib/types";
 import {
-  closeTab, connectHost, eachSession, focusPane, isTerminal, link, openLocal, resizePanes, session, showTab, sideOf, splitPane, terminalTheme, togglePane, typeInAll,
+  closeTab, connectHost, eachSession, focusPane, isTerminal, link, openLocal, profileOf, resizePanes, sendBreak, session, showTab, sideOf, splitPane, terminalTheme, togglePane, typeInAll,
 } from "../terminal/sessions";
 import { terminalColours } from "../terminal/themes";
 import { Files } from "./Files";
@@ -249,6 +249,8 @@ function Term({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean }) {
   const [menu, setMenu] = useState<MenuAt | null>(null);
   const [finding, setFinding] = useState(false);
   const s = useMemo(() => session(tab.id), [tab.id]);
+  /** Telnet or a serial port, which have a break and nothing beside the terminal. */
+  const plain = tab.pane.kind === "shell" ? [profileOf(tab)].find((p) => p && !isSsh(p)) : undefined;
 
   useEffect(() => {
     if (!on) {
@@ -302,9 +304,8 @@ function Term({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean }) {
             { label: "Find\u2026", icon: "search", note: "\u2318F", run: () => setFinding(true) },
             ...(now ? [{ label: `Tell me when ${now.name} is done`, icon: "bell" as const, checked: now.asked, run: () => { s.askWhenDone(!now.asked); if (!now.asked) void permit(); s.term.focus(); } }] : []),
             { label: "Clear scrollback", run: () => { s.term.clear(); s.term.focus(); } },
-            "line",
-            { label: "Split right", icon: "splitRight", note: "\u2318D", run: () => splitPane("row") },
-            { label: "Split down", icon: "splitDown", note: "\u21e7\u2318D", run: () => splitPane("column") },
+            ...(plain ? [{ label: "Send a break", disabled: tab.state !== "connected", run: () => { void sendBreak(tab); s.term.focus(); } }] : []),
+            ...(plain?.protocol === "serial" ? [] : ["line", { label: "Split right", icon: "splitRight", note: "\u2318D", run: () => splitPane("row") }, { label: "Split down", icon: "splitDown", note: "\u21e7\u2318D", run: () => splitPane("column") }] satisfies MenuItem[]),
           ]}
         />
       )}
@@ -369,7 +370,7 @@ function Progress({ tab }: { tab: Tab }) {
           tab.prompts.slice(0, 1).map((p) => <PromptCard key={p.id} id={p.id} q={p.question} keys={snap.keys} />)
         ) : (
           <div className="working">
-            <p role="status">{STAGES[tab.stage?.stage ?? "resolving"]}</p>
+            <p role="status">{profile?.protocol === "serial" ? "Opening the port" : STAGES[tab.stage?.stage ?? "resolving"]}</p>
             <p className="muted">{profile && address(profile)}</p>
             <Button onClick={() => link(tab.id).disconnect()}>Cancel</Button>
           </div>
@@ -422,7 +423,8 @@ function EndedStrip({ tab, mine }: { tab: Tab; mine: boolean }) {
       </div>
     );
   }
-  const what = tab.pane.kind === "container" && tab.pane.logs ? "The log" : tab.pane.kind === "database" ? tab.pane.name : "The shell";
+  const plain = tab.pane.kind === "shell" && !isSsh(profileOf(tab));
+  const what = tab.pane.kind === "container" && tab.pane.logs ? "The log" : tab.pane.kind === "database" ? tab.pane.name : plain ? "The connection" : "The shell";
   return (
     <div className="ended" role="status">
       <div className="grow">
@@ -478,6 +480,8 @@ function Foot({ tab, group }: { tab: Tab; group: Group }) {
   useClock(true);
   const on = tab.state === "connected";
   const local = tab.pane.kind === "local";
+  const ssh = !local && isSsh(profile);
+  const serial = !local && profile?.protocol === "serial";
   const ids = panes(group.layout);
   /** Until the first sign-in there is nothing to look at or to split. */
   const been = tab.opened || ids.length > 1;
@@ -491,14 +495,17 @@ function Foot({ tab, group }: { tab: Tab; group: Group }) {
       ) : (
         <>
           {profile && !local && <span className="foot-address">{address(profile)}</span>}
-          {tab.info && on && !local && <span className="foot-tech" title={`${tab.info.serverVersion}\nKey exchange: ${tab.info.keyExchange}\nCipher: ${tab.info.cipher}\nHost key: ${tab.info.hostKeyFingerprint}${tab.info.vouchedBy ? `\nVouched for by: ${tab.info.vouchedBy}` : ""}`}>Signed in with {tab.info.signedInWith}</span>}
+          {on && profile?.protocol === "telnet" && <span className="foot-tech">Not encrypted</span>}
+          {on && serial && <span className="foot-tech">{lineCode(profile)}</span>}
+          {tab.info && on && ssh && <span className="foot-tech" title={`${tab.info.serverVersion}\nKey exchange: ${tab.info.keyExchange}\nCipher: ${tab.info.cipher}\nHost key: ${tab.info.hostKeyFingerprint}${tab.info.vouchedBy ? `\nVouched for by: ${tab.info.vouchedBy}` : ""}`}>Signed in with {tab.info.signedInWith}</span>}
         </>
       )}
       <span className="grow" />
-      {been && !local && <button type="button" aria-pressed={shows("files")} title={"Files, \u21e7\u2318F"} onClick={() => togglePane("files")}>Files</button>}
-      {been && !local && <button type="button" aria-pressed={shows("server")} title={"Server status, \u21e7\u2318I"} onClick={() => togglePane("server")}>Status</button>}
+      {on && serial && <button type="button" title="The long pause that a router or a boot loader listens for" onClick={() => void sendBreak(tab)}>Send a break</button>}
+      {been && ssh && <button type="button" aria-pressed={shows("files")} title={"Files, \u21e7\u2318F"} onClick={() => togglePane("files")}>Files</button>}
+      {been && ssh && <button type="button" aria-pressed={shows("server")} title={"Server status, \u21e7\u2318I"} onClick={() => togglePane("server")}>Status</button>}
       {been && <MenuButton label="Commands" items={() => commandItems(tab, snap)}>Commands</MenuButton>}
-      {been && <MenuButton
+      {been && !serial && <MenuButton
         label="Split"
         items={() => [
           { label: "Split right", icon: "splitRight", note: "\u2318D", run: () => splitPane("row") },

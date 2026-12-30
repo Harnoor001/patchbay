@@ -1,6 +1,7 @@
 // Lets people paste what they already have: `user@host:22`, `ssh://…` or a whole ssh command.
 
 export interface Parsed {
+  protocol?: "telnet";
   hostname?: string;
   username?: string;
   port?: number;
@@ -39,9 +40,22 @@ export function parseDestination(s: string): { hostname: string; port: number; u
 // Options of ssh(1) that take a value, so it is not mistaken for the destination.
 const TAKES_VALUE = new Set([..."BbcDEeFIiJLlmOoPpQRSWw"]);
 
+/** telnet://switch:2323, or telnet -l ada switch 2323 */
+function parseTelnet(t: string): Parsed | null {
+  const url = t.startsWith("telnet://");
+  const w = url ? [] : words(t).slice(1);
+  const at = w.indexOf("-l");
+  const user = at < 0 ? undefined : w.splice(at, 2)[1];
+  const [where = "", port] = url ? [t.slice(9).replace(/\/$/, "")] : w.filter((x) => !x.startsWith("-"));
+  const d = parseDestination(port ? `${where}:${port}` : where);
+  if (!d) return null;
+  return { protocol: "telnet", hostname: d.hostname, port: port || /:\d+$/.test(where) ? d.port : 23, username: user ?? d.username ?? undefined };
+}
+
 /** Returns null unless the text says more than a plain hostname would. */
 export function parsePasted(text: string): Parsed | null {
   const t = text.trim();
+  if (/^telnet(:\/\/|\s)/.test(t)) return parseTelnet(t);
   if (!t.startsWith("ssh ")) {
     if (!t.includes("@") && !t.startsWith("ssh://") && !/^[^:]+:\d+$/.test(t)) return null;
     const d = parseDestination(t);

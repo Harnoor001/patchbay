@@ -5,7 +5,7 @@ import { ask } from "../components/Overlays";
 import { Button, Dialog, Field, Menu, type MenuAt, type MenuItem, cx } from "../components/ui";
 import { across, baseName, inPlace, placeName } from "../lib/copies";
 import { list as sentence, plural } from "../lib/format";
-import { byUse, defaultProfile, rank } from "../lib/hosts";
+import { byUse, defaultProfile, isSsh, rank, speaksSsh } from "../lib/hosts";
 import { ipc } from "../lib/ipc";
 import { type SideName, attempt, get, refresh, set, useStore } from "../lib/store";
 import type { Snapshot, Via } from "../lib/types";
@@ -113,7 +113,7 @@ function placeItems(side: SideName, snap: Snapshot): MenuItem[] {
     ...users,
     { heading: "Show here" },
     { label: "This Mac", icon: "laptop", checked: !!tab && !tab.hostId, run: () => (tab && !tab.hostId ? undefined : change(side, {})) },
-    ...[...snap.hosts].sort(byUse).flatMap((h) => h.profiles.map((p): MenuItem => ({
+    ...[...snap.hosts].sort(byUse).flatMap((h) => h.profiles.filter(isSsh).map((p): MenuItem => ({
       label: h.profiles.length > 1 ? `${h.name}, ${p.name}` : h.name,
       mark: <Cursor cord={p.auth === "key" ? snap.keys.find((k) => k.id === p.keyId)?.cord : null} />,
       run: () => change(side, { hostId: h.id, profileId: p.id }),
@@ -128,7 +128,7 @@ function Places({ side }: { side: SideName }) {
   const there = useStore((s) => onSide(side === "left" ? "right" : "left", s.tabs));
   const [text, setText] = useState("");
   const all = useMemo(() => {
-    const hosts = [...snap.hosts].sort(byUse).map((h) => ({ id: h.id, name: h.name, cord: cordOf(snap, h.id) as number | null | undefined }));
+    const hosts = snap.hosts.filter(speaksSsh).sort(byUse).map((h) => ({ id: h.id, name: h.name, cord: cordOf(snap, h.id) as number | null | undefined }));
     return [...(there && !there.hostId ? [] : [{ id: "", name: "This Mac", cord: null }]), ...hosts];
   }, [snap, there]);
   const shown = text.trim() ? all.filter((p) => rank(p.name, text.trim()) > 0) : all;

@@ -19,6 +19,7 @@
 | No command injection | Addresses, usernames and jump hosts are checked, and values starting with `-` are refused. The only thing a shell on this Mac ever reads is a proxy command you allowed, and only plain characters are filled into it. |
 | Ports stay private | Ports open on this Mac listen on `127.0.0.1` only, so other computers on the network cannot use them. |
 | Files are not lost | Generating and importing never overwrite. Copies ask before they replace anything, and never move or delete the original. Removing a key from Patchbay leaves its files alone. |
+| Telnet is marked as open | Telnet encrypts nothing. The form, the host and the terminal say so, a saved password goes in only when it is clicked, and the connection can go through a jump host so that only the last step is in the open. |
 | Notifications give little away | They can be read on a locked screen, so they name a command without its options, where passwords and tokens tend to be. What a server's own program wants to say appears under the name of that server, at most every five seconds. |
 | Backups are encrypted | Argon2id and XChaCha20-Poly1305, with a passphrase only you know. Saved passwords go in only if you tick the box. |
 | No contact without asking | Patchbay talks to your servers, and to GitHub only when you look for a new version or switch on the daily check. That request carries nothing about you. |

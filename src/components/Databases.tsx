@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { KINDS, about, newDatabase, portHere, whereabouts } from "../lib/databases";
+import { speaksSsh } from "../lib/hosts";
 import { asError, ipc } from "../lib/ipc";
 import { attempt, choose, get, refresh, set, toast, useStore } from "../lib/store";
 import { switchPort } from "../lib/tasks";
@@ -122,7 +123,7 @@ const SIGN_IN: { value: DbSignIn; label: string }[] = [
 function Form({ id, hostId }: { id?: string; hostId?: string }) {
   const snap = useStore((s) => s.snap)!;
   const old = snap.databases.find((d) => d.id === id);
-  const [d, setD] = useState<SavedDatabase>(() => (old ? structuredClone(old) : newDatabase(hostId ?? snap.hosts[0]?.id ?? "")));
+  const [d, setD] = useState<SavedDatabase>(() => (old ? structuredClone(old) : newDatabase(hostId ?? snap.hosts.find(speaksSsh)?.id ?? "")));
   const [password, setPassword] = useState<string | null>(null);
   const [more, setMore] = useState(!!old && !!(old.container || old.host !== "localhost" || old.port !== KINDS[old.kind].port || old.tls || old.authDatabase));
   const [error, setError] = useState<AppError | null>(null);
@@ -167,7 +168,7 @@ function Form({ id, hostId }: { id?: string; hostId?: string }) {
       footer={<><Button onClick={() => void save(false)} disabled={!ready || busy}>Save</Button><Button tone="primary" disabled={!ready} busy={busy} onClick={() => void save(true)}>Save and open</Button></>}
     >
       <form className="form" onSubmit={(e) => { e.preventDefault(); if (ready && !busy) void save(true); }}>
-        <Field label="Server" wide>{(i) => <select id={i} className="input" value={d.hostId} onChange={(e) => edit({ hostId: e.target.value })}>{snap.hosts.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}</select>}</Field>
+        <Field label="Server" wide>{(i) => <select id={i} className="input" value={d.hostId} onChange={(e) => edit({ hostId: e.target.value })}>{snap.hosts.filter(speaksSsh).map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}</select>}</Field>
         <Field label="Kind" hint={d.kind === "mysql" ? "For MariaDB too." : undefined} wide>
           {() => (
             <Segmented

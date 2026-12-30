@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync, copyFileSync, chmodSync, statSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { CONFIG, PASSPHRASE, PASSWORD, app, apps, build, cleanup, launch, ok, root, same, scratch, serve, shots, sleep, until } from "./harness.mjs";
@@ -410,9 +410,9 @@ const scenarios = {
       const d = page.getByRole("dialog");
       await d.getByLabel("Name", { exact: true }).fill("Personal VPS");
       await d.getByLabel("Address").fill("ssh tester@127.0.0.1 -p 2202");
-      await d.getByLabel("Port").focus();
+      await d.getByLabel("Port", { exact: true }).focus();
       same(await d.getByLabel("Address").inputValue(), "127.0.0.1", "address from the command");
-      same(await d.getByLabel("Port").inputValue(), "2202", "port from the command");
+      same(await d.getByLabel("Port", { exact: true }).inputValue(), "2202", "port from the command");
       same(await d.getByLabel("Username").inputValue(), "tester", "username from the command");
       await d.getByText("Password", { exact: true }).first().click();
       await d.locator(".secret input").fill("not it");
@@ -449,7 +449,7 @@ const scenarios = {
       await a.button("New host").click();
       const d = page.getByRole("dialog");
       await d.getByLabel("Address").fill("127.0.0.1");
-      await d.getByLabel("Port").fill("2");
+      await d.getByLabel("Port", { exact: true }).fill("2");
       await d.getByLabel("Username").fill("tester");
       await d.getByRole("button", { name: "Test connection" }).click();
       await d.locator(".failure h3").waitFor();
@@ -536,7 +536,7 @@ const scenarios = {
       await d.getByRole("button", { name: "Add a jump host" }).click();
       await page.getByRole("menuitem", { name: /^lab/ }).click();
       await d.getByLabel("Address").fill("127.0.0.1");
-      await d.getByLabel("Port").fill("2299");
+      await d.getByLabel("Port", { exact: true }).fill("2299");
       await d.getByRole("button", { name: "Save", exact: true }).click();
       await until(() => a.db().hosts.find((h) => h.name === "DGX H100").profiles.length === 2, "two profiles saved");
       const h = a.db().hosts.find((h) => h.name === "DGX H100");
@@ -1538,6 +1538,8 @@ const scenarios = {
       await page.getByRole("menuitem", { name: /^Delete/ }).click();
       await a.button("Delete entry", sheet).click();
       await until(() => a.db().databases.length === 2, "two left");
+      // Shortcuts wait until a question is out of the way.
+      await page.locator("dialog[open]").waitFor({ state: "detached" });
       await page.keyboard.press("Meta+k");
       await page.getByRole("combobox").or(page.locator("dialog[open] input")).first().fill("events");
       await page.getByText("Events, MongoDB on store").waitFor();
@@ -1613,6 +1615,160 @@ const scenarios = {
       await until(() => a.db().access.length === 1, "its list is gone");
       for (const [c, user] of [box, store]) inside(c, user, `sed -i '/old-laptop/d' ${file(user)}`);
     });
+    return a;
+  },
+
+  async plain(step) {
+    const a = await app(browser, base, "plain", { home: scratch({ config: "Host lab\n  HostName 127.0.0.1\n  Port 2201\n  User tester\n  IdentityFile ~/.ssh/id_ed25519\n" }) });
+    const { page } = a;
+    const panel = page.locator(".panel");
+    const dialog = page.getByRole("dialog");
+    const foot = page.locator(".sessions .foot");
+    const terminal = (text) => until(async () => (await page.evaluate(() => window.terminalText())).includes(text), `"${text}" in the terminal`);
+    const kind = (name) => dialog.getByText(name, { exact: true }).click();
+    // The far end of a serial cable, with a switch on it that has never been told a password by anyone else.
+    const far = spawn("python3", ["-I", "-u", "-c", `
+import os, pty, tty
+m, s = pty.openpty()
+tty.setraw(s)
+print(os.ttyname(s), flush=True)
+line, asked = b"", False
+while True:
+    for c in os.read(m, 1024):
+        if c != 13:
+            line += bytes([c])
+            if not asked: os.write(m, bytes([c]))
+            continue
+        os.write(m, b"\\r\\n")
+        if asked: os.write(m, b"switch#" if line == b"enable me" else b"% Bad secrets\\r\\nswitch>")
+        else: os.write(m, b"Password: " if line == b"enable" else b"switch>")
+        asked, line = not asked and line == b"enable", b""
+`]);
+    let port = "";
+    far.stdout.on("data", (d) => (port += d));
+    await step("Telnet is one choice in the form, says that nothing is encrypted, and hides what needs SSH", async () => {
+      await until(() => port.includes("\n"), "the far end of the cable");
+      port = port.trim();
+      await a.nav("Hosts");
+      await a.button("New host").click();
+      await kind("Telnet");
+      await dialog.getByText("Nothing is encrypted with Telnet.").waitFor();
+      same(await dialog.getByLabel("Port", { exact: true }).inputValue(), "23", "the usual port");
+      for (const gone of ["Sign in with", "Key", "Password for sudo"]) same(await dialog.getByLabel(gone, { exact: true }).count(), 0, gone);
+      same(await dialog.getByText("Keep programs running when I disconnect").count(), 0, "tmux");
+      await dialog.getByLabel("Address", { exact: true }).fill("telnet 127.0.0.1 2301");
+      await dialog.getByLabel("Address", { exact: true }).blur();
+      same([await dialog.getByLabel("Address", { exact: true }).inputValue(), await dialog.getByLabel("Port", { exact: true }).inputValue()], ["127.0.0.1", "2301"], "from the command");
+      await dialog.getByLabel("Name", { exact: true }).fill("old switch");
+      await a.button("Test connection").click();
+      await dialog.getByText("It answers.").waitFor();
+      await a.shot("plain-telnet");
+      await a.button("Save and connect").click();
+      await a.state("Connected");
+      await terminal("login: ");
+      const p = a.db().hosts.find((h) => h.name === "old switch").profiles[0];
+      same([p.protocol, p.port, p.auth, p.keyId], ["telnet", 2301, "password", null], "what is saved");
+    });
+    await step("the saved password goes in with one click there too", async () => {
+      await a.type("tester");
+      await terminal("Password:");
+      await a.button(/^Save password/).click();
+      await page.locator(".offer-form input").fill(PASSWORD);
+      await a.button("Enter and save").click();
+      await terminal("$ ");
+      await a.type("echo over-$((6*7))");
+      await a.sees("over-42");
+      await until(() => a.db().hosts.find((h) => h.name === "old switch").profiles[0].hasSavedPassword, "saved");
+      await foot.getByText("Not encrypted").waitFor();
+      for (const gone of ["Files", "Status"]) same(await foot.getByRole("button", { name: gone }).count(), 0, gone);
+      await a.shot("plain-telnet-session");
+      await page.keyboard.press("Meta+Shift+f");
+      await page.getByText("Files and status need SSH. This connection uses Telnet.").waitFor();
+    });
+    await step("a host with Telnet offers only what works there", async () => {
+      await a.nav("Hosts");
+      await panel.getByText("Nothing is encrypted").waitFor();
+      for (const gone of ["Files", "Status"]) same(await panel.getByRole("button", { name: gone, exact: true }).count(), 0, gone);
+      same([await panel.getByText("Sudo").count(), await panel.getByText("Add a database").count()], [0, 0], "sudo and databases");
+      await a.name("old switch").click({ button: "right" });
+      const items = await page.getByRole("menuitem").allTextContents();
+      ok(!items.some((t) => /Files|status|Run a command|New port|database|Open in|another key|Put a key|get in/i.test(t)), `not in the menu: ${items}`);
+      ok(items.some((t) => /Edit/.test(t)) && items.some((t) => /New session/.test(t)), "still in the menu");
+      await page.keyboard.press("Escape");
+      await a.nav("Access");
+      same(await page.locator(".name").count(), 1, "servers whose keys can be read");
+      await a.nav("Commands");
+      await a.button("Run on hosts").first().click();
+      same(await dialog.getByRole("checkbox").count(), 1, "hosts a command can run on");
+      await page.keyboard.press("Escape");
+      await a.nav("Hosts");
+      if ((await a.name("old switch").getAttribute("aria-selected")) !== "true") await a.name("old switch").click();
+      await a.dark("plain-host-dark");
+    });
+    await step("a serial port is chosen from a list, or by its path", async () => {
+      await a.nav("Hosts");
+      await a.button("New host").click();
+      await dialog.getByLabel("Address", { exact: true }).fill("kept.example.edu");
+      await kind("Serial port");
+      const list = dialog.getByLabel("Port", { exact: true });
+      await list.selectOption({ label: "Another port\u2026" });
+      await list.fill(port);
+      await kind("SSH");
+      same([await dialog.getByLabel("Address", { exact: true }).inputValue(), await list.inputValue()], ["kept.example.edu", "22"], "what was typed for SSH");
+      await kind("Serial port");
+      await list.selectOption({ label: "Another port\u2026" });
+      same(await list.inputValue(), port, "the path is still there");
+      await dialog.getByLabel("Speed", { exact: true }).fill("9600");
+      await dialog.getByLabel("Name", { exact: true }).fill("core switch");
+      await dialog.getByRole("button", { name: "Advanced" }).click();
+      await dialog.getByLabel("Parity", { exact: true }).selectOption("even");
+      await dialog.getByLabel("Data bits", { exact: true }).selectOption("7");
+      await a.shot("plain-serial");
+      await a.button("Save and connect").click();
+      await a.state("Connected");
+      const p = a.db().hosts.find((h) => h.name === "core switch").profiles[0];
+      same([p.protocol, p.hostname, p.port, p.line.speed, p.line.parity, p.line.dataBits], ["serial", port, 0, 9600, "even", 7], "what is saved");
+    });
+    await step("it is a terminal like any other, but only once", async () => {
+      await a.type("");
+      await terminal("switch>");
+      await a.type("enable");
+      await terminal("Password:");
+      await a.button(/^Save password/).click();
+      await page.getByText("Password for core switch").waitFor();
+      await page.locator(".offer-form input").fill("enable me");
+      await a.button("Enter and save").click();
+      await terminal("switch#");
+      await foot.getByText("7E1").waitFor();
+      await until(() => a.db().hosts.find((h) => h.name === "core switch").profiles[0].hasSavedPassword, "saved");
+      await foot.getByRole("button", { name: "Send a break" }).click();
+      same(await foot.getByRole("button", { name: "Split" }).count(), 0, "no second one beside it");
+      await a.shot("plain-serial-session");
+      await page.keyboard.press("Meta+d");
+      await page.getByText("A serial port can only be open once.").waitFor();
+      await a.nav("Hosts");
+      await a.name("core switch").click();
+      await panel.getByText("7 data bits, even parity, 1 stop bit").waitFor();
+      await a.button("Check reachability").click();
+      await panel.getByText("Plugged in").waitFor();
+      await a.shot("plain-serial-host");
+      await foot.getByRole("button", { name: "Disconnect" }).or(tab(a, "core switch")).first().click();
+      await foot.getByRole("button", { name: "Disconnect" }).click();
+      await a.state("Not connected");
+      far.kill();
+    });
+    await step("a cable that is gone is said in plain words", async () => {
+      await editHost(a, "core switch");
+      const list = dialog.getByLabel("Port", { exact: true });
+      await list.selectOption({ label: "Another port\u2026" });
+      await list.fill("/dev/cu.usbserial-nothing");
+      await a.button("Test connection").click();
+      await dialog.getByText("cu.usbserial-nothing is not plugged in.").waitFor();
+      await a.button("Save", dialog).click();
+      await a.button("Check reachability").click();
+      await panel.getByText("Not plugged in").waitFor();
+    });
+    far.kill();
     return a;
   },
 

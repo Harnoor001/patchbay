@@ -68,7 +68,7 @@ export function PasswordOffer({ tab, mine }: { tab: Tab; mine: boolean }) {
   };
   return (
     <div ref={box} className="offer offer-form" role="group" aria-label="Save a password" onKeyDown={keys}>
-      <Field label={`Password for ${profile.username} on ${host.name}`} hint="Kept in Keychain once the server accepts it. Next time, one click enters it.">
+      <Field label={`Password for ${profile.username ? `${profile.username} on ` : ""}${host.name}`} hint="Kept in Keychain once it is accepted. Next time, one click enters it.">
         {(id, d) => <SecretInput id={id} describedBy={d} value={value} autoFocus onChange={setValue} />}
       </Field>
       <div className="row">

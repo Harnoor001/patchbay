@@ -8,6 +8,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import { asError, ipc } from "../lib/ipc";
+import { isSsh } from "../lib/hosts";
 import { type Layout, panes, resize, split, without } from "../lib/layout";
 import { Meter, placeOf, turn, waitAfter } from "../lib/link";
 import { type Group, type PaneKind, type SideName, type Tab, attempt, choose, get, set, toast, toastError, uid, useStore } from "../lib/store";
@@ -674,11 +675,16 @@ export function openPane(p: NewPane, next?: { to: string; dir: "row" | "column";
 
 const MOST_PANES = 8;
 
+export const profileOf = (t: Tab) => get().snap?.hosts.find((h) => h.id === t.hostId)?.profiles.find((p) => p.id === t.profileId);
+/** The long pause that a router or a boot loader listens for. */
+export const sendBreak = (t: Tab) => attempt(ipc.call("send_break", { id: link(t.id).live }));
+
 /** Another of the same beside the current pane. It shares the connection, so nothing is asked again. */
 export function splitPane(dir: "row" | "column") {
   const tab = find(get().activeTab ?? "");
   const group = activeGroup();
   if (!tab || !group || get().view !== "sessions") return;
+  if (tab.pane.kind === "shell" && profileOf(tab)?.protocol === "serial") return toast("A serial port can only be open once.");
   if (panes(group.layout).length >= MOST_PANES) return toast("This tab is full. Open another one instead.");
   const pane: PaneKind = tab.pane.kind === "server" ? { kind: "shell" } : tab.pane;
   openPane({ ...tab, pane }, { to: tab.id, dir });
@@ -729,6 +735,8 @@ export function togglePane(kind: "files" | "server") {
   const tab = find(get().activeTab ?? "");
   if (!tab || get().view !== "sessions") return;
   if (!tab.hostId) return toast("This terminal is on your own computer. Open one on a host first.");
+  const p = profileOf(tab);
+  if (p && !isSsh(p)) return toast(`Files and status need SSH. This connection uses ${p.protocol === "serial" ? "a serial port" : "Telnet"}.`);
   const there = get().tabs.find((t) => t.group === tab.group && t.hostId === tab.hostId && t.pane.kind === kind);
   if (there) return closeTab(there.id);
   openPane({ ...tab, pane: { kind } }, { to: tab.id, dir: "row", at: 0.6 });
@@ -758,8 +766,10 @@ export async function connectHost(hostId: string, o: ConnectOptions = {}) {
   const host = snap?.hosts.find((h) => h.id === hostId);
   if (!snap || !host) return;
   const profileId = o.profileId ?? host.defaultProfileId;
+  const profile = host.profiles.find((p) => p.id === profileId);
   const app = o.app ?? snap.settings.openIn;
-  if (app !== "builtin") {
+  // Other terminals are handed an ssh command.
+  if (app !== "builtin" && isSsh(profile)) {
     try {
       const name = await ipc.call<string>("open_external", { app, hostId, profileId, keyId: o.keyId });
       toast(`Opened ${host.name} in ${name}.`);
@@ -770,7 +780,8 @@ export async function connectHost(hostId: string, o: ConnectOptions = {}) {
   }
   const same = tabs.filter((t) => t.pane.kind === "shell" && t.hostId === hostId && t.profileId === profileId);
   const open = same.find((t) => (t.state !== "ended" || t.resting || t.again) && !o.keyId);
-  if (open && !o.another) return showTab(open.id);
+  // A serial port cannot be opened twice.
+  if (open && (!o.another || profile?.protocol === "serial")) return showTab(open.id);
   // An ended tab for the same host has served its purpose.
   const stale = same.find((t) => t.state === "ended" && !t.opened && !t.resting);
   if (stale) closeTab(stale.id);

@@ -8,7 +8,7 @@ import { Button, Check, CopyButton, Dialog, Field, MenuButton, SecretInput, Segm
 import { seenOn } from "../lib/access";
 import { CORD_NAMES } from "../lib/cords";
 import { date, list } from "../lib/format";
-import { address, byUse, hostsUsing } from "../lib/hosts";
+import { address, byUse, hostsUsing, speaksSsh } from "../lib/hosts";
 import { asError, ipc } from "../lib/ipc";
 import { advice } from "../lib/keyAdvice";
 import { attempt, choose, get, go, refresh, set, tidy, toast, useStore } from "../lib/store";
@@ -165,13 +165,13 @@ function Detail({ k, onRename }: { k: Key; onRename: () => void }) {
     <>
       <Acts>
         {pub && <CopyButton tone="primary" icon={null} copy={async () => (await attempt(ipc.call("copy_public_key", { id: k.id, form }))).ok}>Copy public key</CopyButton>}
-        {(k.hasPrivate || k.inAgent) && snap.hosts.length > 0 && (
+        {(k.hasPrivate || k.inAgent) && snap.hosts.some(speaksSsh) && (
           <MenuButton
             className="btn btn-plain"
             label="Put on a server"
             items={() => [
               { heading: `Put ${k.name} on` },
-              ...[...snap.hosts].sort(byUse).map((h) => ({ label: h.name, icon: "hosts" as const, run: () => set({ installing: { hostId: h.id, profileId: h.defaultProfileId, keyId: k.id } }) })),
+              ...snap.hosts.filter(speaksSsh).sort(byUse).map((h) => ({ label: h.name, icon: "hosts" as const, run: () => set({ installing: { hostId: h.id, profileId: h.defaultProfileId, keyId: k.id } }) })),
             ]}
           >
             Put on a server
@@ -241,7 +241,7 @@ function Detail({ k, onRename }: { k: Key; onRename: () => void }) {
           ))}
         </ul>
         {!used.length && <p className="muted">No host yet.</p>}
-        {snap.hosts.length > 0 && <div className="row"><MenuButton className="link" label={`Use ${k.name} for a host`} items={() => plugMenu(k)}>Use it for a host</MenuButton></div>}
+        {snap.hosts.some(speaksSsh) && <div className="row"><MenuButton className="link" label={`Use ${k.name} for a host`} items={() => plugMenu(k)}>Use it for a host</MenuButton></div>}
       </section>
 
       <section className="half">

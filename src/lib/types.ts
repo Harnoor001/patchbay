@@ -2,6 +2,24 @@
 
 export type AuthMethod = "key" | "agent" | "password";
 
+/** What the other side speaks. Everything but a terminal needs SSH. */
+export type Protocol = "ssh" | "telnet" | "serial";
+
+/** How a serial port is set. */
+export interface Line {
+  speed: number;
+  dataBits: number;
+  parity: "none" | "odd" | "even";
+  stopBits: number;
+  flow: "none" | "software" | "hardware";
+}
+
+export interface SerialPort {
+  path: string;
+  /** What the adapter calls itself, if it is a USB one. */
+  name: string | null;
+}
+
 export type Jump =
   | { kind: "host"; hostId: string; profileId: string | null }
   | { kind: "address"; hostname: string; port: number; username: string | null };
@@ -29,6 +47,8 @@ export interface OtherUser {
 export interface Profile {
   id: string;
   name: string;
+  protocol: Protocol;
+  /** For a serial port, its path. */
   hostname: string;
   port: number;
   username: string;
@@ -37,6 +57,7 @@ export interface Profile {
   jumps: Jump[];
   proxyCommand: string;
   advanced: Advanced;
+  line: Line;
   hasSavedPassword: boolean;
   /** A password for sudo that is not the one above. */
   hasSavedSudo: boolean;

@@ -1,6 +1,6 @@
 import { ipc } from "../lib/ipc";
 import { openAccess } from "../lib/access";
-import { hostsUsing } from "../lib/hosts";
+import { defaultProfile, hostsUsing, speaksSsh } from "../lib/hosts";
 import { attempt, get, refresh, set, toast } from "../lib/store";
 import type { Host, Key } from "../lib/types";
 import { connectHost, openDatabase, openFiles, openStatus } from "../terminal/sessions";
@@ -45,7 +45,7 @@ export function keyMenu(host: Host, profileId = host.defaultProfileId): MenuItem
 /** The hosts a key can be given to. */
 export function plugMenu(key: Key): MenuItem[] {
   const used = new Set(hostsUsing(key.id, get().snap!.hosts).map((x) => x.host.id));
-  const hosts = get().snap!.hosts;
+  const hosts = get().snap!.hosts.filter(speaksSsh);
   if (!hosts.length) return [{ heading: "No hosts yet" }];
   return [
     { heading: `Use ${key.name} for` },
@@ -85,8 +85,10 @@ export function hostMenu(h: Host): MenuItem[] {
     }
     items.push("line");
   }
-  items.push({ label: "New session here", icon: "terminal", run: () => void connectHost(h.id, { app: "builtin", another: true }) });
-  items.push(
+  const ssh = speaksSsh(h);
+  // Only one program at a time can use a serial port.
+  if (defaultProfile(h).protocol !== "serial") items.push({ label: "New session here", icon: "terminal", run: () => void connectHost(h.id, { app: "builtin", another: true }) });
+  if (ssh) items.push(
     { label: "Files", icon: "folder", run: () => openFiles(h.id) },
     { label: "Server status", icon: "gauge", run: () => openStatus(h.id) },
     { label: "Run a command\u2026", icon: "commands", run: () => set({ runSheet: { name: "", command: "", hostIds: [h.id] } }) },
@@ -96,10 +98,10 @@ export function hostMenu(h: Host): MenuItem[] {
     { label: "New database\u2026", icon: "database", run: () => set({ databaseSheet: { hostId: h.id } }) },
     "line",
   );
-  for (const t of terminals.filter((t) => t.id !== settings.openIn)) {
+  for (const t of ssh ? terminals.filter((t) => t.id !== settings.openIn) : []) {
     items.push({ label: `Open in ${t.name}`, icon: "external", run: () => void connectHost(h.id, { app: t.id }) });
   }
-  if (others.length) {
+  if (ssh && others.length) {
     items.push({
       label: "Connect with another key\u2026",
       icon: "key",
@@ -107,8 +109,9 @@ export function hostMenu(h: Host): MenuItem[] {
     });
     items.push({ label: "Put a key on this server\u2026", icon: "upload", run: () => set({ installing: { hostId: h.id, profileId: h.defaultProfileId, keyId: "" } }) });
   }
-  items.push({ label: "Who can get in", icon: "lock", run: () => openAccess(h) });
-  items.push("line", { label: "Edit\u2026", icon: "edit", run: () => set({ sheet: { host: h } }) });
+  if (ssh) items.push({ label: "Who can get in", icon: "lock", run: () => openAccess(h) });
+  if (items.length && items.at(-1) !== "line") items.push("line");
+  items.push({ label: "Edit\u2026", icon: "edit", run: () => set({ sheet: { host: h } }) });
   items.push({
     label: "Duplicate",
     icon: "duplicate",

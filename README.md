@@ -23,6 +23,7 @@ Everything stays on your Mac. There is no account, sync or analytics.
 - Several profiles for one server, such as direct, through a bastion, or as another user
 - Jump hosts, proxy commands, startup commands, environment variables, agent forwarding, and X11 forwarding with [XQuartz](https://www.xquartz.org)
 - Test a connection before saving it
+- Telnet and serial ports too, for switches, boards and older machines, with the same tabs and saved passwords. Patchbay says so wherever nothing is encrypted
 - Paste a whole `ssh user@host -p 2222 -J bastion` command and the form fills itself in
 - See what each server has in one place: its IP address, key, saved password, sudo password and databases
 
@@ -193,7 +194,7 @@ The tests make their own throwaway keys in `e2e/.run`, which git ignores. They n
 
 ## Not supported yet
 
-Remote desktops (RDP, VNC), FTP, Telnet and serial ports. Config entries that use an unsupported option are imported with a note saying what was left out. Files can be dropped in from the Finder but not dragged out to it. Only macOS has been built and tested.
+Remote desktops (RDP, VNC) and FTP. Config entries that use an unsupported option are imported with a note saying what was left out. Files can be dropped in from the Finder but not dragged out to it. Only macOS has been built and tested.
 
 ## Licence
 

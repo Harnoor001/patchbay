@@ -2,7 +2,7 @@ import { callIt, inOrder, mine, seenOn } from "./access";
 import { asksPassword } from "./sudo";
 import { describe, expect, it } from "vitest";
 import { ago, duration, list } from "./format";
-import { NO_FILTERS, address, byUse, filterHosts, rank, statusOf } from "./hosts";
+import { NO_FILTERS, address, byUse, filterHosts, lineCode, rank, speaksSsh, statusOf } from "./hosts";
 import { parseDestination, parsePasted } from "./sshCommand";
 import { advice } from "./keyAdvice";
 import { type Layout, panes, place, resize, split, without } from "./layout";
@@ -12,8 +12,9 @@ import { type Watch, judge, nothingSeen } from "./watch";
 import type { Access, Holder, Host, Key, Profile, Stats } from "./types";
 
 const profile = (p: Partial<Profile>): Profile => ({
-  id: "p", name: "Direct", hostname: "h", port: 22, username: "u", auth: "key", keyId: null, jumps: [], proxyCommand: "", hasSavedPassword: false, hasSavedSudo: false, lastAddress: null, users: [],
-  advanced: { connectTimeoutSecs: 15, keepaliveSecs: 30, term: "xterm", startupCommand: "", env: [], tmux: false, forwardAgent: false, forwardX11: false }, ...p,
+  id: "p", name: "Direct", protocol: "ssh", hostname: "h", port: 22, username: "u", auth: "key", keyId: null, jumps: [], proxyCommand: "", hasSavedPassword: false, hasSavedSudo: false, lastAddress: null, users: [],
+  advanced: { connectTimeoutSecs: 15, keepaliveSecs: 30, term: "xterm", startupCommand: "", env: [], tmux: false, forwardAgent: false, forwardX11: false },
+  line: { speed: 115_200, dataBits: 8, parity: "none", stopBits: 1, flow: "none" }, ...p,
 });
 const host = (h: Partial<Host>): Host => ({
   id: h.name ?? "x", name: "x", description: "", notes: "", tags: [], workspaceId: null, pinned: false, profiles: [profile({})],
@@ -32,6 +33,12 @@ describe("pasted addresses", () => {
     expect(parsePasted("me@box:2200")).toEqual({ hostname: "box", port: 2200, username: "me" });
     expect(parsePasted("ssh://me@box/")).toEqual({ hostname: "box", port: 22, username: "me" });
     for (const s of ["box", "10.0.0.4", "::1", "ssh ", ""]) expect(parsePasted(s)).toBeNull();
+  });
+  it("reads telnet commands", () => {
+    expect(parsePasted("telnet switch")).toEqual({ protocol: "telnet", hostname: "switch", port: 23, username: undefined });
+    expect(parsePasted("telnet -l ada 10.0.0.9 2323")).toEqual({ protocol: "telnet", hostname: "10.0.0.9", port: 2323, username: "ada" });
+    expect(parsePasted("telnet://switch:22/")).toEqual({ protocol: "telnet", hostname: "switch", port: 22, username: undefined });
+    for (const s of ["telnet", "telnet ", "telnet switch x", "telnet.example.edu"]) expect(parsePasted(s)).toBeNull();
   });
   it("handles IPv6 and rubbish", () => {
     expect(parseDestination("[::1]:22")).toEqual({ hostname: "::1", port: 22, username: null });
@@ -53,6 +60,16 @@ describe("hosts", () => {
     expect(names({ auth: "password" })).toEqual(["VPS"]);
     expect(names({ status: "connected" })).toEqual(["VPS"]);
     expect(names({ status: "never" })).toEqual(["DGX H100"]);
+  });
+  it("tells Telnet and serial ports from SSH", () => {
+    const telnet = profile({ protocol: "telnet", hostname: "switch", port: 23, username: "", auth: "password" });
+    const serial = profile({ protocol: "serial", hostname: "/dev/cu.usbserial-110", port: 0, username: "", auth: "password", line: { speed: 9600, dataBits: 7, parity: "even", stopBits: 2, flow: "none" } });
+    expect([telnet, { ...telnet, username: "ada", port: 2323 }, serial].map(address)).toEqual(["switch", "ada@switch:2323", "usbserial-110, 9600"]);
+    expect(lineCode(serial)).toBe("7E2");
+    const all = [host({ name: "a" }), host({ name: "b", profiles: [telnet] }), host({ name: "c", profiles: [serial] })];
+    expect(all.map(speaksSsh)).toEqual([true, false, false]);
+    const found = (f: object) => filterHosts(all, { ...NO_FILTERS, ...f }, [], [], {}).map((h) => h.name);
+    expect([found({ text: "telnet" }), found({ text: "serial" }), found({ auth: "password" })]).toEqual([["b"], ["c"], []]);
   });
   it("knows a host's status", () => {
     expect(statusOf(hosts[1], {})).toBe("failed");
