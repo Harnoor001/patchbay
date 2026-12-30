@@ -57,11 +57,20 @@ await Promise.all(
     const a = await app(browser, base, theme, { home: homes[i], theme });
     const { page } = a;
     const shot = (n) => a.shot(`${n}-${theme}`);
+    await a.nav("Hosts");
+    await a.name("DGX H100").click();
+    await page.mouse.move(600, 740);
+    await sleep(400);
+    await shot("hosts");
     for (const n of ["University Lab Server", "Cloud Development Machine"]) {
       await a.nav("Hosts");
-      await a.button(`Connect to ${n}`).click();
+      await a.name(n).click();
+      await a.button("Connect").click();
       await a.button("Trust and connect").waitFor();
-      if (n === "University Lab Server") await shot("connecting");
+      if (n === "University Lab Server") {
+        await sleep(600);
+        await shot("connecting");
+      }
       await a.button("Trust and connect").click();
       await a.state("Connected");
     }
@@ -74,16 +83,23 @@ await Promise.all(
     await sleep(600);
     await a.type("printf 'epoch 12  loss 0.0418  acc 0.9871\\nepoch 13  loss 0.0397  acc 0.9880\\n\\033[32mcheckpoint saved\\033[0m\\n'");
     await a.sees("checkpoint saved");
-    await a.button("Files", page.locator(".status")).click();
+    await a.nav("Hosts");
+    await sleep(400);
+    await shot("hosts-live");
+    await page.getByRole("tab", { name: /Cloud/ }).click();
+    const foot = page.locator(".sessions .foot");
+    await a.button("Files", foot).click();
     await page.locator(".file", { hasText: "thesis" }).dblclick();
     await page.locator(".file", { hasText: "train.py" }).click();
     await shot("files");
-    await a.button("Files", page.locator(".status")).click();
-    await a.button("Server", page.locator(".status")).click();
-    await page.locator(".server .history-line").waitFor({ timeout: 15000 });
-    await sleep(9000);
-    await shot("server");
-    await a.button("Server", page.locator(".status")).click();
+    await a.button("Files", foot).click();
+    if (!process.argv.includes("--quick")) {
+      await a.button("Status", foot).click();
+      await page.locator(".server .history-line").waitFor({ timeout: 15000 });
+      await sleep(9000);
+      await shot("server");
+      await a.button("Status", foot).click();
+    }
     await page.evaluate(async () => {
       const { engine } = window;
       const { hosts } = await engine("snapshot");
@@ -97,38 +113,42 @@ await Promise.all(
     await sleep(2100);
     await page.evaluate(() => dispatchEvent(new Event("focus")));
     await a.nav("Ports");
-    await page.locator(".port", { hasText: "Notebook" }).getByRole("switch").click();
-    await page.locator(".port-state", { hasText: /^Open$/ }).waitFor();
+    await a.name("Notebook").click();
+    await a.button("Open port").click();
+    await a.button("Close port").waitFor();
+    await sleep(700);
     await shot("ports");
     await a.nav("Commands");
-    await page.locator(".commands li", { hasText: "Free GPUs" }).getByRole("button", { name: "Run on hosts" }).click();
+    await a.button("Run on hosts", page.locator(".panel")).click();
     for (const n of ["University Lab Server", "Cloud Development Machine"]) await page.getByRole("checkbox", { name: new RegExp(`^${n}`) }).check();
     await a.button("Run on 2 hosts").click();
     await page.getByText(/^Finished on 2 hosts/).waitFor();
     await page.locator(".result button").first().click();
     await shot("commands");
-    await a.nav("Overview");
-    await page.mouse.move(700, 700);
-    await sleep(1500);
-    await shot("overview");
     await a.nav("Hosts");
-    await shot("hosts");
-    await a.button("More for DGX H100").click();
+    await a.name("DGX H100").click({ button: "right" });
     await shot("menu");
-    await page.keyboard.press("Escape");
-    await a.button("Edit DGX B200").click();
+    await page.getByRole("menuitem", { name: "Edit" }).click();
+    await sleep(400);
     await shot("sheet");
     await page.keyboard.press("Escape");
-    await a.nav("SSH keys");
-    await page.locator(".key-list button", { hasText: "Lab H100" }).click();
+    await a.nav("Keys");
+    await a.name("Lab H100").click();
     await shot("keys");
     await a.nav("Settings");
     await shot("settings");
+    await a.name("Terminal").click();
+    await shot("settings-terminal");
+    await a.nav("Hosts");
+    await page.keyboard.press("Meta+k");
+    await page.keyboard.type("cloud");
+    await sleep(250);
+    await shot("palette");
+    await page.keyboard.press("Escape");
     await page.setViewportSize({ width: 820, height: 560 });
     await a.nav("Hosts");
+    await sleep(300);
     await shot("hosts-small");
-    await a.nav("Overview");
-    await shot("overview-small");
   }),
 );
 await browser.close();

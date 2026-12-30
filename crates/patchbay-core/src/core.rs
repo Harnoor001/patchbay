@@ -990,11 +990,10 @@ impl Core {
             (Purpose::Stats, Some(ch)) => stats::run(&conn, ch, stop, sink, ready).await,
             (purpose, Some(ch)) => {
                 let advanced = &plan.profile.advanced;
-                if advanced.forward_agent && matches!(purpose, Purpose::Shell) {
-                    if let Some(socket) = &self.agent.socket {
+                if advanced.forward_agent && matches!(purpose, Purpose::Shell)
+                    && let Some(socket) = &self.agent.socket {
                         conn.offer_agent(socket.clone());
                     }
-                }
                 if advanced.forward_x11 && matches!(purpose, Purpose::Shell) {
                     match self.platform.display() {
                         Some(d) => conn.offer_display(d),
@@ -1131,12 +1130,11 @@ impl Core {
         };
         self.check_references(&host)?;
         let mut hops = self.route(&host, &profile, req.password)?;
-        if let Some(target) = hops.last_mut() {
-            if !has_saved {
+        if let Some(target) = hops.last_mut()
+            && !has_saved {
                 // Offering to remember a password makes no sense before the host exists.
                 target.saved_as = None;
             }
-        }
         let (controls, _input) = self.register(&req.session_id, 80, 24)?;
         let ui = Ui::new(sink, self.prompts.clone(), controls.cancel.clone());
         let result = tokio::select! {

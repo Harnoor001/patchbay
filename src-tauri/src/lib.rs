@@ -82,24 +82,16 @@ fn show(app: &AppHandle) {
     }
 }
 
-/// `--case` in app.css, behind the page, so opening and resizing never flash white.
-fn case_colour(finish: &str, dark: bool) -> (u8, u8, u8) {
-    match (finish, dark) {
-        ("oxblood", false) => (241, 195, 204),
-        ("oxblood", true) => (28, 6, 9),
-        ("evergreen", false) => (192, 216, 198),
-        ("evergreen", true) => (3, 18, 11),
-        ("graphite", false) => (208, 209, 211),
-        ("graphite", true) => (14, 14, 15),
-        (_, false) => (185, 211, 246),
-        (_, true) => (6, 13, 32),
-    }
+/// `--bg` in app.css, behind the page, so opening and resizing never flash another colour.
+const fn ground(dark: bool) -> Color {
+    let v = if dark { 15 } else { 255 };
+    Color(v, v, v, 255)
 }
 
 fn open_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
         .title("Patchbay")
-        .inner_size(1180.0, 760.0)
+        .inner_size(1240.0, 780.0)
         .min_inner_size(820.0, 520.0)
         .visible(false)
         // Nothing in the app is a web page, so nothing may navigate to one.
@@ -113,10 +105,9 @@ fn open_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .hidden_title(true)
         .traffic_light_position(tauri::LogicalPosition::new(19.0, 26.0));
     let window = builder.build()?;
-    let (theme, finish) = app.state::<Core>().store.read(|db| (db.settings.theme.clone(), db.settings.finish.clone()));
+    let theme = app.state::<Arc<Core>>().store.read(|db| db.settings.theme.clone());
     let dark = theme == "dark" || (theme != "light" && window.theme()? == Theme::Dark);
-    let (r, g, b) = case_colour(&finish, dark);
-    window.set_background_color(Some(Color(r, g, b, 255)))?;
+    window.set_background_color(Some(ground(dark)))?;
     Ok(window)
 }
 

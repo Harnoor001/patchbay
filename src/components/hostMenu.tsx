@@ -3,7 +3,7 @@ import { hostsUsing } from "../lib/hosts";
 import { attempt, get, refresh, set, toast } from "../lib/store";
 import type { Host, Key } from "../lib/types";
 import { connectHost, openFor } from "../terminal/sessions";
-import { Jack } from "./Jack";
+import { Cursor } from "./Cursor";
 import { ask } from "./Overlays";
 import type { MenuItem } from "./ui";
 
@@ -11,7 +11,7 @@ export async function patchHost(id: string, change: Record<string, unknown>) {
   if ((await attempt(ipc.call("patch_host", { id, ...change }))).ok) await refresh();
 }
 
-/** Plugs a key into a host, with a way back. */
+/** Gives a host another key, with a way back. */
 export async function assignKey(host: Host, key: Key, profileId = host.defaultProfileId) {
   const p = host.profiles.find((x) => x.id === profileId);
   if (!p || (p.auth === "key" && p.keyId === key.id)) return;
@@ -34,21 +34,14 @@ export function keyMenu(host: Host, profileId = host.defaultProfileId): MenuItem
     ...get()
       .snap!.keys.filter((k) => !k.hidden)
       .map((k): MenuItem => ({
-        label: k.name, mark: <Jack cord={k.cord} state="plug" size={16} />, checked: p.auth === "key" && p.keyId === k.id, run: () => void assignKey(host, k, profileId),
+        label: k.name, mark: <Cursor cord={k.cord} state="live" />, checked: p.auth === "key" && p.keyId === k.id, run: () => void assignKey(host, k, profileId),
       })),
     "line",
     { label: "Change sign-in method\u2026", icon: "edit", run: () => set({ sheet: { host, profileId } }) },
   ];
 }
 
-/** A key was dropped on a host. Is it on the server already, or does it still have to go there? */
-export const dropMenu = (host: Host, key: Key): MenuItem[] => [
-  { heading: `${key.name} for ${host.name}` },
-  { label: "Use it", note: "Already on the server", icon: "check", run: () => void assignKey(host, key) },
-  { label: "Put it on the server, then use it", icon: "upload", run: () => set({ installing: { hostId: host.id, profileId: host.defaultProfileId, keyId: key.id } }) },
-];
-
-/** The hosts a key can be plugged into, for people who would rather not drag. */
+/** The hosts a key can be given to. */
 export function plugMenu(key: Key): MenuItem[] {
   const used = new Set(hostsUsing(key.id, get().snap!.hosts).map((x) => x.host.id));
   const hosts = get().snap!.hosts;
@@ -123,10 +116,9 @@ export function hostMenu(h: Host): MenuItem[] {
     },
   });
   items.push({ label: h.pinned ? "Unpin" : "Pin to the top", icon: h.pinned ? "unpin" : "pin", run: () => void patchHost(h.id, { pinned: !h.pinned }) });
-  if (workspaces.length) {
-    items.push("line", { heading: "Workspace" });
-    for (const w of workspaces) items.push({ label: w.name, checked: h.workspaceId === w.id, icon: "folder", run: () => void patchHost(h.id, { workspaceId: h.workspaceId === w.id ? null : w.id }) });
-  }
+  items.push("line", { heading: "Workspace" });
+  for (const w of workspaces) items.push({ label: w.name, checked: h.workspaceId === w.id, icon: "folder", run: () => void patchHost(h.id, { workspaceId: h.workspaceId === w.id ? null : w.id }) });
+  items.push({ label: "New workspace\u2026", icon: "folderPlus", run: () => set({ naming: { hostId: h.id } }) });
   items.push("line", { label: "Delete\u2026", icon: "trash", danger: true, run: () => deleteHost(h) });
   return items;
 }

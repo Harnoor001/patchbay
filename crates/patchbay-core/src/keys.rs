@@ -366,7 +366,7 @@ pub fn view(r: &KeyRecord, agent: &HashSet<String>) -> KeyView {
         public_path,
         algorithm,
         bits,
-        comment: public.or(known).map(|k| validate::printable(&k.comment().to_string(), 200)).unwrap_or_default(),
+        comment: public.or(known).map(|k| validate::printable(k.comment().as_ref(), 200)).unwrap_or_default(),
         encrypted: private.as_ref().is_some_and(|p| p.encrypted),
         format: private.as_ref().map(|p| p.format.to_string()),
         hardware: private.as_ref().is_some_and(|p| p.hardware),
@@ -555,7 +555,7 @@ pub fn inspect_import(path: &Path, records: &[KeyRecord], ssh_dir: &Path) -> Res
         algorithm,
         bits,
         fingerprint: print,
-        comment: public.map(|k| validate::printable(&k.comment().to_string(), 200)).unwrap_or_default(),
+        comment: public.map(|k| validate::printable(k.comment().as_ref(), 200)).unwrap_or_default(),
         already_known: known.map(|r| r.id.clone()),
         in_ssh_dir: path.parent().is_some_and(|p| p == ssh_dir),
     })

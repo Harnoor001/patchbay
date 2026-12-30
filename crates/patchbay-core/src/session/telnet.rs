@@ -194,7 +194,7 @@ impl Telnet {
         for c in String::from_utf8_lossy(bytes).chars() {
             match c {
                 '\r' | '\n' => {
-                    send.extend(self.line.drain(..).collect::<String>().bytes());
+                    send.extend(std::mem::take(&mut self.line).bytes());
                     send.extend(b"\r\n");
                     show.extend(b"\r\n");
                 }

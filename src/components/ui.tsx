@@ -49,6 +49,8 @@ export function Menu({ at, items, onClose, label }: { at: MenuAt; items: MenuIte
   const back = useRef(document.activeElement as HTMLElement | null);
 
   useLayoutEffect(() => {
+    // Messages and dialogs are in the top layer of the page, so a menu has to be there as well.
+    ref.current!.showPopover?.();
     const { offsetWidth: w, offsetHeight: h } = ref.current!;
     setPos({
       left: Math.max(8, Math.min(at.right ? at.x - w : at.x, innerWidth - w - 8)),
@@ -91,7 +93,7 @@ export function Menu({ at, items, onClose, label }: { at: MenuAt; items: MenuIte
   // Inside an open <dialog> the menu must live in the dialog, or it would be underneath it.
   const home = document.querySelector("dialog[open]:last-of-type") ?? document.body;
   return createPortal(
-    <div ref={ref} className="menu" role="menu" aria-label={label} style={pos} onKeyDown={keys} onContextMenu={(e) => e.preventDefault()}>
+    <div ref={ref} className="menu" role="menu" popover="manual" aria-label={label} style={pos} onKeyDown={keys} onContextMenu={(e) => e.preventDefault()}>
       {items.map((it, i) =>
         it === "line" ? (
           <hr key={i} />
@@ -290,7 +292,7 @@ export function SecretInput({ id, value, onChange, placeholder, autoFocus, descr
 }
 
 /** Confirms a copy where the eye already is: on the button that was pressed. */
-export function CopyButton({ copy, children, tone, icon = "copy", small }: { copy: () => Promise<boolean>; children: ReactNode; tone?: ButtonProps["tone"]; icon?: IconName; small?: boolean }) {
+export function CopyButton({ copy, children, tone, icon = "copy", small }: { copy: () => Promise<boolean>; children: ReactNode; tone?: ButtonProps["tone"]; icon?: IconName | null; small?: boolean }) {
   const [done, setDone] = useState(false);
   const timer = useRef(0);
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -298,7 +300,7 @@ export function CopyButton({ copy, children, tone, icon = "copy", small }: { cop
     <Button
       tone={tone}
       small={small}
-      icon={done ? "check" : icon}
+      icon={icon ? (done ? "check" : icon) : undefined}
       onClick={async () => {
         if (!(await copy())) return;
         setDone(true);

@@ -95,11 +95,8 @@ export interface TerminalSettings {
   optionAsMeta: boolean;
 }
 
-export type Finish = "ultramarine" | "oxblood" | "evergreen" | "graphite";
-
 export interface Settings {
   theme: "system" | "light" | "dark";
-  finish: Finish;
   interfaceSize: number;
   terminal: TerminalSettings;
   confirmClose: boolean;

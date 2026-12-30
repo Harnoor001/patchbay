@@ -3,10 +3,10 @@
 # once built. Set KEYCHAIN=1 to include the test that writes to the real login keychain.
 set -uo pipefail
 cd "$(dirname "$0")/.."
-cargo test -q -p patchbay-core --no-run || exit 1
+BUILT="$(cargo test -p patchbay-core --no-run 2>&1)" || { echo "$BUILT"; exit 1; }
 OUT="$(mktemp -d)"; trap 'rm -rf "$OUT"' EXIT
 one() {
-  local bin; bin="$(ls -t "$PWD"/target/debug/deps/"$1"-* | grep -v '\.d$' | head -1)"
+  local bin; bin="$PWD/$(sed -n "s|.*(\(target/.*/$1-[0-9a-f]*\)).*|\1|p" <<< "$BUILT" | head -1)"
   (cd crates/patchbay-core && "$bin" "${@:2}") > "$OUT/$1" 2>&1 || touch "$OUT/failed"
 }
 one patchbay_core & one keys & one config_import &

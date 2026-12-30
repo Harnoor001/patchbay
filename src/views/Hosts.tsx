@@ -1,44 +1,74 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import type { CursorState } from "../components/Cursor";
 import { Icon } from "../components/Icon";
-import { Jack } from "../components/Jack";
-import { hostMenu, keyMenu, patchHost } from "../components/hostMenu";
 import { ask } from "../components/Overlays";
-import { Button, Dialog, IconButton, Menu, type MenuAt, MenuButton, type MenuItem, cx } from "../components/ui";
-import { ago, list, plural } from "../lib/format";
-import { AUTH_LABEL, type Filters, NO_FILTERS, STATUS_LABEL, type Status, address, allTags, byUse, defaultProfile, filterHosts, statusOf } from "../lib/hosts";
+import { Acts, Address, Fact, Facts, type Name, Page } from "../components/Page";
+import { hostMenu, keyMenu } from "../components/hostMenu";
+import { Button, Dialog, Menu, type MenuAt, MenuButton, type MenuItem, cx } from "../components/ui";
+import { ago, duration, list, plural } from "../lib/format";
+import { leave } from "../lib/glide";
+import { AUTH_LABEL, type Filters, NO_FILTERS, STATUS_LABEL, type Status, address, allTags, byUse, defaultProfile, filterHosts, hostsUsing, rank, statusOf } from "../lib/hosts";
 import { ipc } from "../lib/ipc";
-import { attempt, liveHosts, refresh, set, useStore } from "../lib/store";
-import type { AuthMethod, Host, Probe, Workspace } from "../lib/types";
-import { connectHost } from "../terminal/sessions";
+import { advice } from "../lib/keyAdvice";
+import { attempt, choose, liveHosts, refresh, set, tidy, useStore } from "../lib/store";
+import type { AuthMethod, Host, Key, Probe, Workspace } from "../lib/types";
+import { connectHost, openFor, tailOf } from "../terminal/sessions";
+import { keyType } from "./Keys";
+
+const SHAPE: Record<Status, CursorState> = { connected: "live", connecting: "busy", failed: "failed", idle: "idle", never: "idle" };
 
 export function Hosts() {
   const snap = useStore((s) => s.snap)!;
   const tabs = useStore((s) => s.tabs);
+  const probes = useStore((s) => s.probes);
+  const picked = useStore((s) => s.chosen.hosts);
+  const naming = useStore((s) => s.naming);
   const [f, setF] = useState<Filters>(NO_FILTERS);
-  const [naming, setNaming] = useState<Workspace | "new" | null>(null);
   const [checking, setChecking] = useState(false);
-  const search = useRef<HTMLInputElement>(null);
+  const [menu, setMenu] = useState<(MenuAt & { id: string }) | null>(null);
   const live = useMemo(() => liveHosts(tabs), [tabs]);
-  const tags = useMemo(() => allTags(snap.hosts), [snap.hosts]);
   const shown = useMemo(() => filterHosts(snap.hosts, f, snap.keys, snap.workspaces, live), [snap, f, live]);
-  const filtering = f.text || f.tags.length || f.auth || f.status;
+  const filtering = !!(f.text || f.tags.length || f.auth || f.status);
+  const best = useMemo(() => [...shown].sort((a, b) => rank(b.name, f.text) - rank(a.name, f.text) || byUse(a, b))[0], [shown, f.text]);
+  const current = shown.find((h) => h.id === picked) ?? best;
 
-  useEffect(() => {
-    const find = (e: KeyboardEvent) => {
-      if (((e.metaKey || e.ctrlKey) && e.key === "f") || (e.key === "/" && !(e.target as HTMLElement).closest("input, textarea, select, dialog"))) {
-        e.preventDefault();
-        search.current?.focus();
-        search.current?.select();
-      }
+  const change = (c: Partial<Filters>) => {
+    setF((x) => ({ ...x, ...c }));
+    set((s) => ({ chosen: { ...s.chosen, hosts: undefined } }));
+  };
+  const open = (id: string) => {
+    leave(document.querySelector(`#name-${id} .name-word`));
+    void connectHost(id);
+  };
+
+  const row = (h: Host): Name => {
+    const p = defaultProfile(h);
+    const status = statusOf(h, live);
+    const { key, name, missing } = signIn(h, snap.keys);
+    const probe = probes[h.id];
+    const waits = tabs.some((t) => t.hostId === h.id && t.prompts.length > 0);
+    return {
+      id: h.id,
+      name: h.name,
+      cord: key?.cord,
+      state: SHAPE[status],
+      says: `${name}, ${STATUS_LABEL[status]}`,
+      note: <span className={cx(missing && "bad")}>{name}</span>,
+      more: waits ? <strong>Needs you</strong> : status === "failed" ? <span className="bad">Did not connect</span> : probe ? <Reach p={probe} behind={p.jumps.length > 0} /> : address(p),
     };
-    addEventListener("keydown", find);
-    return () => removeEventListener("keydown", find);
-  }, []);
-
+  };
   const groups = [
     ...snap.workspaces.map((w) => ({ w: w as Workspace | null, hosts: shown.filter((h) => h.workspaceId === w.id) })),
     { w: null, hosts: shown.filter((h) => !h.workspaceId) },
-  ].filter((g) => g.hosts.length || (g.w && !filtering));
+  ]
+    .filter((g) => g.hosts.length || (g.w && !filtering))
+    .map(({ w, hosts }) => ({
+      id: w?.id ?? "none",
+      says: w?.name ?? (snap.workspaces.length ? "No workspace" : "Hosts"),
+      label: w && <MenuButton label={`Options for ${w.name}`} items={() => workspaceMenu(w)}>{w.name}</MenuButton>,
+      names: [...hosts].sort(byUse).map(row),
+      empty: "Empty. Move a host here from its menu.",
+    }));
 
   const check = async () => {
     setChecking(true);
@@ -46,183 +76,216 @@ export function Hosts() {
     set((s) => ({ probes: { ...s.probes, ...Object.fromEntries(ids.map((id) => [id, "checking" as const])) } }));
     const r = await attempt(ipc.call<Probe[]>("probe_hosts", { ids }));
     set((s) => {
-      const probes = { ...s.probes };
-      for (const id of ids) delete probes[id];
-      if (r.ok) for (const p of r.value) probes[p.hostId] = p;
-      return { probes };
+      const next = { ...s.probes };
+      for (const id of ids) delete next[id];
+      if (r.ok) for (const p of r.value) next[p.hostId] = p;
+      return { probes: next };
     });
     setChecking(false);
   };
 
-  return (
-    <div className="page">
-      <header className="page-head" data-tauri-drag-region="deep">
-        <h1>Hosts</h1>
-        <div className="row">
-          <Button icon="folderPlus" onClick={() => setNaming("new")}>New workspace</Button>
-          <Button tone="primary" icon="plus" onClick={() => set({ sheet: { host: null } })}>New host</Button>
-        </div>
-      </header>
-      {snap.hosts.length > 0 && (
-        <div className="toolbar">
-          <div className="search">
-            <Icon name="search" />
-            <input
-              ref={search}
-              type="search"
-              placeholder="Search hosts, tags and notes"
-              aria-label="Search hosts"
-              value={f.text}
-              onChange={(e) => setF({ ...f, text: e.target.value })}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && shown[0]) void connectHost(shown[0].id);
-                if (e.key === "Escape") setF({ ...f, text: "" });
-              }}
-            />
-          </div>
-          <Filter label="Tag" value={f.tags.join(", ")} disabled={!tags.length} items={tags.map((t) => ({ label: t, checked: f.tags.includes(t), run: () => setF({ ...f, tags: f.tags.includes(t) ? f.tags.filter((x) => x !== t) : [...f.tags, t] }) }))} />
-          <Filter label="Sign-in" value={f.auth && AUTH_LABEL[f.auth]} items={(Object.keys(AUTH_LABEL) as AuthMethod[]).map((a) => ({ label: AUTH_LABEL[a], checked: f.auth === a, run: () => setF({ ...f, auth: f.auth === a ? null : a }) }))} />
-          <Filter label="Status" value={f.status && STATUS_LABEL[f.status]} items={(Object.keys(STATUS_LABEL) as Status[]).map((s) => ({ label: STATUS_LABEL[s], checked: f.status === s, run: () => setF({ ...f, status: f.status === s ? null : s }) }))} />
-          {filtering ? <button type="button" className="link" onClick={() => setF(NO_FILTERS)}>Clear</button> : null}
-          <span className="grow" />
-          <Button tone="ghost" icon="probe" busy={checking} onClick={check}>Check reachability</Button>
-        </div>
-      )}
+  const toggle = <T,>(all: T[], x: T) => (all.includes(x) ? all.filter((y) => y !== x) : [...all, x]);
+  const tags = allTags(snap.hosts);
+  const filters = (): MenuItem[] => [
+    ...(tags.length ? [{ heading: "Tag" }, ...tags.map((t): MenuItem => ({ label: t, checked: f.tags.includes(t), run: () => change({ tags: toggle(f.tags, t) }) })), "line" as const] : []),
+    { heading: "Sign-in" },
+    ...(Object.keys(AUTH_LABEL) as AuthMethod[]).map((a): MenuItem => ({ label: AUTH_LABEL[a], checked: f.auth === a, run: () => change({ auth: f.auth === a ? null : a }) })),
+    "line",
+    { heading: "Status" },
+    ...(Object.keys(STATUS_LABEL) as Status[]).map((s): MenuItem => ({ label: STATUS_LABEL[s], checked: f.status === s, run: () => change({ status: f.status === s ? null : s }) })),
+  ];
+  const active = [...f.tags, f.auth && AUTH_LABEL[f.auth], f.status && STATUS_LABEL[f.status]].filter(Boolean).join(", ");
 
-      {!snap.hosts.length ? (
-        <div className="empty">
-          <h2>No hosts yet</h2>
-          <p>Add a server by its address, or paste an ssh command you already use into the address field.</p>
-          <Button tone="primary" icon="plus" onClick={() => set({ sheet: { host: null } })}>New host</Button>
-        </div>
-      ) : !shown.length ? (
-        <div className="empty">
-          <h2>No host matches</h2>
-          <p>Try fewer words, or clear the filters.</p>
-          <Button onClick={() => setF(NO_FILTERS)}>Clear search and filters</Button>
-        </div>
-      ) : (
-        groups.map((g) => (
-          <section key={g.w?.id ?? "none"} className="group">
-            {(snap.workspaces.length > 0) && (
-              <header>
-                <h2>{g.w?.name ?? "No workspace"}</h2>
-                <span className="muted">{g.hosts.length}</span>
-                {g.w && (
-                  <MenuButton
-                    className="icon-btn"
-                    label={`Options for ${g.w.name}`}
-                    items={() => [
-                      { label: "Rename\u2026", icon: "edit", run: () => setNaming(g.w) },
-                      {
-                        label: "Delete workspace\u2026", icon: "trash", danger: true,
-                        run: () =>
-                          ask({
-                            title: `Delete the workspace ${g.w!.name}?`,
-                            body: <p>Its hosts are kept and moved out of the workspace.</p>,
-                            action: "Delete workspace",
-                            danger: true,
-                            run: async () => {
-                              if ((await attempt(ipc.call("delete_workspace", { id: g.w!.id }))).ok) await refresh();
-                            },
-                          }),
-                      },
-                    ]}
-                  />
-                )}
-              </header>
+  return (
+    <>
+      <Page
+        label="Hosts"
+        groups={groups}
+        rows={snap.hosts.length}
+        every={snap.hosts.map((x) => x.name)}
+        picked={picked === current?.id}
+        chosen={current?.id}
+        onChoose={(id) => choose("hosts", id)}
+        onOpen={open}
+        onMenu={(id, at) => setMenu({ ...at, id })}
+        find={snap.hosts.length ? { value: f.text, set: (text) => change({ text }), placeholder: "Type to find a host" } : undefined}
+        notices={<Notices />}
+        panel={current && <Details key={current.id} h={current} status={statusOf(current, live)} onOpen={() => open(current.id)} />}
+        empty={
+          !snap.hosts.length ? (
+            <div className="nothing">
+              <h1>No hosts yet</h1>
+              <p>Add a server by its address, or paste an ssh command you already use into the address field. Your keys stay on this Mac.</p>
+              <div className="row">
+                <Button tone="primary" onClick={() => set({ sheet: { host: null } })}>New host</Button>
+                {!snap.keys.length && <Button onClick={() => set({ view: "keys", keyDialog: "generate" })}>Generate a key</Button>}
+              </div>
+            </div>
+          ) : !shown.length ? (
+            <div className="nothing">
+              <h1>No host matches</h1>
+              <p>Try fewer letters, or clear the filter.</p>
+              <div className="row"><Button onClick={() => setF(NO_FILTERS)}>Clear search and filter</Button></div>
+            </div>
+          ) : undefined
+        }
+        foot={
+          <>
+            {snap.hosts.length > 0 && (
+              <>
+                {filtering && <button type="button" onClick={() => setF(NO_FILTERS)}>Clear</button>}
+                <MenuButton className={cx(active && "on")} label={active ? `Filter: ${active}` : "Filter"} items={filters}>{active || "Filter"}</MenuButton>
+                <button type="button" disabled={checking} onClick={() => void check()}>{checking && <span className="spinner" aria-hidden />}Check reachability</button>
+              </>
             )}
-            {g.hosts.length ? (
-              <ul className="hosts">{[...g.hosts].sort(byUse).map((h) => <Row key={h.id} h={h} status={statusOf(h, live)} />)}</ul>
-            ) : (
-              <p className="muted group-empty">Empty. Move a host here from its menu.</p>
-            )}
-          </section>
-        ))
-      )}
-      {naming && <WorkspaceName w={naming === "new" ? null : naming} onClose={() => setNaming(null)} />}
-    </div>
+            <button type="button" className="strong" onClick={() => set({ sheet: { host: null } })}>New host</button>
+          </>
+        }
+      />
+      {menu && <Menu at={menu} items={hostMenu(snap.hosts.find((h) => h.id === menu.id)!)} label="Options" onClose={() => setMenu(null)} />}
+      {naming && <WorkspaceName {...naming} onClose={() => set({ naming: null })} />}
+    </>
   );
 }
 
-function Filter({ label, value, items, disabled }: { label: string; value: string | null; items: MenuItem[]; disabled?: boolean }) {
-  return (
-    <MenuButton className={cx("filter", value && "on")} label={value ? `${label}: ${value}` : `Filter by ${label.toLowerCase()}`} items={() => items} disabled={disabled}>
-      {value ? <><span className="muted">{label}</span> {value}</> : label}
-      <Icon name="down" size={13} />
-    </MenuButton>
-  );
-}
-
-function Reach({ id, behind }: { id: string; behind: boolean }) {
-  const p = useStore((s) => s.probes[id]);
-  if (!p) return null;
-  if (p === "checking") return <span className="reach">Checking</span>;
-  if (behind) return <span className="reach" title={p.message ?? undefined}>Behind a jump host</span>;
-  return (
-    <span className={cx("reach", !p.reachable && "warn")} title={p.message ?? undefined}>
-      {p.reachable ? `Answers in ${p.millis || "under 1"} ms` : "No answer"}
-    </span>
-  );
-}
-
-function Row({ h, status }: { h: Host; status: Status }) {
-  const { keys, hosts } = useStore((s) => s.snap)!;
-  const [menu, setMenu] = useState<MenuAt | null>(null);
+/** How a host is signed in to by default. */
+function signIn(h: Host, keys: Key[]) {
   const p = defaultProfile(h);
   const key = p.auth === "key" ? keys.find((k) => k.id === p.keyId) : undefined;
-  const missing = key && !key.hasPrivate && !key.inAgent;
+  const missing = p.auth === "key" && (!key || (!key.hasPrivate && !key.inAgent));
+  return { key, missing, name: p.auth !== "key" ? AUTH_LABEL[p.auth] : (key?.name ?? "No key chosen") };
+}
+
+function Reach({ p, behind }: { p: Probe | "checking"; behind: boolean }) {
+  if (p === "checking") return <>Checking</>;
+  if (behind) return <span title={p.message ?? undefined}>Behind a jump host</span>;
+  return <span className={cx(!p.reachable && "bad")} title={p.message ?? undefined}>{p.reachable ? `Answers in ${p.millis || "under 1"} ms` : "No answer"}</span>;
+}
+
+function Details({ h, status, onOpen }: { h: Host; status: Status; onOpen: () => void }) {
+  const { keys, hosts, history } = useStore((s) => s.snap)!;
+  const probe = useStore((s) => s.probes[h.id]);
+  const since = useStore((s) => s.tabs.find((t) => t.hostId === h.id && t.state === "connected")?.since);
+  const p = defaultProfile(h);
+  const { key, name, missing } = signIn(h, keys);
   const on = status === "connected" || status === "connecting";
+  const past = history.filter((e) => e.hostId === h.id && e.endedAt !== null).slice(0, 4);
+  const failed = status === "failed" && h.lastResult;
   return (
-    <li
-      className={`host is-${status}`}
-      onContextMenu={(e) => {
-        e.preventDefault();
-        setMenu({ x: e.clientX, y: e.clientY });
-      }}
-    >
-      <button type="button" className="host-open" onClick={() => void connectHost(h.id)} aria-label={`${on ? "Show" : "Connect to"} ${h.name}`}>
-        <Jack cord={key?.cord} state={status === "connected" ? "live" : status === "connecting" ? "busy" : status === "failed" ? "failed" : "idle"} />
-        <span className="host-name">
-          <strong>{h.name}</strong>
-          {h.description && <small>{h.description}</small>}
-        </span>
-        <span className="host-address">
-          <code>{address(p)}</code>
+    <>
+      <Acts>
+        <Button tone="primary" onClick={onOpen}>{on ? "Show" : "Connect"}</Button>
+        <Button onClick={() => openFor(h.id, "files")}>Files</Button>
+        <Button onClick={() => openFor(h.id, "server")}>Status</Button>
+        <MenuButton className="btn btn-plain" label={`More for ${h.name}`} right items={() => hostMenu(h)}>More</MenuButton>
+      </Acts>
+      {failed && (
+        <div className="failure" role="status">
+          <h3>{failed.message ?? "It did not connect"}</h3>
+          <p>{ago(failed.at)}</p>
+        </div>
+      )}
+      <Facts>
+        {h.description && <Fact name="About">{h.description}</Fact>}
+        <Fact name="Address">
+          <Address>{address(p)}</Address>
           {p.jumps.length > 0 && <small>Through {list(p.jumps.map((j) => (j.kind === "host" ? (hosts.find((x) => x.id === j.hostId)?.name ?? "a deleted host") : j.hostname)))}</small>}
-          {h.profiles.length > 1 && <small>{p.name}, {plural(h.profiles.length - 1, "other profile")}</small>}
-        </span>
-        <span className="host-last" title={h.lastResult?.message ?? undefined}>
-          {status === "connected" ? "Connected" : status === "connecting" ? "Connecting" : status === "failed" ? <span className="bad">Failed {ago(h.lastResult!.at).replace(/^(Just|Yesterday)/, (w) => w.toLowerCase())}</span> : ago(h.lastConnectedAt)}
-          <Reach id={h.id} behind={p.jumps.length > 0} />
-        </span>
-        <span className="host-go">{on ? "Show" : "Connect"}</span>
-      </button>
-      <span className="host-key">
-        <MenuButton className={cx("key-chip", missing && "warn")} label={`Sign-in for ${h.name}`} items={() => keyMenu(h)}>
-          {missing && <Icon name="warn" size={13} />}
-          {p.auth === "key" ? (key?.name ?? "No key") : AUTH_LABEL[p.auth]}
-          <Icon name="down" size={12} />
-        </MenuButton>
-      </span>
-      <span className="host-tags">{h.tags.map((t) => <span key={t} className="tag">{t}</span>)}</span>
-      <span className="host-tools">
-        <IconButton icon="pin" label={h.pinned ? `Unpin ${h.name}` : `Pin ${h.name}`} className={cx(h.pinned && "on")} aria-pressed={h.pinned} onClick={() => void patchHost(h.id, { pinned: !h.pinned })} />
-        <IconButton icon="edit" label={`Edit ${h.name}`} onClick={() => set({ sheet: { host: h } })} />
-        <MenuButton className="icon-btn" label={`More for ${h.name}`} right items={() => hostMenu(h)} />
-      </span>
-      {menu && <Menu at={menu} items={hostMenu(h)} label={`Options for ${h.name}`} onClose={() => setMenu(null)} />}
-    </li>
+          {p.proxyCommand && <small>Through a proxy command</small>}
+        </Fact>
+        <Fact name={p.auth === "key" ? "Key" : "Sign-in"}>
+          <MenuButton className={cx("fact-btn", missing && "bad")} label={`Sign-in for ${h.name}`} items={() => keyMenu(h)}>
+            {name} <Icon name="down" size={13} />
+          </MenuButton>
+          {key && <small>{keyType(key)}, {tidy(key.privatePath ?? key.publicPath) || "in the SSH agent"}</small>}
+          {missing && key && <small className="bad">The private key is not on this Mac.</small>}
+        </Fact>
+        {h.profiles.length > 1 && (
+          <Fact name="Profile">
+            <MenuButton className="fact-btn" label={`Profiles of ${h.name}`} items={() => h.profiles.map((x): MenuItem => ({ label: x.name, note: address(x), run: () => void connectHost(h.id, { profileId: x.id }) }))}>
+              {p.name} <Icon name="down" size={13} />
+            </MenuButton>
+            <small>{plural(h.profiles.length - 1, "other profile")}</small>
+          </Fact>
+        )}
+        <Fact name="Last used">{since ? <Since at={since} /> : ago(h.lastConnectedAt)}</Fact>
+        {probe && <Fact name="Reachable"><Reach p={probe} behind={p.jumps.length > 0} /></Fact>}
+        {h.tags.length > 0 && <Fact name="Tags">{h.tags.join(", ")}</Fact>}
+        {h.notes && <Fact name="Notes"><span className="server-text">{h.notes}</span></Fact>}
+      </Facts>
+      {status === "connected" && <Peek hostId={h.id} name={h.name} onOpen={onOpen} />}
+      {past.length > 0 && (
+        <section>
+          <h2>Recent sessions</h2>
+          <ul className="recent">
+            {past.map((e) => (
+              <li key={e.id}>
+                <span>{ago(e.startedAt)}</span>
+                <span className={cx(!e.ok && "bad")} title={e.message ?? undefined}>{e.openedIn ? `In ${e.openedIn}` : !e.ok ? (e.message ?? "Failed") : duration(e.endedAt! - e.startedAt)}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </>
   );
 }
 
-function WorkspaceName({ w, onClose }: { w: Workspace | null; onClose: () => void }) {
+function Since({ at }: { at: number }) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, []);
+  return <>Now, for {duration(Date.now() - at)}</>;
+}
+
+/** The last lines of the terminal that is open there, as they arrive. */
+function Peek({ hostId, name, onOpen }: { hostId: string; name: string; onOpen: () => void }) {
+  const [text, setText] = useState(() => tailOf(hostId));
+  useEffect(() => {
+    let timer = 0;
+    const look = () => (timer ||= window.setTimeout(() => {
+      timer = 0;
+      setText(tailOf(hostId));
+    }, 90));
+    const heard = (e: Event) => (e as CustomEvent).detail === hostId && look();
+    addEventListener("patchbay:traffic", heard);
+    look();
+    return () => {
+      clearTimeout(timer);
+      removeEventListener("patchbay:traffic", heard);
+    };
+  }, [hostId]);
+  if (!text) return null;
+  return <button type="button" className="peek" aria-label={`Show the terminal on ${name}`} onClick={onOpen}><pre>{text}</pre></button>;
+}
+
+const workspaceMenu = (w: Workspace): MenuItem[] => [
+  { label: "Rename\u2026", icon: "edit", run: () => set({ naming: { w } }) },
+  {
+    label: "Delete workspace\u2026", icon: "trash", danger: true,
+    run: () =>
+      ask({
+        title: `Delete the workspace ${w.name}?`,
+        body: <p>Its hosts are kept and moved out of the workspace.</p>,
+        action: "Delete workspace",
+        danger: true,
+        run: async () => {
+          if ((await attempt(ipc.call("delete_workspace", { id: w.id }))).ok) await refresh();
+        },
+      }),
+  },
+];
+
+/** A name for a workspace, and the host that goes into a new one. */
+function WorkspaceName({ w, hostId, onClose }: { w?: Workspace; hostId?: string; onClose: () => void }) {
   const [name, setName] = useState(w?.name ?? "");
   const save = async () => {
-    if ((await attempt(ipc.call("save_workspace", { id: w?.id ?? "", name }))).ok) {
-      await refresh();
-      onClose();
-    }
+    const r = await attempt(ipc.call<Workspace>("save_workspace", { id: w?.id ?? "", name }));
+    if (!r.ok) return;
+    if (hostId) await attempt(ipc.call("patch_host", { id: hostId, workspaceId: r.value.id }));
+    await refresh();
+    onClose();
   };
   return (
     <Dialog
@@ -234,5 +297,47 @@ function WorkspaceName({ w, onClose }: { w: Workspace | null; onClose: () => voi
         <input className="input" autoFocus value={name} maxLength={60} placeholder="Research, Personal, Client work" aria-label="Workspace name" onChange={(e) => setName(e.target.value)} />
       </form>
     </Dialog>
+  );
+}
+
+/** What deserves a look, in one line each. */
+function Notices() {
+  const welcome = useStore((s) => s.welcome);
+  const config = useStore((s) => s.config);
+  const { keys: all, hosts, settings } = useStore((s) => s.snap)!;
+  const keys = all.filter((k) => !k.hidden);
+  const fresh = settings.watchSshConfig ? (config?.items.filter((i) => i.state === "new" || i.state === "changed") ?? []) : [];
+  const open = keys.filter((k) => k.tooOpen);
+  const weak = keys.filter((k) => advice(k)?.weak && hostsUsing(k.id, hosts).length);
+  if (!welcome && !fresh.length && !open.length && !weak.length) return null;
+  return (
+    <div className="notices">
+      {welcome && (
+        <div className="notice">
+          <p>Found {plural(welcome.keys, "key")} on this computer and brought in {plural(welcome.hosts, "host")} from ~/.ssh/config. Nothing in your .ssh folder was changed.</p>
+          <button type="button" className="link" onClick={() => set({ welcome: null })}>Dismiss</button>
+        </div>
+      )}
+      {fresh.length > 0 && (
+        <div className="notice">
+          <p>{plural(fresh.length, "entry", "entries")} in ~/.ssh/config {fresh.length === 1 ? "is" : "are"} new or changed.</p>
+          <button type="button" className="link" onClick={() => choose("settings", "config")}>Review</button>
+        </div>
+      )}
+      {open.length > 0 && (
+        <div className="notice notice-warn">
+          <Icon name="warn" />
+          <p>{open.length === 1 ? `The private key ${open[0].name} can be read by other accounts on this computer.` : `${open.length} private keys can be read by other accounts on this computer.`}</p>
+          <button type="button" className="link" onClick={() => choose("keys", open[0].id)}>Fix</button>
+        </div>
+      )}
+      {weak.map((k) => (
+        <div key={k.id} className="notice notice-warn">
+          <Icon name="warn" />
+          <p>{k.name}: {advice(k)!.long}</p>
+          <button type="button" className="link" onClick={() => set({ replacing: k.id })}>Replace</button>
+        </div>
+      ))}
+    </div>
   );
 }

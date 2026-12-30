@@ -1,16 +1,18 @@
 # Design
 
-A patchbay is the panel in a studio or telephone exchange where cords join one socket to another. Keys and servers have the same relationship, so the app is built like one: a lacquered case, a panel of metal sockets, and cables that hang between them.
+A terminal has one thing that is alive: its cursor. Patchbay is black, white and one cursor.
 
-- **A cable's colour means one thing: which key.** Eight cord colours, chosen per key, the same in every theme and finish. Red appears only for errors, amber only for warnings.
-- **Status is where the plug is.** In its socket: connected. Lying beside it: not connected. A turning arc: connecting. A cross: failed. The word is always there too.
-- **Light on a cable is real.** It runs from the server's end when that server sends something. Nothing glows for show.
-- **The finish is one hue.** `--h` and `--c` at the top of `src/styles/app.css` make every surface, line and shade of ink, in light and dark. Ultramarine, oxblood, evergreen and graphite are four pairs of numbers.
-- **The panel is the one bold thing.** It appears where a key meets a server: the overview, a key's own page, and while connecting. Lists stay rows on a plain sheet, so hosts line up and can be compared.
-- **Danger is slow.** Trusting a new server takes one press. Replacing a changed key takes two, and the default is to disconnect. Dropping a key on a host asks before anything changes on the server.
-- **Type**: National Park, drawn from the routed letters on park signs, which are cut the way a panel is engraved. Commit Mono for addresses, fingerprints, figures that change, and the terminal.
+- **The cursor is the only colour.** It stands after every name. Its colour is the key that opens that server: eight colours, chosen per key, in the same order in light and dark. Red appears only when something failed.
+- **Its shape is the state.** A line on the ground: not connected. A full block: connected. One that rises and falls: on its way. The word is always there too, for people who do not see colour or shape. The cursor inside the terminal has the same colour, so the key follows you in.
+- **Names are the interface.** They are set as large as the window allows and all at one size, because a list of five servers is something to read, not to scan with a magnifying glass. The size comes from the number of names and the longest of them.
+- **Every page is the same page.** Names on the left, what there is to know about the chosen one on the right, and what can be done in words along the bottom. Hosts, keys, ports, commands and settings differ only in what the names are.
+- **No boxes.** No cards, frames, shadows or gradients on a page. Space separates things. A thin line appears only where two lists meet.
+- **What is shown is real.** The lines beside a connected host are the last lines of its terminal, as they arrive.
+- **Danger is slow.** Trusting a new server takes one press. Replacing a changed key takes two, and the default is to disconnect.
+- **Type**: Mona Sans for everything that is said. Commit Mono for addresses, fingerprints, figures that change, and the terminal.
+- **Keyboard first.** Typing finds, the arrow keys choose, Return opens. No field has to be clicked before that works.
 - **Size**: the stylesheet is written in pixels and built in `rem`, so the text size setting scales the whole interface from one number. The terminal keeps its own size.
-- **Contrast**: words are at least 4.5:1 and cords at least 3:1. The interface tests measure this on every screen, in every finish, light and dark.
-- **Motion** follows an action or real traffic. Cables lag, swing and settle when an end moves. All of it stops when the system asks for less.
+- **Contrast**: words are at least 4.5:1 and cursors at least 3:1. The interface tests measure this on every page, light and dark.
+- **Motion** follows an action. When you connect, the name you clicked glides to where the connection is shown. Nothing moves by itself when the system asks for less motion.
 
-Terminal colours are in `src/terminal/themes.ts`, and the app icon is drawn by `scripts/icon.mjs`.
+The colours of the keys are in `src/lib/cords.ts`, the terminal's in `src/terminal/themes.ts`, and the app icon is drawn by `scripts/icon.mjs`.

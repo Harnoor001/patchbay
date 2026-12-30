@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { dismissToast, set, useStore } from "../lib/store";
 import { connectHost } from "../terminal/sessions";
 import { Icon } from "./Icon";
-import { Jack } from "./Jack";
+import { Cursor } from "./Cursor";
 import { type Confirmation, Confirm, Dialog, IconButton, cx } from "./ui";
 
 const useConfirm = create<{ c: Confirmation | null }>(() => ({ c: null }));
@@ -41,7 +41,7 @@ function PickKey() {
                 void connectHost(host.id, { keyId: k.id, another: true });
               }}
             >
-              <Jack cord={k.cord} state="plug" />
+              <Cursor cord={k.cord} state="live" />
               <span className="grow">
                 <strong>{k.name}</strong>
                 {k.description && <small>{k.description}</small>}

@@ -1,64 +1,76 @@
 import { useState } from "react";
 import { PromptCard } from "../components/Connecting";
 import { Icon } from "../components/Icon";
-import { Jack } from "../components/Jack";
+import { Cursor } from "../components/Cursor";
 import { ask } from "../components/Overlays";
-import { Button, Check, CopyButton, Dialog, Field, IconButton, MenuButton, cx } from "../components/ui";
+import { Acts, type Name, Page } from "../components/Page";
+import { Button, Check, CopyButton, Dialog, Field, cx } from "../components/ui";
 import { ago, plural } from "../lib/format";
 import { address, allTags, byUse, defaultProfile } from "../lib/hosts";
 import { asError, ipc } from "../lib/ipc";
-import { type Run, type Task, attempt, refresh, set, useStore } from "../lib/store";
+import { type Run, type Task, attempt, choose, refresh, set, useStore } from "../lib/store";
 import { forgetRun, outputOf, runKey, runOn, stop } from "../lib/tasks";
 import type { AppError, Host, SavedCommand } from "../lib/types";
+
+const firstLine = (c: string) => c.trim().split("\n")[0];
 
 export function Commands() {
   const snap = useStore((s) => s.snap)!;
   const runs = useStore((s) => s.runs);
+  const tasks = useStore((s) => s.tasks);
+  const picked = useStore((s) => s.chosen.commands);
+  const saved = snap.commands.find((c) => c.id === picked) ?? (runs.some((r) => r.id === picked) ? undefined : (snap.commands[0] as SavedCommand | undefined));
+  const run = saved ? undefined : (runs.find((r) => r.id === picked) ?? runs[0]);
   return (
-    <div className="page">
-      <header className="page-head" data-tauri-drag-region="deep">
-        <h1>Commands</h1>
-        <div className="row">
-          <Button icon="plus" onClick={() => set({ commandSheet: {} })}>Save a command</Button>
-          <Button tone="primary" icon="play" disabled={!snap.hosts.length} onClick={() => set({ runSheet: { name: "", command: "" } })}>Run on hosts</Button>
-        </div>
-      </header>
-      {!snap.commands.length && !runs.length ? (
-        <div className="empty">
-          <h2>No saved commands</h2>
+    <Page
+      label="Commands"
+      wide
+      groups={[
+        ...(snap.commands.length ? [{ id: "saved", label: runs.length ? "Saved" : undefined, says: "Saved commands", names: snap.commands.map((c): Name => ({ id: c.id, name: c.name, state: null })) }] : []),
+        ...(runs.length ? [{ id: "runs", label: "Results", says: "Results", names: runs.map((r): Name => {
+          const { busy, bad, says } = outcome(r, tasks);
+          return { id: r.id, name: r.name || firstLine(r.command), state: busy ? "busy" : bad ? "failed" : "live", says };
+        }) }] : []),
+      ]}
+      chosen={(saved ?? run)?.id}
+      picked={picked === (saved ?? run)?.id}
+      onChoose={(id) => choose("commands", id)}
+      onOpen={(id) => {
+        const c = snap.commands.find((x) => x.id === id);
+        if (c) set({ runSheet: { name: c.name, command: c.command } });
+      }}
+      panel={saved ? <Saved key={saved.id} c={saved} /> : run && <Results key={run.id} run={run} />}
+      empty={!snap.commands.length && !runs.length ? (
+        <div className="nothing">
+          <h1>No saved commands</h1>
           <p>Keep the ones you type often. In a terminal, pick one under Commands and it is typed for you. From here, run one on several hosts at once.</p>
-          <Button tone="primary" icon="plus" onClick={() => set({ commandSheet: {} })}>Save a command</Button>
+          <div className="row"><Button tone="primary" onClick={() => set({ commandSheet: {} })}>Save a command</Button></div>
         </div>
-      ) : (
+      ) : undefined}
+      foot={
         <>
-          {snap.commands.length > 0 && <ul className="commands">{snap.commands.map((c) => <Saved key={c.id} c={c} />)}</ul>}
-          {runs.map((r) => <Results key={r.id} run={r} />)}
+          <button type="button" onClick={() => set({ commandSheet: {} })}>Save a command</button>
+          <button type="button" className="strong" disabled={!snap.hosts.length} onClick={() => set({ runSheet: { name: "", command: "" } })}>Run on hosts</button>
         </>
-      )}
-    </div>
+      }
+    />
   );
 }
 
 function Saved({ c }: { c: SavedCommand }) {
+  const remove = () =>
+    ask({ title: `Delete ${c.name}?`, body: <p>The saved command is removed from Patchbay.</p>, action: "Delete command", danger: true, run: async () => { if ((await attempt(ipc.call("delete_command", { id: c.id }))).ok) await refresh(); } });
   return (
-    <li>
-      <span className="grow"><strong>{c.name}</strong><code>{c.command}</code></span>
-      <Button small icon="play" onClick={() => set({ runSheet: { name: c.name, command: c.command } })}>Run on hosts</Button>
-      <MenuButton
-        className="icon-btn"
-        label={`More for ${c.name}`}
-        right
-        items={() => [
-          { label: "Edit\u2026", icon: "edit", run: () => set({ commandSheet: { id: c.id } }) },
-          { label: "Copy", icon: "copy", run: () => void attempt(ipc.call("copy_text", { text: c.command })) },
-          "line",
-          {
-            label: "Delete\u2026", icon: "trash", danger: true,
-            run: () => ask({ title: `Delete ${c.name}?`, body: <p>The saved command is removed from Patchbay.</p>, action: "Delete command", danger: true, run: async () => { if ((await attempt(ipc.call("delete_command", { id: c.id }))).ok) await refresh(); } }),
-          },
-        ]}
-      />
-    </li>
+    <>
+      <Acts>
+        <Button tone="primary" onClick={() => set({ runSheet: { name: c.name, command: c.command } })}>Run on hosts</Button>
+        <CopyButton icon={null} copy={async () => (await attempt(ipc.call("copy_text", { text: c.command }))).ok}>Copy</CopyButton>
+        <Button onClick={() => set({ commandSheet: { id: c.id } })}>Edit</Button>
+        <Button onClick={remove}>Delete</Button>
+      </Acts>
+      <pre className="command-text">{c.command}</pre>
+      <p className="muted">In a terminal it is under Commands at the bottom, and it is typed for you to look at before you press Return.</p>
+    </>
   );
 }
 
@@ -71,29 +83,33 @@ const verdict = (t?: Task) => {
   return t.exitStatus ? `Ended with status ${t.exitStatus}` : "Finished";
 };
 
+function outcome(run: Run, tasks: Record<string, Task>) {
+  const all = run.hostIds.map((id) => tasks[runKey(run.id, id)] as Task | undefined);
+  const busy = all.filter((t) => t?.state !== "ended").length;
+  const bad = all.filter((t) => t?.state === "ended" && !t.byUser && (t.error || t.exitStatus)).length;
+  const hosts = plural(all.length, "host");
+  return { busy, bad, says: busy ? `${all.length - busy} of ${hosts} done` : bad ? `${bad} of ${hosts} had trouble` : `Finished on ${hosts}` };
+}
+
 function Results({ run }: { run: Run }) {
   const snap = useStore((s) => s.snap)!;
   const tasks = useStore((s) => s.tasks);
-  const all = run.hostIds.map((id) => ({ id, host: snap.hosts.find((h) => h.id === id), t: tasks[runKey(run.id, id)] as Task | undefined }));
-  const busy = all.filter((x) => !x.t || x.t.state !== "ended");
-  const bad = all.filter((x) => x.t?.state === "ended" && !x.t.byUser && (x.t.error || x.t.exitStatus));
+  const { busy, says } = outcome(run, tasks);
+  const hosts = run.hostIds.map((id) => ({ id, host: snap.hosts.find((h) => h.id === id) }));
   return (
-    <section className="run">
-      <header>
-        <span className="grow">
-          <h2>{run.name || run.command.split("\n")[0]}</h2>
-          <small role="status">{busy.length ? `${all.length - busy.length} of ${plural(all.length, "host")} done` : bad.length ? `${bad.length} of ${plural(all.length, "host")} had trouble` : `Finished on ${plural(all.length, "host")}`}, {ago(run.at).toLowerCase()}</small>
-        </span>
-        {busy.length > 0 ? (
-          <Button small icon="stop" onClick={() => { run.hostIds.forEach((h) => stop(runKey(run.id, h))); }}>Stop</Button>
+    <>
+      <Acts>
+        {busy > 0 ? (
+          <Button tone="primary" onClick={() => run.hostIds.forEach((h) => stop(runKey(run.id, h)))}>Stop</Button>
         ) : (
-          <Button small icon="reload" onClick={() => void runOn(run.name, run.command, all.flatMap((x) => x.host ?? []))}>Run again</Button>
+          <Button tone="primary" onClick={() => void runOn(run.name, run.command, hosts.flatMap((x) => x.host ?? []))}>Run again</Button>
         )}
-        <IconButton icon="close" label="Clear these results" onClick={() => forgetRun(run)} />
-      </header>
-      {(run.name || run.command.includes("\n")) && <pre className="run-command">{run.command}</pre>}
-      <ul>{all.map((x) => <Result key={x.id} host={x.host} t={x.t} alone={all.length === 1} />)}</ul>
-    </section>
+        <Button onClick={() => forgetRun(run)}>Clear</Button>
+      </Acts>
+      <pre className="command-text">{run.command}</pre>
+      <p className="muted" role="status">{says}, {ago(run.at).toLowerCase()}</p>
+      <ul>{hosts.map((x) => <Result key={x.id} host={x.host} t={tasks[runKey(run.id, x.id)]} alone={hosts.length === 1} />)}</ul>
+    </>
   );
 }
 
@@ -106,8 +122,7 @@ function Result({ host, t, alone }: { host?: Host; t?: Task; alone: boolean }) {
   return (
     <li className={cx("result", bad && "result-bad")}>
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <Jack size={16} cord={host && keys.find((k) => k.id === defaultProfile(host).keyId)?.cord} state={bad ? "failed" : t?.state === "ended" ? "live" : t ? "busy" : "idle"} />
-        <strong>{host?.name ?? "Deleted host"}</strong>
+        <strong>{host?.name ?? "Deleted host"}<Cursor cord={host && keys.find((k) => k.id === defaultProfile(host).keyId)?.cord} state={bad ? "failed" : t?.state === "ended" ? "live" : t ? "busy" : "idle"} /></strong>
         <code>{!open && (t?.error?.message ?? last)}</code>
         <small className={cx(bad && "bad")}>{verdict(t)}</small>
         <Icon name={open ? "down" : "right"} size={14} />

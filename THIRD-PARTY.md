@@ -6,7 +6,7 @@ No code was copied from other SSH managers.
 
 ## Fonts
 
-- **National Park**, copyright 2025 The National Park Project Authors, SIL Open Font License 1.1
+- **Mona Sans**, copyright 2022 The Mona Sans Project Authors, SIL Open Font License 1.1
 - **Commit Mono**, copyright 2023 Eigil Nikolajsen, SIL Open Font License 1.1
 
 ## Terminal colours

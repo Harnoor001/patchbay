@@ -12,13 +12,27 @@ const browser = await launch();
 const results = [];
 
 const trust = (a) => a.button("Trust and connect").click();
+/** Chooses a host, and presses the button that says Connect, or Show when it is connected. */
 const openHost = async (a, name) => {
   await a.nav("Hosts");
-  await a.button(`Connect to ${name}`).click();
+  if ((await a.name(name).getAttribute("aria-selected")) !== "true") await a.name(name).click();
+  await a.page.locator(".panel .btn-primary").first().click();
+};
+const fromMenu = async (a, name, item) => {
+  await a.name(name).click({ button: "right" });
+  await a.page.getByRole("menuitem", { name: item, exact: typeof item === "string" }).click();
+};
+const editHost = async (a, name) => {
+  await a.nav("Hosts");
+  await fromMenu(a, name, /^Edit/);
+};
+const settings = async (a, page) => {
+  await a.nav("Settings");
+  await a.name(page).click();
 };
 const tab = (a, name) => a.page.getByRole("tab", { name: new RegExp(name) });
 
-/** Runs in the page: words with less than 4.5:1 against what is behind them, 3:1 when large, and cords with less than 3:1. */
+/** Runs in the page: words with less than 4.5:1 against what is behind them, 3:1 when large, and cursors with less than 3:1. */
 const contrasts = () => {
   const c = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
   const rgba = (v) => {
@@ -44,7 +58,7 @@ const contrasts = () => {
   };
   const out = [];
   for (const e of document.querySelectorAll("body *")) {
-    if (e.closest(".xterm, .swatch, .toasts, svg, .sample, :disabled, .cord.dim") || !e.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
+    if (e.closest(".xterm, .toasts, svg, .sample, :disabled") || !e.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
     if (![...e.childNodes].some((n) => n.nodeType === 3 && n.data.trim())) continue;
     const s = getComputedStyle(e);
     const under = behind(e);
@@ -53,9 +67,10 @@ const contrasts = () => {
     const least = size >= 24 || (size >= 18.6 && s.fontWeight >= 660) ? 3 : 4.5;
     if (got < least) out.push(`"${e.textContent.trim().slice(0, 24)}" ${got.toFixed(2)}`);
   }
-  for (const e of document.querySelectorAll(".bay .cable-body")) {
-    const got = ratio(rgba(getComputedStyle(e).stroke), behind(e.closest(".bay")));
-    if (got < 3) out.push(`cord ${getComputedStyle(e).color} ${got.toFixed(2)}`);
+  for (const e of document.querySelectorAll(".cursor")) {
+    const colour = getComputedStyle(e, "::before").backgroundColor;
+    const got = ratio(rgba(colour), behind(e.parentElement));
+    if (got < 3) out.push(`cursor ${colour} ${got.toFixed(2)}`);
   }
   return out;
 };
@@ -66,50 +81,35 @@ const scenarios = {
     const { page } = a;
     await step("first run finds keys and imports ~/.ssh/config", async () => {
       await page.getByText("Found 7 keys on this computer and brought in 4 hosts").waitFor();
-      same(await page.locator(".bay-host").count(), 4, "hosts on the bay");
-      same(await page.locator(".cord").count(), 4, "cords");
-      await a.shot("overview-first-run");
+      same(await page.locator(".name").count(), 4, "hosts");
+      same(await a.name("dgx-h100").innerText(), "dgx-h100\nid_ed25519\ntester@127.0.0.1:2201", "each host says which key opens it, and where it is");
+      await a.shot("hosts-first-run");
     });
-    await step("dragging a key to a host assigns it, and Undo puts it back", async () => {
-      const plug = await a.button("Use lab_ecdsa for a host").boundingBox();
-      const host = await page.locator(".bay-host", { hasText: "dgx-h100" }).boundingBox();
-      await page.mouse.move(plug.x + 15, plug.y + 15);
-      await page.mouse.down();
-      await page.mouse.move(host.x + 100, host.y + 20, { steps: 8 });
-      await page.locator(".bay-host.target").waitFor();
-      await a.shot("overview-dragging");
-      await page.mouse.up();
-      await page.getByRole("menuitem", { name: "Put it on the server, then use it" }).waitFor();
-      same(await page.locator(".cord-end").count(), 1, "the cord waits in the socket");
-      await a.shot("overview-dropped");
-      await page.getByRole("menuitem", { name: /^Use it/ }).click();
-      await page.getByText("dgx-h100 now uses lab_ecdsa.").waitFor();
+    await step("choosing a key for a host gives it that key, and Undo puts the old one back", async () => {
+      await a.name("dgx-h100").click();
       const key = () => a.db().hosts.find((h) => h.name === "dgx-h100").profiles[0].keyId;
-      const after = key();
+      const before = key();
+      await a.button("Sign-in for dgx-h100").click();
+      await page.getByRole("menuitemradio", { name: "lab_ecdsa" }).click();
+      await page.getByText("dgx-h100 now uses lab_ecdsa.").waitFor();
+      await a.name(/^dgx-h100, lab_ecdsa/).waitFor();
+      ok(key() !== before, "saved");
       await a.button("Undo").click();
-      await until(() => key() !== after, "undo saved");
+      await until(() => key() === before, "undo saved");
     });
-    await step("dropping a cord on nothing changes nothing", async () => {
-      const before = JSON.stringify(a.db().hosts);
-      const plug = await a.button("Use lab_ecdsa for a host").boundingBox();
-      await page.mouse.move(plug.x + 15, plug.y + 15);
-      await page.mouse.down();
-      await page.mouse.move(plug.x + 60, plug.y + 160, { steps: 5 });
-      await page.mouse.up();
-      await until(async () => (await page.locator(".cord-end").count()) === 0, "the cord springs back");
-      same(await page.locator(".menu").count(), 0, "menus opened by the drag");
-      same(JSON.stringify(a.db().hosts), before, "hosts");
-    });
-    await step("the plug also works without dragging", async () => {
-      await a.button("Use lab_ecdsa for a host").focus();
-      await page.keyboard.press("Enter");
+    await step("a key says which hosts it opens, and can be given to one from there", async () => {
+      await a.nav("Keys");
+      await a.name("lab_ecdsa").click();
+      await a.button("Use lab_ecdsa for a host").click();
       await page.getByRole("menuitemradio", { name: "vault" }).click();
       await page.getByText("vault now uses lab_ecdsa.").waitFor();
+      await a.name(/^lab_ecdsa, opens vault/).waitFor();
+      await page.locator(".opens li", { hasText: "vault" }).getByText("tester@127.0.0.1:2201").waitFor();
       await a.button("Undo").click();
+      await a.name(/^lab_ecdsa, Not used yet/).waitFor();
     });
-    await a.nav("SSH keys");
     await step("a key shows its type, fingerprint and public half only", async () => {
-      await page.locator(".key-list button", { hasText: "team_rsa" }).click();
+      await a.name("team_rsa").click();
       await page.getByText("RSA 3072", { exact: true }).last().waitFor();
       const want = execFileSync("ssh-keygen", ["-lf", join(a.home, ".ssh/team_rsa.pub")], { encoding: "utf8" }).split(" ")[1];
       await page.getByText(want).waitFor();
@@ -129,10 +129,12 @@ const scenarios = {
       same(a.file("shared").trim(), pub, "shared text");
     });
     await step("a name and description are saved and used in the shared block", async () => {
+      await a.name("team_rsa").click();
       await page.getByLabel("Key name").fill("Lab H100");
-      await page.locator(".description-input").fill("Research GPU server");
-      await page.locator(".description-input").press("Enter");
-      await page.locator(".key-list button", { hasText: "Lab H100" }).waitFor();
+      await page.keyboard.press("Enter");
+      await a.name("Lab H100").waitFor();
+      await page.getByLabel("Description", { exact: true }).fill("Research GPU server");
+      await page.keyboard.press("Enter");
       await page.getByText("With description").click();
       await page.locator(".public-text", { hasText: "Research GPU server" }).waitFor();
       await a.button("Copy public key").click();
@@ -140,18 +142,20 @@ const scenarios = {
       ok(a.file("clipboard").includes(a.file(".ssh/team_rsa.pub").trim()), "the block holds the key itself");
     });
     await step("removing a key keeps its files, and it can come back", async () => {
-      await page.getByText("first choose another key for lab").waitFor();
-      same(await a.button("Remove from Patchbay").count(), 0, "a key in use cannot be removed");
-      await page.locator(".key-list button", { hasText: "stranger" }).click();
-      await a.button("Remove from Patchbay").click();
+      await a.button("More for Lab H100").click();
+      ok(await page.getByRole("menuitem", { name: /^Remove from Patchbay/ }).isDisabled(), "a key in use cannot be removed");
+      await page.keyboard.press("Escape");
+      await a.name("stranger").click();
+      await a.button("More for stranger").click();
+      await page.getByRole("menuitem", { name: /^Remove from Patchbay/ }).click();
       await page.getByText("The key files stay where they are").waitFor();
       await page.getByRole("dialog").getByRole("button", { name: "Remove from Patchbay" }).click();
-      await page.locator(".key-list button", { hasText: "stranger" }).waitFor({ state: "detached" });
+      await a.name("stranger").waitFor({ state: "detached" });
       ok(a.has(".ssh/stranger") && a.has(".ssh/stranger.pub"), "files are still there");
-      await a.nav("Settings");
+      await settings(a, "Removed keys");
       await a.button("Bring back").click();
-      await a.nav("SSH keys");
-      await page.locator(".key-list button", { hasText: "stranger" }).waitFor();
+      await a.nav("Keys");
+      await a.name("stranger").waitFor();
     });
     await step("generate a key with a passphrase", async () => {
       await a.button("Generate a key").click();
@@ -206,8 +210,8 @@ const scenarios = {
       chmodSync(join(a.home, ".ssh/loose"), 0o644);
       await page.evaluate(() => new Promise((r) => setTimeout(r, 2100)));
       await page.evaluate(() => dispatchEvent(new Event("focus")));
-      await page.locator(".key-list button", { hasText: "gone" }).getByText("Public half only").waitFor();
-      await page.locator(".key-list button", { hasText: "loose" }).click();
+      await a.name("gone").getByText("Public half only").waitFor();
+      await a.name("loose").click();
       await page.getByText("Other accounts on this computer can read it").waitFor();
       await a.button("Make it private").click();
       await page.getByText("Only you can read it").waitFor();
@@ -222,7 +226,7 @@ const scenarios = {
     const a = await app(browser, base, "sessions");
     const { page } = a;
     await step("click a host, check its fingerprint, and get a real shell", async () => {
-      await page.locator(".bay-host", { hasText: "dgx-h100" }).locator(".bay-open").click();
+      await openHost(a, "dgx-h100");
       await page.getByText("First time connecting to this server").waitFor();
       const shown = await page.locator(".prints code").innerText();
       const real = execFileSync("bash", ["-c", "ssh-keyscan -p 2201 127.0.0.1 2>/dev/null | ssh-keygen -lf -"], { encoding: "utf8" });
@@ -288,7 +292,8 @@ const scenarios = {
     });
     await step("clicking a connected host shows its session instead of opening another", async () => {
       await a.nav("Hosts");
-      await a.button("Show vault").click();
+      await a.name("vault").click();
+      await a.button("Show").click();
       await a.sees("in-vault-2");
       same(await page.getByRole("tab").count(), 3, "tabs");
     });
@@ -305,11 +310,11 @@ const scenarios = {
     await step("paste goes to the server and copy comes back", async () => {
       await page.locator(".pane:not(.pane-off) .term").click({ button: "right", position: { x: 300, y: 200 } });
       a.page.keyboard.press("Escape");
-      await a.nav("SSH keys");
+      await a.nav("Keys");
       await a.button("Copy public key").click();
       await until(() => a.has("clipboard"), "clipboard");
       const copied = a.file("clipboard").trim();
-      await a.nav("Active sessions");
+      await tab(a, "vault").click();
       await page.locator(".pane:not(.pane-off) .term").click({ button: "right", position: { x: 300, y: 200 } });
       await page.getByRole("menuitem", { name: /^Paste/ }).click();
       await until(async () => (await a.screen()).replace(/\n/g, "").includes(copied.slice(0, 60)), "pasted text", 8000, a);
@@ -357,14 +362,12 @@ const scenarios = {
     });
     await step("a host can open in iTerm instead, once or always", async () => {
       await a.nav("Hosts");
-      await a.button("More for lab").click();
-      await page.getByRole("menuitem", { name: "Open in iTerm" }).click();
+      await fromMenu(a, "lab", "Open in iTerm");
       await page.getByText("Opened lab in iTerm.").waitFor();
       ok(a.file("opened-in").startsWith("com.googlecode.iterm2 "), "iTerm was asked");
-      await a.nav("Settings");
+      await settings(a, "Opening a host");
       await page.getByText("Open it in Terminal").click();
-      await a.nav("Overview");
-      await page.locator(".bay-host", { hasText: "lab" }).locator(".bay-open").click();
+      await openHost(a, "lab");
       await page.getByText("Opened lab in Terminal.").waitFor();
       ok(a.file("opened-in").startsWith("com.apple.Terminal "), "Terminal was asked");
     });
@@ -421,12 +424,11 @@ const scenarios = {
       await a.sees("vps-9");
     });
     await step("a password host without a saved password asks every time", async () => {
-      await a.nav("Hosts");
-      await a.button("Edit Personal VPS").click();
+      await editHost(a, "Personal VPS");
       const d = page.getByRole("dialog");
       await d.getByRole("button", { name: "Forget" }).click();
       await d.getByRole("button", { name: "Save", exact: true }).click();
-      await a.nav("Active sessions");
+      await tab(a, "Personal VPS").click();
       await a.button("Disconnect").click();
       await a.button("Reconnect", page.locator(".pane:not(.pane-off)")).click();
       await page.locator(".prompt .secret input").fill(PASSWORD);
@@ -458,52 +460,68 @@ const scenarios = {
   async hosts(step) {
     const a = await app(browser, base, "hosts");
     const { page } = a;
+    const names = () => page.locator(".name-word").allInnerTexts();
     await a.nav("Hosts");
     await step("workspaces, tags, notes and pinning", async () => {
-      await a.button("New workspace").click();
+      await fromMenu(a, "dgx-h100", /^New workspace/);
       await page.getByLabel("Workspace name").fill("Research");
       await a.button("Create").click();
-      await page.getByRole("heading", { name: "Research" }).waitFor();
-      await a.button("Edit dgx-h100").click();
+      await page.getByRole("group", { name: "Research" }).locator(".name", { hasText: "dgx-h100" }).waitFor();
+      await editHost(a, "dgx-h100");
       const d = page.getByRole("dialog");
       await d.getByLabel("Name", { exact: true }).fill("DGX H100");
       await d.getByLabel("Description").fill("Research server");
       await d.getByLabel("Tags").fill("gpu,");
       await d.getByLabel("Tags").fill("lab");
-      await d.getByLabel("Workspace").selectOption({ label: "Research" });
       await d.getByLabel("Notes").fill("Queue closes at 6 pm");
       await d.getByRole("button", { name: "Save", exact: true }).click();
       await page.getByText("Saved DGX H100.").waitFor();
       const h = a.db().hosts.find((h) => h.name === "DGX H100");
       same([h.tags, h.notes, !!h.workspaceId], [["gpu", "lab"], "Queue closes at 6 pm", true], "saved host");
-      await a.button("Pin lab").click();
-      await a.button("Unpin lab").waitFor();
+      await fromMenu(a, "vault", "Pin to the top");
+      await until(async () => (await names()).at(1) === "vault", "first of its group");
     });
-    await step("search as you type and filter", async () => {
-      const s = page.getByLabel("Search hosts");
-      await s.fill("queue 6");
-      await until(async () => (await page.locator(".host").count()) === 1, "one match by note");
-      await s.fill("team_rsa");
-      await until(async () => (await page.locator(".host").count()) === 1, "one match by key");
-      await s.fill("nothing like this");
+    await step("typing anywhere finds a host, and the arrow keys and Return do the rest", async () => {
+      await page.keyboard.type("queue 6");
+      await until(async () => (await names()).join() === "DGX H100", "one match by note");
+      await page.keyboard.press("Escape");
+      await until(async () => (await names()).length === 4, "all again");
+      await page.keyboard.type("team_rsa");
+      await until(async () => (await names()).join() === "lab", "one match by key");
+      await page.keyboard.press("Meta+f");
+      await page.keyboard.type("nothing like this");
       await page.getByText("No host matches").waitFor();
-      await a.button("Clear search and filters").click();
-      await a.button("Filter by tag").click();
+      await a.button("Clear search and filter").click();
+      const chosen = () => page.locator('.name[aria-selected="true"] .name-word').innerText();
+      await page.keyboard.press("Home");
+      same(await chosen(), (await names())[0], "the first");
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("ArrowUp");
+      same(await chosen(), (await names())[1], "the second");
+      await page.keyboard.press("End");
+      same(await chosen(), (await names()).at(-1), "the last");
+    });
+    await step("filter by tag, sign-in and status", async () => {
+      await a.button("Filter").click();
       await page.getByRole("menuitemradio", { name: "gpu" }).click();
-      await until(async () => (await page.locator(".host").count()) === 1, "one match by tag");
+      await until(async () => (await names()).join() === "DGX H100", "one match by tag");
+      await a.button("Filter: gpu").waitFor();
       await a.button("Clear").click();
-      await a.button("Filter by sign-in").click();
+      await a.button("Filter").click();
       await page.getByRole("menuitemradio", { name: "Password" }).click();
       await page.getByText("No host matches").waitFor();
-      await a.button("Clear search and filters").click();
+      await a.button("Clear search and filter").click();
+      await until(async () => (await names()).length === 4, "all again");
     });
     await step("change a host's key from the list", async () => {
+      await a.name("inner").click();
       await a.button("Sign-in for inner").click();
       await page.getByRole("menuitemradio", { name: "team_rsa" }).click();
       await page.getByText("inner now uses team_rsa.").waitFor();
     });
     await step("two profiles on one host, each with its own way in", async () => {
-      await a.button("Edit DGX H100").click();
+      await editHost(a, "DGX H100");
       const d = page.getByRole("dialog");
       await d.getByRole("button", { name: "Add profile" }).click();
       await d.getByLabel("Profile name").fill("Through lab");
@@ -515,8 +533,7 @@ const scenarios = {
       await until(() => a.db().hosts.find((h) => h.name === "DGX H100").profiles.length === 2, "two profiles saved");
       const h = a.db().hosts.find((h) => h.name === "DGX H100");
       same([h.profiles.length, h.profiles[0].jumps.length, h.profiles[1].jumps[0].kind], [2, 0, "host"], "profiles");
-      await a.button("More for DGX H100").click();
-      await page.getByRole("menuitem", { name: "Through lab" }).click();
+      await fromMenu(a, "DGX H100", "Through lab");
       await trust(a);
       await page.locator(".prompt", { hasText: "First time" }).waitFor();
       await trust(a);
@@ -526,14 +543,17 @@ const scenarios = {
       await a.nav("Hosts");
     });
     await step("duplicate and delete", async () => {
-      await a.button("More for lab").click();
-      await page.getByRole("menuitem", { name: "Duplicate" }).click();
+      await fromMenu(a, "lab", "Duplicate");
       await page.getByText(/^Added lab/).waitFor();
-      same(await page.locator(".host").count(), 5, "hosts");
-      await page.locator(".host", { hasText: /lab.*copy|copy.*lab|lab 2/i }).getByRole("button", { name: /^More for/ }).click();
+      await until(async () => (await names()).length === 5, "one more");
+      const copy = (await names()).find((n) => /^lab.+/.test(n));
+      ok(copy, "a name of its own");
+      await a.name(copy).click();
+      await a.button(`More for ${copy}`).click();
       await page.getByRole("menuitem", { name: /^Delete/ }).click();
       await a.button("Delete host").click();
-      await until(async () => (await page.locator(".host").count()) === 4, "deleted");
+      await until(async () => !(await names()).includes(copy), "deleted");
+      same((await names()).length, 4, "hosts");
     });
     await step("reachability check", async () => {
       await a.button("Check reachability").click();
@@ -553,7 +573,7 @@ const scenarios = {
       a.write(".ssh/config", `${CONFIG}\nHost newbox\n  HostName 10.9.8.7\n  User root\n`);
       await sleep(2100);
       await page.evaluate(() => dispatchEvent(new Event("focus")));
-      await a.nav("Overview");
+      await a.nav("Hosts");
       await page.getByText("1 entry in ~/.ssh/config is new or changed.").waitFor();
       await a.button("Review").click();
       await a.button("Import", page.locator(".config li", { hasText: "newbox" })).click();
@@ -561,13 +581,14 @@ const scenarios = {
       ok(a.db().hosts.some((h) => h.name === "newbox"), "imported");
     });
     await step("everything is still there after a restart of the interface", async () => {
-      await page.getByText("Dark", { exact: true }).first().click();
+      await settings(a, "Appearance");
+      await page.getByText("Dark", { exact: true }).click();
       await until(() => a.db().settings.theme === "dark", "theme saved");
       await page.reload();
       await page.locator(".app").waitFor();
       same(await page.evaluate(() => document.documentElement.dataset.theme), "dark", "theme");
       await a.nav("Hosts");
-      same(await page.locator(".host").count(), 5, "hosts");
+      same((await names()).length, 5, "hosts");
     });
     return a;
   },
@@ -646,14 +667,14 @@ const scenarios = {
       }
     });
     await step("a saved command is typed, not run", async () => {
-      await a.button("Commands", page.locator(".status")).click();
+      await a.button("Commands", page.locator(".sessions .foot")).click();
       await page.getByRole("menuitem", { name: /^Save a command/ }).click();
       const d = page.getByRole("dialog");
       await d.getByLabel("Command").fill("echo saved-$((8*8))");
       await d.getByLabel("Name").fill("Sixty-four");
       await d.getByRole("button", { name: "Save" }).click();
       await d.waitFor({ state: "detached" });
-      await a.button("Commands", page.locator(".status")).click();
+      await a.button("Commands", page.locator(".sessions .foot")).click();
       await page.getByRole("menuitem", { name: "Sixty-four" }).click();
       await a.sees("echo saved-$((8*8))");
       await sleep(300);
@@ -672,7 +693,7 @@ const scenarios = {
       await until(async () => (await a.screen()).trim(), "the shell's prompt");
       await a.type("echo here-$((9*9))");
       await a.sees("here-81");
-      same(await page.locator(".status").getByRole("button", { name: "Files" }).count(), 0, "no server tools for this one");
+      same(await page.locator(".sessions .foot").getByRole("button", { name: "Files" }).count(), 0, "no server tools for this one");
       await page.keyboard.press("Meta+w");
       await page.getByRole("dialog").getByRole("button", { name: "Close", exact: true }).last().click();
     });
@@ -680,14 +701,14 @@ const scenarios = {
       await openHost(a, "lab");
       await trust(a);
       await a.state("Connected");
-      await a.nav("Settings");
+      await settings(a, "Terminal");
       await page.getByText("Bring back my tabs when Patchbay opens").click();
       await until(() => a.db().openTabs.length === 3, "tabs remembered");
       await page.reload();
       await page.getByRole("tab").first().waitFor();
       same(await page.getByRole("tab").count(), 3, "tabs");
       await a.state("Connected");
-      same(await page.locator(".tab .jack-live").count(), 1, "connected so far");
+      same(await page.locator(".tab .cursor-live").count(), 1, "connected so far");
       await tab(a, "lab").click();
       await a.state("Connected");
     });
@@ -712,7 +733,7 @@ const scenarios = {
       await a.state("Connected");
       await a.type(`mkdir -p ${dir}/data/deep && cd ${dir} && echo one > notes.txt && echo theirs > report.txt && seq 200000 > big.log && touch .hidden && ln -s notes.txt link.txt && echo made-$((1+2))`);
       await a.sees("made-3");
-      await a.button("Files", page.locator(".status")).click();
+      await a.button("Files", page.locator(".sessions .foot")).click();
       await files.waitFor();
       await a.button("tester", files).click();
       await page.getByLabel("Folder on the server").fill(dir);
@@ -833,11 +854,11 @@ const scenarios = {
       ok((await page.locator(".files-error").innerText()).toLowerCase().includes("permission"), "says why");
       await file("big.log").waitFor();
       await a.button("Dismiss", files).click();
-      await a.button("Files", page.locator(".status")).click();
+      await a.button("Files", page.locator(".sessions .foot")).click();
       await files.waitFor({ state: "detached" });
     });
     await step("server status and containers", async () => {
-      await a.button("Server", page.locator(".status")).click();
+      await a.button("Status", page.locator(".sessions .foot")).click();
       const s = page.locator(".server");
       await s.getByRole("meter", { name: "Memory" }).first().waitFor();
       await s.getByRole("heading", { name: /GPU/ }).waitFor();
@@ -874,28 +895,29 @@ const scenarios = {
     });
     await step("signing in happens on the page, then the port carries real traffic", async () => {
       await trust(a);
-      await page.locator(".port-state", { hasText: /^Open$/ }).waitFor();
+      await page.locator(".panel [role=status]", { hasText: /^Open$/ }).waitFor();
       ok((await get())?.includes("hello from the inside"), "the page from inside the server");
       await a.button("Open in browser").click();
       await until(() => a.has("opened-url"), "browser");
       same(a.file("opened-url").replace(/\/$/, ""), `http://localhost:${mine}`, "address");
-      same(await page.locator(".side .count-live").innerText(), "1", "open ports in the sidebar");
+      same(await page.getByRole("navigation", { name: "Main" }).locator(".cursor-live").count(), 1, "a mark beside Ports");
       await a.shot("ports-dark");
     });
-    await step("it stays open while looking elsewhere, and closes with the switch", async () => {
+    await step("it stays open while looking elsewhere, and closes when told", async () => {
       await a.nav("Hosts");
       ok(await get(), "still open");
       await a.nav("Ports");
-      await page.getByRole("switch").click();
+      await a.button("Close port").click();
       await until(async () => (await get()) === null, "closed");
     });
     await step("a port that is already taken is said plainly", async () => {
       const { createServer } = await import("node:net");
       const s = createServer().listen(mine, "127.0.0.1");
-      await page.getByRole("switch").click();
-      await page.locator(".port .bad").waitFor();
+      await a.button("Open port").click();
+      await page.locator(".panel .failure h3").waitFor();
       s.close();
-      same(await page.getByRole("switch").getAttribute("aria-checked"), "false", "off");
+      await a.button("Open port").waitFor();
+      await a.name(/^Notebook, Did not open/).waitFor();
     });
     await step("edit, copy and delete", async () => {
       await a.button("More for Notebook").click();
@@ -924,7 +946,7 @@ const scenarios = {
       await d.getByLabel("Command").fill("echo on-$(whoami); printf '\\033[31mred\\033[0m\\n'; exit $(( $(id -u) > 0 ? 0 : 1 ))");
       await d.getByLabel("Name").fill("Who");
       await d.getByRole("button", { name: "Save" }).click();
-      await a.button("Run on hosts", page.locator(".commands")).click();
+      await a.button("Run on hosts", page.locator(".panel")).click();
       await page.getByRole("button", { name: "All hosts" }).click();
       await page.getByRole("checkbox", { name: /^inner/ }).uncheck();
       await a.shot("command-run");
@@ -954,7 +976,7 @@ const scenarios = {
       await d.getByRole("button", { name: "Run on 1 host" }).click();
       await page.getByText("Ended with status 3").waitFor();
       await page.locator(".result-body pre", { hasText: "oops" }).waitFor();
-      await a.button("Clear these results").first().click();
+      await a.button("Clear").click();
       await page.getByText("Ended with status 3").waitFor({ state: "detached" });
     });
     await step("a long one can be stopped", async () => {
@@ -974,7 +996,7 @@ const scenarios = {
     const a = await app(browser, base, "rotation");
     const { page } = a;
     const generate = async (name) => {
-      await a.nav("SSH keys");
+      await a.nav("Keys");
       await a.button("Generate a key").click();
       const d = page.getByRole("dialog");
       await d.getByLabel("Name", { exact: true }).fill(name);
@@ -1004,8 +1026,9 @@ const scenarios = {
     });
     await step("replacing a key everywhere swaps it on the server and removes the old one", async () => {
       await generate(`second ${mine}`);
-      await page.locator(".key-list button", { hasText: `fresh ${mine}` }).click();
-      await a.button("Replace this key\u2026").click();
+      await a.name(`fresh ${mine}`).click();
+      await a.button(`More for fresh ${mine}`).click();
+      await page.getByRole("menuitem", { name: /^Replace this key/ }).click();
       const d = page.getByRole("dialog");
       await d.getByLabel("New key").selectOption({ label: `second ${mine}` });
       await a.shot("key-replace");
@@ -1014,7 +1037,7 @@ const scenarios = {
       await a.shot("key-replaced");
       await d.getByRole("button", { name: "Done" }).click();
       same(keyOf("dgx-h100"), `second ${mine}`, "the host's key");
-      await a.nav("Active sessions");
+      await tab(a, "dgx-h100").click();
       await a.type(`grep -c '${a.file(`.ssh/fresh_${mine}.pub`).split(" ")[1]}' .ssh/authorized_keys; echo gone-$((1+1))`);
       await a.sees("\n0\ngone-2");
       ok(a.has(`.ssh/fresh_${mine}`), "the old key file is still here");
@@ -1024,11 +1047,11 @@ const scenarios = {
     });
     await step("a server that refuses is left as it was", async () => {
       await a.nav("Hosts");
+      await a.name("lab").click();
       await a.button("Sign-in for lab").click();
       await page.getByRole("menuitemradio", { name: "stranger" }).click();
       await page.getByText("lab now uses stranger.").waitFor();
-      await a.button("More for lab").click();
-      await page.getByRole("menuitem", { name: /^Put a key on this server/ }).click();
+      await fromMenu(a, "lab", /^Put a key on this server/);
       await page.getByRole("dialog").getByLabel("Key").selectOption({ label: `second ${mine}` });
       await a.button("Put it there").click();
       await trust(a);
@@ -1136,10 +1159,10 @@ const scenarios = {
       await until(async () => (await a.screen(1)).includes("both-42"), "the second pane");
     });
     await step("Touch ID comes first if it is on", async () => {
-      await a.nav("Settings");
+      await settings(a, "Protection");
       await page.getByText("Ask for Touch ID before").click();
       await until(() => a.db().settings.touchId, "on");
-      await a.nav(/^Active sessions/);
+      await tab(a, "dgx-h100").click();
       await page.getByText("Typing in all 2 terminals").click();
       await page.locator(".pane:not(.pane-off) .term").first().click();
       await ask("touch");
@@ -1147,17 +1170,16 @@ const scenarios = {
       await a.sees("touch-42");
     });
     await step("the button can be switched off, and the password forgotten", async () => {
-      await a.nav("Settings");
+      await settings(a, "Protection");
       await page.getByText("Offer the saved password when sudo asks for it").click();
       await until(() => a.db().settings.offerPasswords === false, "saved");
-      await a.nav(/^Active sessions/);
+      await tab(a, "dgx-h100").click();
       await a.type("clear; sudo -k; sudo echo off-$((6*7))");
       await a.sees("password for tester");
       await sleep(300);
       same(await offer.count(), 0, "offers");
       await page.keyboard.press("Control+c");
-      await a.nav("Hosts");
-      await a.button("Edit dgx-h100").click();
+      await editHost(a, "dgx-h100");
       await page.getByRole("dialog").getByRole("button", { name: "Advanced" }).click();
       await page.getByText("A password is saved in Keychain.").waitFor();
       await a.shot("sudo-host");
@@ -1176,7 +1198,7 @@ const scenarios = {
     const { page } = a;
     const ca = readFileSync(join(root, "e2e/.run/keys/ca.pub"), "utf8").trim();
     await step("an authority is trusted once, and then vouches for its servers", async () => {
-      await a.nav("Settings");
+      await settings(a, "Authorities");
       await a.button("Trust an authority").click();
       const d = page.getByRole("dialog");
       await d.getByLabel("Servers").fill("127.0.0.*");
@@ -1191,17 +1213,17 @@ const scenarios = {
       await a.shot("settings-authorities");
       await openHost(a, "dgx-h100");
       await a.state("Connected");
-      ok((await page.locator(".status-tech").getAttribute("title")).includes("Vouched for by: SHA256:"), "says who vouches");
+      ok((await page.locator(".foot-tech").getAttribute("title")).includes("Vouched for by: SHA256:"), "says who vouches");
     });
     await step("a key shows its certificate, and says when it has expired", async () => {
-      await a.nav("SSH keys");
-      await page.locator(".key-list button", { hasText: "lab_ecdsa" }).click();
+      await a.nav("Keys");
+      await a.name("lab_ecdsa").click();
       await page.getByText("lab_ecdsa for somebody-else, for somebody-else.").waitFor();
-      await page.locator(".key-list button", { hasText: /^old_pem(?!_)/ }).first().click();
+      await a.name("old_pem").click();
       await page.getByText("Expired on 1 February 2020").waitFor();
     });
     await step("trust can be taken back", async () => {
-      await a.nav("Settings");
+      await settings(a, "Authorities");
       await a.button("Stop trusting the test authority").click();
       await page.getByRole("dialog").getByRole("button", { name: "Stop trusting it" }).click();
       await until(async () => !(await a.button("Stop trusting the test authority").count()), "gone");
@@ -1213,59 +1235,60 @@ const scenarios = {
   async looks(step) {
     const a = await app(browser, base, "looks");
     const { page } = a;
+    const VIEWS = ["Hosts", "Keys", "Ports", "Commands", "Settings", "the session"];
+    const see = (view) => (view === "the session" ? tab(a, "lab").click() : a.nav(view));
     const css = (sel, what) => page.locator(sel).first().evaluate((e, w) => getComputedStyle(e)[w], what);
     const root = () => page.evaluate(() => Math.round(Number.parseFloat(getComputedStyle(document.documentElement).fontSize) * 10) / 10);
-    await step("a cable lies loose until its host is connected, then sits in the socket", async () => {
-      same(await page.locator(".cord .plug").count(), 4, "loose ends");
+    await step("the cursor after a name is a line until its host is connected, then a block in the same colour", async () => {
+      const cursor = (n) => a.name(n).locator(".cursor").evaluate((e) => [e.className, getComputedStyle(e, "::before").backgroundColor]);
+      const [before, colour] = await cursor("lab");
+      same(before, "cursor cursor-idle", "waiting");
       await openHost(a, "lab");
+      await page.locator(".cover .cursor-busy").first().waitFor();
       await trust(a);
       await a.state("Connected");
-      await a.nav("Overview");
-      await until(async () => (await page.locator(".cord .plug").count()) === 3, "one end is seated");
-      same(await page.locator(".cord.live").count(), 1, "bright cables");
+      await a.nav("Hosts");
+      same(await cursor("lab"), ["cursor cursor-live", colour], "connected");
+      same(await page.locator(".name .cursor-live").count(), 1, "blocks");
+      const all = await page.locator(".name .cursor").evaluateAll((x) => x.map((e) => getComputedStyle(e, "::before").backgroundColor));
+      same(new Set(all).size, 3, "colours, one for each key");
     });
-    await step("light runs along the cable when the server sends something, and only then", async () => {
-      const lights = () => page.locator(".cable-light").evaluateAll((all) => all.filter((e) => e.getAnimations().length).length);
-      await sleep(1000);
-      same(await lights(), 0, "lights while it is quiet");
-      await a.nav("Active sessions");
-      await a.type("for i in 1 2 3 4 5 6 7 8 9; do echo line $i; sleep 0.4; done");
-      await a.nav("Overview");
-      await until(async () => (await lights()) === 1, "a light on the busy cable");
-      await until(async () => (await lights()) === 0, "it goes out", 9000);
+    await step("the last lines of a connected terminal are shown beside its name, as they arrive", async () => {
+      await tab(a, "lab").click();
+      await a.type("clear; for i in 1 2 3 4 5 6 7 8 9; do echo line $i of nine; sleep 0.3; done");
+      await a.nav("Hosts");
+      await page.locator(".peek", { hasText: "line 4 of nine" }).waitFor();
+      await page.locator(".peek", { hasText: "line 9 of nine" }).waitFor();
+      ok(!(await page.locator(".peek").innerText()).includes("line 1 of"), "only the last ones");
+      const [peek, panel] = [await page.locator(".peek").boundingBox(), await page.locator(".panel").boundingBox()];
+      ok(peek.x + peek.width <= panel.x + panel.width + 1, "inside the panel");
+      await page.locator(".peek").click();
+      await a.state("Connected");
     });
-    await step("cables swing when moved, and come to rest", async () => {
-      const shapes = () => page.locator(".cable-body").evaluateAll((all) => all.map((e) => e.getAttribute("d")).join());
-      await page.setViewportSize({ width: 1020, height: 760 });
-      const seen = new Set();
-      for (let i = 0; i < 8; i++) {
-        seen.add(await shapes());
-        await sleep(30);
-      }
-      ok(seen.size > 3, `only ${seen.size} shapes`);
-      await sleep(1800);
-      const rest = await shapes();
-      await sleep(200);
-      same(await shapes(), rest, "shape at rest");
+    await step("nothing moves by itself when less motion is asked for", async () => {
       await page.emulateMedia({ reducedMotion: "reduce" });
-      await page.setViewportSize({ width: 1180, height: 760 });
-      await sleep(100);
-      const still = await shapes();
-      await sleep(150);
-      same(await shapes(), still, "shape with less motion");
+      await openHost(a, "vault");
+      await page.locator(".cover").waitFor();
+      same(await page.evaluate(() => document.getAnimations().filter((x) => x.playState === "running" && (x.effect.getComputedTiming().duration > 1)).map((x) => x.animationName ?? "glide")), [], "running animations");
+      await page.keyboard.press("Meta+w");
       await page.emulateMedia({ reducedMotion: "no-preference" });
+      await until(async () => (await page.getByRole("tab").count()) === 1, "closed");
+      await sleep(200);
+      await a.type("echo keyboard-$((3*3))");
+      await a.sees("keyboard-9");
     });
     await step("the interface grows with its own text size, and the terminal with its own", async () => {
+      await a.nav("Hosts");
       same(await root(), 16, "size to begin with");
       await page.keyboard.press("Meta+=");
       await until(async () => (await root()) === 17.6, "110%");
       same(Number.parseFloat(await css("body", "fontSize")).toFixed(1), "15.4", "words");
       same(a.db().settings.terminal.fontSize, 13, "the terminal's size");
-      await a.nav("Active sessions");
+      await tab(a, "lab").click();
       await page.keyboard.press("Meta+=");
       await until(() => a.db().settings.terminal.fontSize === 14, "the terminal grew");
       same(await root(), 17.6, "the interface did not");
-      await a.nav("Settings");
+      await settings(a, "Appearance");
       await a.button("Larger text").click();
       await page.getByText("120%", { exact: true }).waitFor();
       await page.keyboard.press("Meta+0");
@@ -1276,50 +1299,45 @@ const scenarios = {
       const wide = [];
       for (const [size, width, height] of [[160, 1180, 760], [130, 820, 520], [80, 820, 520]]) {
         await page.setViewportSize({ width, height });
-        await a.nav("Settings");
+        await settings(a, "Appearance");
         for (let tries = 0, now = await root(); now !== (16 * size) / 100; now = await root()) {
           if (++tries > 9) throw new Error(`the size stays at ${now}`);
           await a.button(now < (16 * size) / 100 ? "Larger text" : "Smaller text").click();
           await until(async () => (await root()) !== now, "another size");
         }
-        for (const view of ["Overview", "Hosts", "SSH keys", "Ports", "Commands", "Settings", "Active sessions"]) {
-          await a.nav(view);
+        for (const view of VIEWS) {
+          await see(view);
           await sleep(60);
           const out = await page.evaluate(() => {
             const edge = document.querySelector("main").getBoundingClientRect().right;
-            return [...document.querySelectorAll("main :is(button, input, h1, h2, select)")].filter((e) => e.checkVisibility({ visibilityProperty: true }) && !e.closest(".tabs, .segmented, .choices, .finishes, .check") && e.getBoundingClientRect().right > edge + 1).map((e) => e.getAttribute("aria-label") || e.textContent.trim().slice(0, 30));
+            return [...document.querySelectorAll(":is(main, .bar) :is(button, input, h1, h2, select)")].filter((e) => e.checkVisibility({ visibilityProperty: true }) && !e.closest(".segmented, .choices, .check") && e.getBoundingClientRect().right > edge + 1).map((e) => e.getAttribute("aria-label") || e.textContent.trim().slice(0, 30));
           });
+          // A name keeps its cursor: long ones are shortened, never pushed out.
+          out.push(...(await page.evaluate(() => {
+            const list = document.querySelector(".names")?.getBoundingClientRect();
+            return [...document.querySelectorAll(".name-text .cursor")].filter((e) => e.checkVisibility() && e.getBoundingClientRect().right > list.right + 1).map((e) => `cursor of ${e.parentElement.textContent}`);
+          })));
           if (out.length) wide.push(`${size}% ${width}px ${view}: ${out.join(", ")}`);
         }
-        if (size === 160) {
-          await a.nav("Overview");
-          await a.shot("looks-largest");
-        }
+        await a.nav("Hosts");
+        await a.shot(`looks-${size}`);
       }
       same(wide, [], "controls outside the window");
       await page.setViewportSize({ width: 1180, height: 760 });
       await page.keyboard.press("Escape");
-      await a.nav("Overview");
+      await a.nav("Hosts");
       await page.keyboard.press("Meta+0");
       await until(async () => (await root()) === 16, "back to 100%");
     });
-    await step("every finish can be read, light and dark", async () => {
+    await step("everything can be read, light and dark", async () => {
       const poor = [];
-      await a.nav("Settings");
-      for (const finish of ["Ultramarine", "Oxblood", "Evergreen", "Graphite"]) {
-        await a.nav("Settings");
-        await page.locator(".finishes label", { hasText: finish }).click();
-        await until(() => a.db().settings.finish === finish.toLowerCase(), "saved finish");
-        for (const colorScheme of ["light", "dark"]) {
-          await page.emulateMedia({ colorScheme });
-          for (const view of ["Settings", "Hosts", "SSH keys", "Overview", "Active sessions"]) {
-            await a.nav(view);
-            await page.mouse.move(4, 400);
-            await sleep(240);
-            for (const x of await page.evaluate(contrasts)) poor.push(`${finish} ${colorScheme} ${view}: ${x}`);
-          }
-          await a.nav("Overview");
-          await a.shot(`looks-${finish.toLowerCase()}-${colorScheme}`);
+      for (const colorScheme of ["light", "dark"]) {
+        await page.emulateMedia({ colorScheme });
+        for (const view of VIEWS) {
+          await see(view);
+          await page.mouse.move(4, 400);
+          await sleep(240);
+          for (const x of await page.evaluate(contrasts)) poor.push(`${colorScheme} ${view}: ${x}`);
         }
       }
       same([...new Set(poor)], [], "hard to read");
@@ -1330,7 +1348,7 @@ const scenarios = {
     const a = await app(browser, base, "protection", { theme: "dark" });
     const { page } = a;
     const PASS = "a long backup phrase";
-    await a.nav("Settings");
+    await settings(a, "Protection");
     await step("Touch ID and local terminals are agreed to outside the page", async () => {
       await page.getByText("Ask for Touch ID before").click();
       await until(() => a.db().settings.touchId, "on");
@@ -1348,17 +1366,19 @@ const scenarios = {
       ok(a.db().settings.touchId, "not by the back door");
     });
     await step("terminal colours change at once", async () => {
+      await settings(a, "Terminal");
       await page.getByLabel("Colours", { exact: true }).selectOption({ label: "Gruvbox" });
       await until(async () => (await page.locator(".sample").evaluate((e) => getComputedStyle(e).backgroundColor)) === "rgb(40, 40, 40)", "the sample in Gruvbox");
       await until(() => a.db().settings.terminal.palette === "gruvbox", "saved");
-      await a.shot("settings-dark");
+      await a.shot("settings-gruvbox");
     });
     await step("looking for a new version happens only on request", async () => {
+      await settings(a, "Updates");
       await a.button("Look for a new version").click();
       await page.getByText("GitHub could not be reached.").waitFor();
       a.write("release", "https://github.com/ips610/patchbay/releases");
       await a.button("Look for a new version").click();
-      await page.getByText("This is the newest version.").waitFor();
+      await page.getByText("There is no newer one.").waitFor();
       a.write("release", "https://github.com/ips610/patchbay/releases/tag/v99.0.0");
       await a.button("Look for a new version").click();
       await page.getByText("Version 99.0.0 is out.").waitFor();
@@ -1369,6 +1389,7 @@ const scenarios = {
       same(a.file("updated-to"), "99.0.0", "version");
     });
     await step("an encrypted backup comes back on another computer", async () => {
+      await settings(a, "Backup");
       await a.button("Make a backup").click();
       const d = page.getByRole("dialog");
       await d.getByLabel("Passphrase", { exact: true }).fill("short");
@@ -1383,7 +1404,7 @@ const scenarios = {
       const b = await app(browser, base, "protection-2", { home: scratch({ config: null, keys: ["id_ed25519"] }) });
       writeFileSync(join(b.home, "restore.patchbay"), made);
       b.write("pick-backup", join(b.home, "restore.patchbay"));
-      await b.nav("Settings");
+      await settings(b, "Backup");
       await b.button("Restore from a backup").click();
       const e = b.page.getByRole("dialog");
       await e.getByLabel("Passphrase of the backup").fill("not the phrase");
@@ -1397,8 +1418,7 @@ const scenarios = {
       same(b.db().hosts.length, 4, "hosts");
     });
     await step("a proxy command waits for a yes, and keeps programs in tmux", async () => {
-      await a.nav("Hosts");
-      await a.button("Edit lab").click();
+      await editHost(a, "lab");
       const d = page.getByRole("dialog");
       await d.getByRole("button", { name: "Advanced" }).click();
       await d.getByLabel("Proxy command").fill("nc %h %p");
@@ -1421,7 +1441,7 @@ const scenarios = {
       await a.state("Connected");
       await a.sees("ok-8");
       await a.type("tmux kill-session");
-      await a.nav("Settings");
+      await settings(a, "Protection");
       await page.locator(".approved", { hasText: "nc %h %p" }).waitFor();
       await page.getByRole("button", { name: /^Ask again before/ }).click();
       await page.locator(".approved").waitFor({ state: "detached" });
@@ -1432,15 +1452,15 @@ const scenarios = {
   async empty(step) {
     const a = await app(browser, base, "empty", { home: scratch({ config: null, keys: [] }) });
     await step("a computer with no keys and no config gets directions, not blank pages", async () => {
-      await a.page.getByText("Nothing is plugged in yet").waitFor();
-      await a.shot("empty-overview");
-      await a.nav("Hosts");
       await a.page.getByText("No hosts yet").waitFor();
-      await a.nav("SSH keys");
-      await a.page.getByText(/^No keys found in/).waitFor();
-      await a.nav("Active sessions");
-      await a.page.getByText("No open sessions").waitFor();
-      await a.nav("Settings");
+      await a.shot("empty-hosts");
+      await a.nav("Keys");
+      await a.page.getByText("No keys yet").waitFor();
+      await a.nav("Ports");
+      await a.page.getByText("Add a host first.").waitFor();
+      await a.nav("Commands");
+      await a.page.getByText("No saved commands").waitFor();
+      await settings(a, "SSH config");
       await a.page.getByText("There is no config file yet").waitFor();
     });
     return a;

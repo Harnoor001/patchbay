@@ -1,9 +1,9 @@
 import { create } from "zustand";
 import { asError, ipc } from "./ipc";
 import type { Layout } from "./layout";
-import type { AppError, ConfigStatus, ConnectionInfo, ForwardStatus, Host, ImportCandidate, Probe, Question, Settings, Snapshot, Stage, Stats, Transfer } from "./types";
+import type { AppError, ConfigStatus, ConnectionInfo, ForwardStatus, Host, ImportCandidate, Probe, Question, Settings, Snapshot, Stage, Stats, Transfer, Workspace } from "./types";
 
-export type View = "overview" | "hosts" | "keys" | "sessions" | "ports" | "commands" | "settings";
+export type View = "hosts" | "keys" | "sessions" | "ports" | "commands" | "settings";
 
 /** What a pane shows. The first three are terminals. */
 export type PaneKind = { kind: "shell" } | { kind: "local" } | { kind: "container"; id: string; name: string; logs: boolean } | { kind: "files" } | { kind: "server" };
@@ -108,11 +108,13 @@ interface State {
   dragging: boolean;
   sheet: SheetState | null;
   palette: boolean;
-  sidebar: boolean;
   /** The theme in use, after "match system" is worked out. */
   look: "light" | "dark";
-  selectedKey: string | null;
+  /** The name that is chosen on each page. */
+  chosen: Partial<Record<View, string>>;
   keyDialog: "generate" | null;
+  /** A workspace being named: an existing one, or a new one for a host. */
+  naming: { w?: Workspace; hostId?: string } | null;
   importing: ImportCandidate | null;
   /** The host someone wants to reach with a different key, just this once. */
   pickKeyFor: string | null;
@@ -134,7 +136,7 @@ interface State {
 export const useStore = create<State>(() => ({
   snap: null,
   fatal: null,
-  view: "overview",
+  view: "hosts",
   tabs: [],
   groups: [],
   activeTab: null,
@@ -145,10 +147,10 @@ export const useStore = create<State>(() => ({
   dragging: false,
   sheet: null,
   palette: false,
-  sidebar: true,
   look: "light",
-  selectedKey: null,
+  chosen: {},
   keyDialog: null,
+  naming: null,
   importing: null,
   pickKeyFor: null,
   installing: null,
@@ -254,6 +256,9 @@ export function saveSettings(change: (s: Settings) => Settings) {
 export function go(view: View) {
   set({ view, palette: false });
 }
+
+/** Opens a page on one of its names. */
+export const choose = (view: View, id: string) => set((s) => ({ view, palette: false, chosen: { ...s.chosen, [view]: id } }));
 
 /** Which hosts have an open connection, for status everywhere in the app. */
 export function liveHosts(tabs: Tab[]): Record<string, "connected" | "connecting"> {

@@ -128,6 +128,7 @@ fn refused(what: &str) -> AppError {
         .hint("This account may only be allowed to transfer files or forward ports.")
 }
 
+#[allow(clippy::too_many_arguments)] // Each one is a different thing the session needs.
 pub async fn run(
     conn: &Connection,
     channel: Channel<Msg>,

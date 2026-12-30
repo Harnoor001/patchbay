@@ -1,13 +1,14 @@
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { Icon } from "../components/Icon";
-import { Cable, Jack } from "../components/Jack";
+import { Cursor } from "../components/Cursor";
+import { Page } from "../components/Page";
 import { type Release, updateNow } from "../components/updates";
 import { Button, Check, Dialog, Field, IconButton, SecretInput, Segmented } from "../components/ui";
 import { list, plural } from "../lib/format";
-import { FINISHES, SIZES, nextSize } from "../lib/finish";
+import { SIZES, nextSize } from "../lib/sizes";
 import { asError, ipc } from "../lib/ipc";
-import { attempt, refresh, saveSettings, toast, useStore } from "../lib/store";
-import type { Finish, TerminalSettings } from "../lib/types";
+import { attempt, choose, refresh, saveSettings, toast, useStore } from "../lib/store";
+import type { TerminalSettings } from "../lib/types";
 import { PALETTES, terminalColours } from "../terminal/themes";
 import { terminalTheme } from "../terminal/sessions";
 import { Authorities } from "./Authorities";
@@ -15,22 +16,41 @@ import { restoreKey } from "./Keys";
 
 const FONTS = ["", "SF Mono", "Menlo", "Monaco", "JetBrains Mono", "Fira Code", "MesloLGS NF"];
 
+/** Every settings page has a name in the list and its controls beside it. */
 export function Settings() {
+  const hidden = useStore((s) => s.snap!.keys.filter((k) => k.hidden).length);
+  const picked = useStore((s) => s.chosen.settings);
+  const pages: { id: string; name: string; page: () => ReactNode }[] = [
+    { id: "look", name: "Appearance", page: () => <Look /> },
+    { id: "terminal", name: "Terminal", page: () => <TerminalPage /> },
+    { id: "open", name: "Opening a host", page: () => <OpenIn /> },
+    { id: "protection", name: "Protection", page: () => <Protection /> },
+    { id: "authorities", name: "Authorities", page: () => <Authorities /> },
+    { id: "config", name: "SSH config", page: () => <ConfigImport /> },
+    { id: "backup", name: "Backup", page: () => <Backup /> },
+    ...(hidden ? [{ id: "removed", name: "Removed keys", page: () => <Removed /> }] : []),
+    { id: "privacy", name: "Privacy", page: () => <Privacy /> },
+    { id: "updates", name: "Updates", page: () => <Updates /> },
+  ];
+  const current = pages.find((p) => p.id === picked) ?? pages[0];
+  return (
+    <Page
+      label="Settings"
+      wide
+      groups={[{ id: "settings", names: pages.map((p) => ({ id: p.id, name: p.name, state: null })) }]}
+      chosen={current.id}
+      onChoose={(id) => choose("settings", id)}
+      panel={<div key={current.id} className="settings">{current.page()}</div>}
+    />
+  );
+}
+
+function OpenIn() {
   const snap = useStore((s) => s.snap)!;
   const s = snap.settings;
-  const t = s.terminal;
-  const edit = (c: Partial<TerminalSettings>) => saveSettings((x) => ({ ...x, terminal: { ...x.terminal, ...c } }));
-  const colours = terminalColours(t.palette, terminalTheme(t), s.finish);
-  const hidden = snap.keys.filter((k) => k.hidden);
-  const [custom, setCustom] = useState(!FONTS.includes(t.fontFamily));
-
   return (
-    <div className="page settings">
-      <header className="page-head" data-tauri-drag-region="deep"><h1>Settings</h1></header>
-
-      <section>
-        <h2>When you click a host</h2>
-        <div className="choices" role="radiogroup" aria-label="Where connections open">
+    <>
+      <div className="choices" role="radiogroup" aria-label="Where connections open">
           {[{ id: "builtin", name: "Open it in Patchbay", note: "Uses saved passwords and passphrases, shows live status, and reconnects in place." }, ...snap.terminals.map((x) => ({ id: x.id, name: `Open it in ${x.name}`, note: "Runs ssh there. Saved passwords cannot be passed on, so you type them in that window." }))].map((o) => (
             <label key={o.id} className={s.openIn === o.id ? "on" : ""}>
               <input type="radio" name="open-in" checked={s.openIn === o.id} onChange={() => saveSettings((x) => ({ ...x, openIn: o.id }))} />
@@ -39,31 +59,34 @@ export function Settings() {
           ))}
         </div>
         <p className="muted">For a single connection, choose from the host’s own menu instead.</p>
-      </section>
+    </>
+  );
+}
 
-      <section>
-        <h2>Appearance</h2>
-        <Segmented label="Theme" value={s.theme} onChange={(theme) => saveSettings((x) => ({ ...x, theme }))} options={[{ value: "system", label: "Match system" }, { value: "light", label: "Light" }, { value: "dark", label: "Dark" }]} />
-        <div className="finishes" role="radiogroup" aria-label="Finish">
-          {FINISHES.map((f) => (
-            <label key={f.id} className={s.finish === f.id ? "on" : ""}>
-              <input type="radio" name="finish" checked={s.finish === f.id} onChange={() => saveSettings((x) => ({ ...x, finish: f.id }))} />
-              <Swatch finish={f.id} />
-              {f.name}
-            </label>
-          ))}
-        </div>
+function Look() {
+  const s = useStore((x) => x.snap!.settings);
+  return (
+    <>
+      <Segmented label="Theme" value={s.theme} onChange={(theme) => saveSettings((x) => ({ ...x, theme }))} options={[{ value: "system", label: "Match system" }, { value: "light", label: "Light" }, { value: "dark", label: "Dark" }]} />
         <div className="stepper" role="group" aria-label="Interface text size">
-          <span className="grow"><strong>Text size</strong><small>The whole interface grows with it. The terminal&rsquo;s own size is below.</small></span>
+          <span className="grow"><strong>Text size</strong><small>The whole interface grows with it. The terminal&rsquo;s own size is on its page.</small></span>
           <Button disabled={s.interfaceSize <= SIZES[0]} aria-label="Smaller text" onClick={() => resize(-1)}><span className="a-small">A</span></Button>
           <output aria-live="polite">{s.interfaceSize}%</output>
           <Button disabled={s.interfaceSize >= SIZES.at(-1)!} aria-label="Larger text" onClick={() => resize(1)}><span className="a-large">A</span></Button>
         </div>
-      </section>
+    </>
+  );
+}
 
-      <section>
-        <h2>Terminal</h2>
-        <pre className="sample" style={{ background: colours.background, color: colours.foreground, fontFamily: `${t.fontFamily ? `"${t.fontFamily}", ` : ""}"Commit Mono", Menlo, monospace`, fontSize: t.fontSize, lineHeight: t.lineHeight }}>
+function TerminalPage() {
+  const s = useStore((x) => x.snap!.settings);
+  const t = s.terminal;
+  const edit = (c: Partial<TerminalSettings>) => saveSettings((x) => ({ ...x, terminal: { ...x.terminal, ...c } }));
+  const colours = terminalColours(t.palette, terminalTheme(t));
+  const [custom, setCustom] = useState(!FONTS.includes(t.fontFamily));
+  return (
+    <>
+      <pre className="sample" style={{ background: colours.background, color: colours.foreground, fontFamily: `${t.fontFamily ? `"${t.fontFamily}", ` : ""}"Commit Mono", Menlo, monospace`, fontSize: t.fontSize, lineHeight: t.lineHeight }}>
           <span style={{ color: colours.green }}>researcher@dgx</span>:<span style={{ color: colours.blue }}>~/runs</span>$ nvidia-smi -L{"\n"}
           GPU 0: <span style={{ color: colours.yellow }}>H100</span> <span style={{ color: colours.brightBlack }}># 0O 1lI |{"{}"}[]</span>{"\n"}
           <span style={{ color: colours.red }}>error</span> <span style={{ color: colours.magenta }}>warning</span> <span style={{ color: colours.cyan }}>note</span>
@@ -93,53 +116,34 @@ export function Settings() {
           <Check checked={s.restoreTabs} onChange={(restoreTabs) => saveSettings((x) => ({ ...x, restoreTabs }))}>Bring back my tabs when Patchbay opens</Check>
           <Check checked={s.confirmClose} onChange={(confirmClose) => saveSettings((x) => ({ ...x, confirmClose }))}>Ask before closing a connected session</Check>
         </div>
-      </section>
+    </>
+  );
+}
 
-      <Protection />
-
-      <Authorities />
-
-      <ConfigImport />
-
-      <Backup />
-
-      {hidden.length > 0 && (
-        <section>
-          <h2>Removed keys</h2>
-          <p className="muted">Taken out of Patchbay. Their files are still on this computer.</p>
+function Removed() {
+  const hidden = useStore((s) => s.snap!.keys).filter((k) => k.hidden);
+  return (
+    <>
+      <p className="muted">Taken out of Patchbay. Their files are still on this computer.</p>
           <ul className="pick-list">
             {hidden.map((k) => (
-              <li key={k.id} className="pick-row"><Jack cord={k.cord} state="plug" /><span className="grow"><strong>{k.name}</strong><small>{k.fileName}</small></span><Button small onClick={() => void restoreKey(k.id)}>Bring back</Button></li>
+              <li key={k.id} className="pick-row"><span className="grow"><strong>{k.name}<Cursor cord={k.cord} state="live" /></strong><small>{k.fileName}</small></span><Button small onClick={() => void restoreKey(k.id)}>Bring back</Button></li>
             ))}
           </ul>
-        </section>
-      )}
+    </>
+  );
+}
 
-      <section>
-        <h2>Privacy</h2>
-        <ul className="plain">
+const Privacy = () => (
+  <ul className="plain">
           <li>Private keys stay in their files and are only read to sign in. Uploads leave them out.</li>
           <li>Passwords and passphrases you choose to save go to Keychain, never to Patchbay&rsquo;s own files.</li>
           <li>Trusted servers are kept in ~/.ssh/known_hosts, shared with ssh.</li>
           <li>Patchbay connects only to the servers you ask it to, and to GitHub if you let it look for new versions. It has no account, sync or analytics.</li>
         </ul>
-      </section>
-
-      <Updates />
-    </div>
-  );
-}
+);
 
 const resize = (by: number) => saveSettings((x) => ({ ...x, interfaceSize: nextSize(x.interfaceSize, by) }));
-
-/** The case, a sheet and a cord in one finish. */
-function Swatch({ finish }: { finish: Finish }) {
-  return (
-    <span className="swatch plate" data-finish={finish}>
-      <svg viewBox="0 0 120 64" aria-hidden><Cable className="live" style={{ color: "var(--cord-1)" }} d="M-6 20C40 24 62 56 126 40" /></svg>
-    </span>
-  );
-}
 
 function Updates() {
   const snap = useStore((x) => x.snap)!;
@@ -152,17 +156,16 @@ function Updates() {
     setFound(r.ok ? r.value : undefined);
   };
   return (
-    <section>
-      <h2>Patchbay {snap.version}</h2>
-      <p className="muted" role="status">
-        {found ? <>Version {found.version} is out. <button type="button" className="link" onClick={() => void attempt(ipc.call("open_url", { text: found.url }))}>See what is new</button></> : found === null ? "This is the newest version." : "GitHub is asked for the version number of the newest release. Nothing about you or your servers is sent."}
+    <>
+      <p role="status">
+        This is version {snap.version}. {found ? <>Version {found.version} is out. <button type="button" className="link" onClick={() => void attempt(ipc.call("open_url", { text: found.url }))}>See what is new</button></> : found === null ? "There is no newer one." : "GitHub is asked for the version number of the newest release. Nothing about you or your servers is sent."}
       </p>
       <div className="row">
         {found && snap.canUpdate && <Button tone="primary" icon="download" busy={busy} onClick={() => updateNow(found, setBusy)}>Update now</Button>}
         <Button icon="reload" busy={busy && !found} disabled={busy} onClick={() => void look()}>Look for a new version</Button>
       </div>
       <div className="checks"><Check checked={snap.settings.updates === "on"} onChange={(on) => saveSettings((x) => ({ ...x, updates: on ? "on" : "off" }))}>Look once a day and tell me</Check></div>
-    </section>
+    </>
   );
 }
 
@@ -177,8 +180,7 @@ function Protection() {
     setBusy(false);
   };
   return (
-    <section>
-      <h2>Protection</h2>
+    <>
       <div className="checks">
         {canTouchId && (
           <Check checked={s.touchId} disabled={busy} onChange={(on) => void change("set_touch_id", on)}>
@@ -202,7 +204,7 @@ function Protection() {
           </ul>
         </>
       )}
-    </section>
+    </>
   );
 }
 
@@ -215,15 +217,14 @@ function Backup() {
     if (r.ok && r.value) setOpen(r.value);
   };
   return (
-    <section>
-      <h2>Backup</h2>
+    <>
       <p className="muted">One encrypted file with your hosts, ports, commands and settings, to keep safe or move to another Mac. Private keys are never in it.</p>
       <div className="row">
         <Button icon="download" onClick={() => setOpen("make")}>Make a backup</Button>
         <Button icon="import" onClick={() => void pick()}>Restore from a backup</Button>
       </div>
       {open === "make" ? <MakeBackup onClose={() => setOpen(null)} /> : open && <Restore {...open} onClose={() => setOpen(null)} />}
-    </section>
+    </>
   );
 }
 
@@ -307,8 +308,7 @@ function ConfigImport() {
     setBusy(false);
   };
   return (
-    <section>
-      <h2>~/.ssh/config</h2>
+    <>
       {!config.exists ? (
         <p className="muted">There is no config file yet, so there is nothing to import.</p>
       ) : (
@@ -324,7 +324,7 @@ function ConfigImport() {
                   {i.proxyJump.length > 0 && <small>Through {i.proxyJump.join(", ")}</small>}
                   {i.notes.map((n) => <small key={n}><Icon name="alert" size={12} /> {n}</small>)}
                 </span>
-                <span className={i.state === "new" || i.state === "changed" ? "tag tag-on" : "muted"}>{STATE[i.state]}</span>
+                <span className={i.state === "new" || i.state === "changed" ? "tag" : "muted"}>{STATE[i.state]}</span>
                 {i.state !== "imported" && <Button small disabled={busy} onClick={() => void take([i.alias])}>{i.state === "changed" ? "Update" : "Import"}</Button>}
                 {i.state === "new" && <Button small tone="ghost" onClick={async () => { if ((await attempt(ipc.call("ignore_config", { aliases: [i.alias] }))).ok) await refresh(); }}>Ignore</Button>}
               </li>
@@ -333,7 +333,7 @@ function ConfigImport() {
           {fresh.length > 1 && <Button busy={busy} icon="import" onClick={() => void take(fresh.map((i) => i.alias))}>Import all {fresh.length}</Button>}
         </>
       )}
-      <Check checked={watch} onChange={(watchSshConfig) => saveSettings((x) => ({ ...x, watchSshConfig }))}>Tell me on the Overview when this file has new entries</Check>
-    </section>
+      <Check checked={watch} onChange={(watchSshConfig) => saveSettings((x) => ({ ...x, watchSshConfig }))}>Tell me when this file has new entries</Check>
+    </>
   );
 }

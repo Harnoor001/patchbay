@@ -1,13 +1,16 @@
 import { useEffect, useState } from "react";
 import { Icon } from "../components/Icon";
-import { CORD_NAMES, Cable, Jack, cordColor } from "../components/Jack";
+import { Cursor } from "../components/Cursor";
 import { ask } from "../components/Overlays";
+import { Acts, Address, Editable, Fact, Facts, Page } from "../components/Page";
+import { plugMenu } from "../components/hostMenu";
 import { Button, Check, CopyButton, Dialog, Field, MenuButton, SecretInput, Segmented, cx } from "../components/ui";
-import { date, list, plural } from "../lib/format";
-import { byUse, hostsUsing } from "../lib/hosts";
+import { CORD_NAMES } from "../lib/cords";
+import { date, list } from "../lib/format";
+import { address, byUse, hostsUsing } from "../lib/hosts";
 import { asError, ipc } from "../lib/ipc";
 import { advice } from "../lib/keyAdvice";
-import { attempt, get, refresh, set, tidy, toast, useStore } from "../lib/store";
+import { attempt, choose, get, go, refresh, set, tidy, toast, useStore } from "../lib/store";
 import type { ImportCandidate, Key } from "../lib/types";
 
 export const keyType = (k: { algorithm: string | null; bits: number | null }) =>
@@ -16,8 +19,11 @@ export const keyType = (k: { algorithm: string | null; bits: number | null }) =>
 /** Starts an import, whether the file was chosen or dropped on the window. */
 export function offerImport(c: ImportCandidate) {
   const known = get().snap?.keys.find((k) => k.id === c.alreadyKnown && !k.hidden);
-  set({ view: "keys", selectedKey: known?.id ?? get().selectedKey, importing: known ? null : c });
-  if (known) toast(`That key is already here as ${known.name}.`);
+  go("keys");
+  set({ importing: known ? null : c });
+  if (!known) return;
+  choose("keys", known.id);
+  toast(`That key is already here as ${known.name}.`);
 }
 
 /** What is wrong with a key, most serious first. */
@@ -35,11 +41,15 @@ function problems(k: Key): string[] {
 
 export function Keys() {
   const snap = useStore((s) => s.snap)!;
-  const selected = useStore((s) => s.selectedKey);
+  const picked = useStore((s) => s.chosen.keys);
   const dialog = useStore((s) => s.keyDialog);
   const candidate = useStore((s) => s.importing);
-  const keys = snap.keys.filter((k) => !k.hidden).sort((a, b) => hostsUsing(b.id, snap.hosts).length - hostsUsing(a.id, snap.hosts).length || a.name.localeCompare(b.name));
-  const current = keys.find((k) => k.id === selected) ?? keys[0];
+  const [text, setText] = useState("");
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const all = snap.keys.filter((k) => !k.hidden).sort((a, b) => hostsUsing(b.id, snap.hosts).length - hostsUsing(a.id, snap.hosts).length || a.name.localeCompare(b.name));
+  const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+  const keys = all.filter((k) => words.every((w) => [k.name, k.description, k.fileName, keyType(k)].join("\n").toLowerCase().includes(w)));
+  const current = keys.find((k) => k.id === picked) ?? keys[0];
 
   const pick = async () => {
     const r = await attempt(ipc.call<ImportCandidate | null>("pick_import"));
@@ -47,62 +57,72 @@ export function Keys() {
   };
 
   return (
-    <div className="page keys">
-      <header className="page-head" data-tauri-drag-region="deep">
-        <h1>SSH keys</h1>
-        <div className="row">
-          <Button icon="import" onClick={pick}>Import a key</Button>
-          <Button tone="primary" icon="plus" onClick={() => set({ keyDialog: "generate" })}>Generate a key</Button>
-        </div>
-      </header>
-      {!keys.length ? (
-        <div className="empty">
-          <h2>No keys found in {tidy(snap.sshDir)}</h2>
-          <p>Generate a new one, or import a key file from somewhere else on this computer.</p>
-          <div className="row">
-            <Button tone="primary" icon="plus" onClick={() => set({ keyDialog: "generate" })}>Generate a key</Button>
-            <Button icon="import" onClick={pick}>Import a key</Button>
-          </div>
-        </div>
-      ) : (
-        <div className="split">
-          <ul className="key-list" aria-label="Keys">
-            {keys.map((k) => {
-              const n = hostsUsing(k.id, snap.hosts).length;
-              const bad = problems(k)[0];
-              return (
-                <li key={k.id}>
-                  <button type="button" aria-current={k.id === current?.id || undefined} onClick={() => set({ selectedKey: k.id })}>
-                    <Jack cord={k.cord} state="plug" />
-                    <span className="grow">
-                      <strong>{k.name}</strong>
-                      <small>{k.description || keyType(k)}</small>
-                    </span>
-                    {bad ? <small className="warn">{bad}</small> : <small>{n ? plural(n, "host") : "Unused"}</small>}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-          {current && <Detail key={current.id} k={current} />}
-        </div>
-      )}
+    <>
+      <Page
+        label="Keys"
+        groups={[{
+          id: "keys",
+          names: keys.map((k) => {
+            const used = hostsUsing(k.id, snap.hosts).map((x) => x.host.name);
+            const bad = problems(k)[0];
+            const opens = used.length ? list(used) : "Not used yet";
+            return {
+              id: k.id, name: k.name, cord: k.cord, state: used.length ? "live" : "idle", says: used.length ? `opens ${opens}` : opens,
+              note: <span title={opens}>{opens}</span>, more: bad ? <span className="bad">{bad}</span> : keyType(k),
+            };
+          }),
+        }]}
+        rows={all.length}
+        every={all.map((x) => x.name)}
+        picked={picked === current?.id}
+        chosen={current?.id}
+        onChoose={(id) => choose("keys", id)}
+        onOpen={setRenaming}
+        renaming={renaming ? { id: renaming, label: "Key name", done: (name) => {
+          const k = all.find((x) => x.id === renaming);
+          setRenaming(null);
+          if (k && name) void edit(k, { name });
+        } } : null}
+        find={all.length ? { value: text, set: setText, placeholder: "Type to find a key" } : undefined}
+        panel={current && <Detail key={current.id} k={current} onRename={() => setRenaming(current.id)} />}
+        empty={
+          !all.length ? (
+            <div className="nothing">
+              <h1>No keys yet</h1>
+              <p>There are none in {tidy(snap.sshDir)}. Generate one, or import a key file from somewhere else on this computer.</p>
+              <div className="row">
+                <Button tone="primary" onClick={() => set({ keyDialog: "generate" })}>Generate a key</Button>
+                <Button onClick={pick}>Import a key</Button>
+              </div>
+            </div>
+          ) : !keys.length ? (
+            <div className="nothing"><h1>No key matches</h1><div className="row"><Button onClick={() => setText("")}>Clear search</Button></div></div>
+          ) : undefined
+        }
+        foot={
+          <>
+            <button type="button" onClick={() => void pick()}>Import a key</button>
+            <button type="button" className="strong" onClick={() => set({ keyDialog: "generate" })}>Generate a key</button>
+          </>
+        }
+      />
       {dialog === "generate" && <Generate />}
       {candidate && <Import c={candidate} onClose={() => set({ importing: null })} />}
-    </div>
+    </>
   );
 }
 
-function Detail({ k }: { k: Key }) {
+async function edit(k: Key, change: Partial<{ name: string; description: string; cord: number }>) {
+  if ((await attempt(ipc.call("edit_key", { id: k.id, name: k.name, description: k.description, cord: k.cord, ...change }))).ok) await refresh();
+}
+
+function Detail({ k, onRename }: { k: Key; onRename: () => void }) {
   const snap = useStore((s) => s.snap)!;
-  const [name, setName] = useState(k.name);
-  const [description, setDescription] = useState(k.description);
   const [pub, setPub] = useState<{ line: string; block: string } | null>(null);
   const [form, setForm] = useState<"line" | "block">("line");
   const [unlock, setUnlock] = useState<"agent" | "public" | null>(null);
   const used = hostsUsing(k.id, snap.hosts);
   const old = advice(k);
-  const dirty = name !== k.name || description !== k.description;
 
   useEffect(() => {
     let on = true;
@@ -110,9 +130,6 @@ function Detail({ k }: { k: Key }) {
     return () => void (on = false);
   }, [k]);
 
-  const edit = async (change: Partial<{ name: string; description: string; cord: number }>) => {
-    if ((await attempt(ipc.call("edit_key", { id: k.id, name, description, cord: k.cord, ...change }))).ok) await refresh();
-  };
   const act = async (call: string, done?: string) => {
     const r = await attempt(ipc.call(call, { id: k.id }));
     if (r.ok) {
@@ -132,51 +149,99 @@ function Detail({ k }: { k: Key }) {
       else void attempt(Promise.reject(e));
     }
   };
+  const remove = () =>
+    ask({
+      title: `Remove ${k.name} from Patchbay?`,
+      body: <><p>It disappears from these lists. <strong>The key files stay where they are</strong>, so ssh and other apps keep working.</p><p>You can bring it back from Settings.</p></>,
+      action: "Remove from Patchbay",
+      run: async () => {
+        if (await act("remove_key", `Removed ${k.name}. Its files were not touched.`)) set((s) => ({ chosen: { ...s.chosen, keys: undefined } }));
+      },
+    });
 
   return (
-    <article className="key-detail">
-      <div className="key-title plate">
-        <svg className="key-art" viewBox="0 0 300 120" preserveAspectRatio="xMaxYMid slice" aria-hidden>
-          {used.length > 0 && <Cable className="live" style={{ color: cordColor(k.cord) }} d="M238 50C240 116 128 58 52 132" />}
-        </svg>
-        <Jack size={44} cord={k.cord} state={used.length ? "plug" : "idle"} />
-        <input className="title-input" aria-label="Key name" value={name} maxLength={80} onChange={(e) => setName(e.target.value)} onBlur={() => dirty && name.trim() && void edit({})} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
-        <input className="description-input" aria-label="Description" placeholder="Add a description, such as Lab H100" value={description} maxLength={300} onChange={(e) => setDescription(e.target.value)} onBlur={() => dirty && name.trim() && void edit({})} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
-      </div>
+    <>
+      <Acts>
+        {pub && <CopyButton tone="primary" icon={null} copy={async () => (await attempt(ipc.call("copy_public_key", { id: k.id, form }))).ok}>Copy public key</CopyButton>}
+        {(k.hasPrivate || k.inAgent) && snap.hosts.length > 0 && (
+          <MenuButton
+            className="btn btn-plain"
+            label="Put on a server"
+            items={() => [
+              { heading: `Put ${k.name} on` },
+              ...[...snap.hosts].sort(byUse).map((h) => ({ label: h.name, icon: "hosts" as const, run: () => set({ installing: { hostId: h.id, profileId: h.defaultProfileId, keyId: k.id } }) })),
+            ]}
+          >
+            Put on a server
+          </MenuButton>
+        )}
+        <MenuButton
+          className="btn btn-plain"
+          label={`More for ${k.name}`}
+          right
+          items={() => [
+            { label: "Rename", icon: "edit", run: onRename },
+            { label: "Replace this key\u2026", icon: "reload", disabled: !used.length, run: () => set({ replacing: k.id }) },
+            "line",
+            { label: "Remove from Patchbay\u2026", icon: "close", note: used.length ? "In use" : undefined, disabled: used.length > 0, run: remove },
+          ]}
+        >
+          More
+        </MenuButton>
+      </Acts>
 
+      {k.tooOpen && (
+        <div className="failure" role="status">
+          <h3>Other accounts on this computer can read it</h3>
+          <p>ssh refuses keys like this one.</p>
+          <div className="row"><Button small tone="primary" onClick={() => void act("fix_key_permissions", "Only you can read this key now.")}>Make it private</Button></div>
+        </div>
+      )}
       {old && (
-        <div className={cx("notice", old.weak && "notice-warn")}>
-          <Icon name={old.weak ? "warn" : "alert"} />
-          <p>{old.long}</p>
-          {used.length > 0 && <button type="button" className="link" onClick={() => set({ replacing: k.id })}>Replace it</button>}
+        <div className="failure">
+          <h3 className={cx(!old.weak && "plain-head")}>{old.long}</h3>
+          {used.length > 0 && <p><button type="button" className="link" onClick={() => set({ replacing: k.id })}>Replace it</button></p>}
         </div>
       )}
 
-      <dl className="facts">
-        <div><dt>File</dt><dd><code>{tidy(k.privatePath ?? k.publicPath)}</code></dd></div>
-        <div><dt>Type</dt><dd>{keyType(k)}</dd></div>
-        <div><dt>{k.origin === "imported" ? "Imported" : "Created"}</dt><dd>{date(k.origin === "imported" ? k.addedAt : k.createdAt)}</dd></div>
-        <div className="wide"><dt>Fingerprint</dt><dd><code>{k.fingerprint ?? "Hidden until the key is unlocked"}</code></dd></div>
+      <Facts>
+        <Fact name="About"><Editable label="Description" placeholder="Add a description" value={k.description} max={300} onSave={(description) => void edit(k, { description })} /></Fact>
+        <Fact name="Type">{keyType(k)}</Fact>
+        <Fact name="File"><code>{tidy(k.privatePath ?? k.publicPath)}</code></Fact>
+        <Fact name="Fingerprint"><code>{k.fingerprint ?? "Hidden until the key is unlocked"}</code></Fact>
+        <Fact name={k.origin === "imported" ? "Imported" : "Created"}>{date(k.origin === "imported" ? k.addedAt : k.createdAt)}</Fact>
         {k.certificate && (
-          <div className="wide">
-            <dt>Certificate</dt>
-            <dd>
-              <span>{k.certificate.name || "Unnamed"}, for {list(k.certificate.users) || "nobody"}. </span>
-              <span className={cx(k.certificate.expired && "warn")}>{k.certificate.expired ? `Expired on ${date(k.certificate.until)}, so it is not used.` : k.certificate.until ? `Valid until ${date(k.certificate.until)}.` : "Does not expire."}</span>
-            </dd>
-          </div>
+          <Fact name="Certificate">
+            {k.certificate.name || "Unnamed"}, for {list(k.certificate.users) || "nobody"}.{" "}
+            <span className={cx(k.certificate.expired && "bad")}>{k.certificate.expired ? `Expired on ${date(k.certificate.until)}, so it is not used.` : k.certificate.until ? `Valid until ${date(k.certificate.until)}.` : "Does not expire."}</span>
+          </Fact>
         )}
-        <div className="wide">
-          <dt>Cord</dt>
-          <dd className="cord-picker" role="radiogroup" aria-label="Cord colour">
+        <Fact name="Colour">
+          <div className="colours" role="radiogroup" aria-label="Colour">
             {CORD_NAMES.map((n, i) => (
-              <button key={n} type="button" role="radio" aria-checked={i === k.cord} aria-label={n} title={n} onClick={() => void edit({ cord: i })}><Jack cord={i} state="plug" size={24} /></button>
+              <button key={n} type="button" role="radio" aria-checked={i === k.cord} aria-label={n} title={n} onClick={() => void edit(k, { cord: i })}><Cursor cord={i} state="live" /></button>
             ))}
-          </dd>
-        </div>
-      </dl>
+          </div>
+        </Fact>
+      </Facts>
 
-      <section className="half half-public">
+      <section>
+        <h2>Opens</h2>
+        <ul className="opens">
+          {used.map(({ host, profiles }) => (
+            <li key={host.id}>
+              <button type="button" onClick={() => choose("hosts", host.id)}>
+                <strong>{host.name}<Cursor cord={k.cord} /></strong>
+                {profiles.map((p) => <small key={p.id}><Address>{address(p)}</Address>{host.profiles.length > 1 && ` as ${p.name}`}</small>)}
+              </button>
+            </li>
+          ))}
+        </ul>
+        {!used.length && <p className="muted">No host yet.</p>}
+        {snap.hosts.length > 0 && <div className="row"><MenuButton className="link" label={`Use ${k.name} for a host`} items={() => plugMenu(k)}>Use it for a host</MenuButton></div>}
+      </section>
+
+      <section className="half">
         <header>
           <h2>Public key</h2>
           <p>Safe to share. Give it to a server or a service to be let in.</p>
@@ -186,9 +251,8 @@ function Detail({ k }: { k: Key }) {
             <Segmented label="Format" value={form} onChange={setForm} options={[{ value: "line", label: "Key only" }, { value: "block", label: "With description" }]} />
             <pre className="public-text" tabIndex={0} aria-label="Public key">{pub[form].trim()}</pre>
             <div className="row">
-              <CopyButton tone="primary" copy={async () => (await attempt(ipc.call("copy_public_key", { id: k.id, form }))).ok}>Copy public key</CopyButton>
               <Button
-                icon="download"
+                small
                 onClick={async () => {
                   const r = await attempt(ipc.call<string | null>("export_public_key", { id: k.id }));
                   if (r.ok && r.value) toast(`Saved ${r.value.split("/").at(-1)}.`);
@@ -198,7 +262,7 @@ function Detail({ k }: { k: Key }) {
               </Button>
               {snap.canShare && (
                 <Button
-                  icon="share"
+                  small
                   onClick={(e) => {
                     const r = e.currentTarget.getBoundingClientRect();
                     void attempt(ipc.call("share_public_key", { id: k.id, form, x: r.left + r.width / 2, y: r.bottom }));
@@ -207,33 +271,21 @@ function Detail({ k }: { k: Key }) {
                   Share
                 </Button>
               )}
-              {(k.hasPrivate || k.inAgent) && snap.hosts.length > 0 && (
-                <MenuButton
-                  className="btn btn-plain"
-                  label="Put on a server"
-                  items={() => [
-                    { heading: `Put ${k.name} on` },
-                    ...[...snap.hosts].sort(byUse).map((h) => ({ label: h.name, icon: "hosts" as const, run: () => set({ installing: { hostId: h.id, profileId: h.defaultProfileId, keyId: k.id } }) })),
-                  ]}
-                >
-                  <Icon name="upload" /> Put on a server
-                </MenuButton>
-              )}
-              {!k.hasPublic && k.hasPrivate && <Button icon="fileKey" onClick={() => void withPassphrase("public")}>Create .pub file</Button>}
+              {!k.hasPublic && k.hasPrivate && <Button small onClick={() => void withPassphrase("public")}>Create .pub file</Button>}
             </div>
-            {k.mismatched && <p className="warn">The .pub file beside this key belongs to a different key. This is the right one, read from the private key.</p>}
+            {k.mismatched && <p className="bad">The .pub file beside this key belongs to a different key. This is the right one, read from the private key.</p>}
           </>
         ) : (
           <>
             <p className="muted">The public half is not on this computer as a file. It can be worked out from the private key.</p>
-            {k.hasPrivate && <div className="row"><Button icon="fileKey" onClick={() => void withPassphrase("public")}>Create .pub file</Button></div>}
+            {k.hasPrivate && <div className="row"><Button small onClick={() => void withPassphrase("public")}>Create .pub file</Button></div>}
           </>
         )}
       </section>
 
-      <section className="half half-private">
+      <section className="half">
         <header>
-          <h2><Icon name="lock" size={15} /> Private key</h2>
+          <h2><Icon name="lock" size={14} /> Private key</h2>
           <p>{k.hasPrivate ? "Stays in its file on this computer. Patchbay never shows it or sends it anywhere." : k.privatePath ? "The file is missing. Put it back, or choose another key for the hosts that use it." : "Not on this computer. Hosts can use it only through the SSH agent."}</p>
         </header>
         {k.hasPrivate && (
@@ -241,60 +293,20 @@ function Detail({ k }: { k: Key }) {
             <ul className="states">
               <li>{k.hardware ? "Held on a security key" : k.encrypted ? "Protected by a passphrase" : "No passphrase"}{k.hasSavedPassphrase && ", saved in Keychain"}</li>
               <li>{k.inAgent ? "Loaded in the SSH agent" : "Not in the SSH agent"}</li>
-              <li className={cx(k.tooOpen && "warn")}>{k.tooOpen ? "Other accounts on this computer can read it" : "Only you can read it"}</li>
+              {!k.tooOpen && <li>Only you can read it</li>}
             </ul>
             <div className="row">
-              {k.tooOpen && <Button tone="primary" onClick={() => void act("fix_key_permissions", "Only you can read this key now.")}>Make it private</Button>}
               {snap.agentRunning && !k.hardware && (k.inAgent
-                ? <Button icon="agent" onClick={() => void act("remove_from_agent", `${k.name} is no longer in the agent.`)}>Remove from agent</Button>
-                : <Button icon="agent" onClick={() => void withPassphrase("agent")}>Add to agent</Button>)}
-              {k.hasSavedPassphrase && <Button onClick={() => void act("forget_passphrase", "Forgot the saved passphrase.")}>Forget passphrase</Button>}
-              <Button icon="reveal" onClick={() => void act("reveal_key")}>Show in Finder</Button>
+                ? <Button small onClick={() => void act("remove_from_agent", `${k.name} is no longer in the agent.`)}>Remove from agent</Button>
+                : <Button small onClick={() => void withPassphrase("agent")}>Add to agent</Button>)}
+              {k.hasSavedPassphrase && <Button small onClick={() => void act("forget_passphrase", "Forgot the saved passphrase.")}>Forget passphrase</Button>}
+              <Button small onClick={() => void act("reveal_key")}>Show in Finder</Button>
             </div>
           </>
         )}
       </section>
-
-      <section className="half">
-        <header className="half-row"><h2>Used by</h2>{used.length > 0 && !old && <Button small tone="ghost" onClick={() => set({ replacing: k.id })}>Replace this key&hellip;</Button>}</header>
-        {used.length ? (
-          <ul className="used">
-            {used.map(({ host, profiles }) => (
-              <li key={host.id}>
-                <button type="button" onClick={() => set({ sheet: { host, profileId: profiles[0].id } })}>
-                  <Jack cord={k.cord} size={16} /> {host.name}
-                  {host.profiles.length > 1 && <small>{list(profiles.map((p) => p.name))}</small>}
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="muted">No host yet. On the Overview, drag this key to a host to use it there.</p>
-        )}
-      </section>
-
-      {used.length > 0 ? (
-        <p className="muted">To take this key out of Patchbay, first choose another key for {list(used.map((u) => u.host.name))}.</p>
-      ) : (
-      <Button
-        tone="ghost"
-        className="remove"
-        onClick={() =>
-          ask({
-            title: `Remove ${k.name} from Patchbay?`,
-            body: <><p>It disappears from these lists. <strong>The key files stay where they are</strong>, so ssh and other apps keep working.</p><p>You can bring it back from Settings.</p></>,
-            action: "Remove from Patchbay",
-            run: async () => {
-              if (await act("remove_key", `Removed ${k.name}. Its files were not touched.`)) set({ selectedKey: null });
-            },
-          })
-        }
-      >
-        Remove from Patchbay
-      </Button>
-      )}
       {unlock && <Unlock k={k} what={unlock} onClose={() => setUnlock(null)} />}
-    </article>
+    </>
   );
 }
 
@@ -354,7 +366,8 @@ function Generate() {
     try {
       const id = await ipc.call<string>("generate_key", { fileName, kind, bits, comment, passphrase: pass || null, savePassphrase: save, name: name.trim() || fileName, description });
       await refresh();
-      set({ keyDialog: null, selectedKey: id, view: "keys" });
+      set({ keyDialog: null });
+      choose("keys", id);
       toast(`Made ${name.trim() || fileName}. Put it on a server to use it.`);
     } catch (e) {
       const { message, hint } = asError(e);
@@ -411,7 +424,7 @@ function Import({ c, onClose }: { c: ImportCandidate; onClose: () => void }) {
     try {
       const id = await ipc.call<string>("import_key", { token: c.token, copyAs: place === "copy" ? file : null, name, description });
       await refresh();
-      set({ selectedKey: id, view: "keys" });
+      choose("keys", id);
       toast(`Imported ${name}.`);
       onClose();
     } catch (e) {
@@ -424,9 +437,9 @@ function Import({ c, onClose }: { c: ImportCandidate; onClose: () => void }) {
     <Dialog title={c.isPrivate ? "Import a private key" : "Import a public key"} onClose={onClose} busy={busy} footer={<><Button onClick={onClose}>Cancel</Button><Button tone="primary" busy={busy} disabled={!name.trim()} onClick={go}>Import key</Button></>}>
       <form className="form" onSubmit={(e) => { e.preventDefault(); void go(); }}>
         <dl className="facts field-wide">
-          <div className="wide"><dt>File</dt><dd><code>{tidy(`${c.folder}/`)}{c.fileName}</code></dd></div>
+          <div><dt>File</dt><dd><code>{tidy(`${c.folder}/`)}{c.fileName}</code></dd></div>
           <div><dt>Type</dt><dd>{keyType(c)}{c.encrypted && ", with a passphrase"}</dd></div>
-          {c.fingerprint && <div className="wide"><dt>Fingerprint</dt><dd><code>{c.fingerprint}</code></dd></div>}
+          {c.fingerprint && <div><dt>Fingerprint</dt><dd><code>{c.fingerprint}</code></dd></div>}
         </dl>
         <Field label="Name" wide>{(id) => <input id={id} className="input" autoFocus value={name} maxLength={80} onChange={(e) => setName(e.target.value)} />}</Field>
         <Field label="Description" wide>{(id) => <input id={id} className="input" value={description} maxLength={300} placeholder="What this key opens" onChange={(e) => setDescription(e.target.value)} />}</Field>
