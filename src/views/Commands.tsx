@@ -6,7 +6,7 @@ import { ask } from "../components/Overlays";
 import { Acts, type Name, Page } from "../components/Page";
 import { Button, Check, CopyButton, Dialog, Field, cx } from "../components/ui";
 import { ago, plural } from "../lib/format";
-import { address, allTags, byUse, defaultProfile } from "../lib/hosts";
+import { address, allTags, byUse, defaultProfile, speaksSsh } from "../lib/hosts";
 import { asError, ipc } from "../lib/ipc";
 import { type Run, type Task, attempt, choose, refresh, set, useStore } from "../lib/store";
 import { forgetRun, outputOf, runKey, runOn, stop } from "../lib/tasks";
@@ -50,7 +50,7 @@ export function Commands() {
       foot={
         <>
           <button type="button" onClick={() => set({ commandSheet: {} })}>Save a command</button>
-          <button type="button" className="strong" disabled={!snap.hosts.length} onClick={() => set({ runSheet: { name: "", command: "" } })}>Run on hosts</button>
+          <button type="button" className="strong" disabled={!snap.hosts.some(speaksSsh)} onClick={() => set({ runSheet: { name: "", command: "" } })}>Run on hosts</button>
         </>
       }
     />
@@ -176,7 +176,7 @@ export function RunSheet() {
 
 function Choose({ name, command, hostIds }: { name: string; command: string; hostIds?: string[] }) {
   const snap = useStore((s) => s.snap)!;
-  const hosts = [...snap.hosts].sort(byUse);
+  const hosts = snap.hosts.filter(speaksSsh).sort(byUse);
   const [text, setText] = useState(command);
   const [on, setOn] = useState(new Set(hostIds ?? []));
   const close = () => set({ runSheet: null });

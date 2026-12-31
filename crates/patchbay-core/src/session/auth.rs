@@ -78,6 +78,8 @@ struct Attempt<'a> {
     ui: &'a Ui,
     ctx: &'a AuthContext,
     how: Vec<String>,
+    /// The fingerprint of the key that was accepted.
+    with_key: Option<String>,
     /// What the server last said it accepts.
     methods: MethodSet,
     /// Why a key could not be used, shown if a password is asked for instead.
@@ -85,9 +87,9 @@ struct Attempt<'a> {
     save_password: Option<Secret>,
 }
 
-/// Returns how the user was signed in, in words.
-pub async fn authenticate(handle: &mut Handle<Client>, hop: &Hop, ui: &Ui, ctx: &AuthContext) -> Result<String> {
-    let mut a = Attempt { handle, hop, ui, ctx, how: vec![], methods: MethodSet::empty(), key_problem: None, save_password: None };
+/// Returns how the user was signed in, in words, and the fingerprint of the key if there was one.
+pub async fn authenticate(handle: &mut Handle<Client>, hop: &Hop, ui: &Ui, ctx: &AuthContext) -> Result<(String, Option<String>)> {
+    let mut a = Attempt { handle, hop, ui, ctx, how: vec![], with_key: None, methods: MethodSet::empty(), key_problem: None, save_password: None };
     a.run().await?;
     if let (Some(secret), Some((host, profile))) = (a.save_password.take(), &hop.saved_as) {
         match ctx.secrets.set(&password_account(host, profile), &secret) {
@@ -95,7 +97,7 @@ pub async fn authenticate(handle: &mut Handle<Client>, hop: &Hop, ui: &Ui, ctx: 
             Err(e) => ui.sink.event(Event::Notice { message: format!("Signed in, but the password was not saved. {}", e.message) }),
         }
     }
-    Ok(if a.how.is_empty() { "nothing: the server asked for no proof".into() } else { a.how.join(", then ") })
+    Ok((if a.how.is_empty() { "nothing: the server asked for no proof".into() } else { a.how.join(", then ") }, a.with_key))
 }
 
 impl Attempt<'_> {
@@ -220,6 +222,7 @@ impl Attempt<'_> {
                     }
                     Ok(step) => {
                         self.how.push(format!("{label} (from the agent)"));
+                        self.with_key = Some(print.clone());
                         return Ok(step);
                     }
                     // The agent would not sign, for example because a request was dismissed.
@@ -233,6 +236,7 @@ impl Attempt<'_> {
                 .hint("Load the key into your SSH agent, or choose another key for this connection."));
         };
         let key = self.unlock(k, &path).await?;
+        let print = keys::fingerprint(key.public_key());
         let hash = self.rsa_hash().await;
         let certificate = keys::certificate(&path).filter(|c| c.public_key() == key.public_key().key_data());
         let expired = certificate.as_ref().is_some_and(|c| c.valid_before() <= now_ms().unsigned_abs() / 1000);
@@ -244,6 +248,7 @@ impl Attempt<'_> {
                 Step::Refused(_) => {}
                 step => {
                     self.how.push(format!("{label} and its certificate"));
+                    self.with_key = Some(print);
                     return Ok(step);
                 }
             }
@@ -259,7 +264,10 @@ impl Attempt<'_> {
                 let also = if expired { " Its certificate has expired." } else { "" };
                 self.key_problem = Some(format!("{} did not accept the key \u{201c}{}\u{201d}.{also}", self.hop.hostname, k.name));
             }
-            _ => self.how.push(label),
+            _ => {
+                self.how.push(label);
+                self.with_key = Some(print);
+            }
         }
         Ok(step)
     }
@@ -343,6 +351,7 @@ impl Attempt<'_> {
                 Ok(step) => {
                     let name = printable(&comment, 80);
                     self.how.push(if name.is_empty() { "key from the agent".into() } else { format!("key {name} from the agent") });
+                    self.with_key = Some(keys::fingerprint(&public));
                     return Ok(step);
                 }
                 Err(e) if self.handle.is_closed() => return Err(e),

@@ -1,43 +1,42 @@
 import { type CSSProperties, type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
-import { PromptCard, Route, STAGES } from "../components/Connecting";
+import { PromptCard, Route, stageSays } from "../components/Connecting";
 import { Icon } from "../components/Icon";
 import { Cursor, type CursorState } from "../components/Cursor";
 import { ask } from "../components/Overlays";
 import { PasswordOffer } from "../components/PasswordOffer";
 import { Button, IconButton, Menu, type MenuAt, MenuButton, type MenuItem, cx, useSize } from "../components/ui";
 import { duration, list, plural } from "../lib/format";
-import { address, byUse, defaultProfile } from "../lib/hosts";
+import { address, byUse, defaultProfile, isSsh, lineCode } from "../lib/hosts";
 import { type Divider, panes, place } from "../lib/layout";
-import { COMPUTER, keyHint } from "../lib/platform";
+import { COMPUTER, HERE, keyHint } from "../lib/platform";
 import { type Group, type Tab, get, set, useStore } from "../lib/store";
+import { permit } from "../lib/tell";
 import type { Host, Snapshot } from "../lib/types";
 import {
-  closeTab, connectHost, eachSession, focusPane, isTerminal, link, openLocal, resizePanes, session, showTab, splitPane, terminalTheme, togglePane, typeInAll,
+  closeTab, connectHost, eachSession, focusPane, isTerminal, link, openLocal, profileOf, resizePanes, sendBreak, session, showTab, sideOf, splitPane, terminalTheme, togglePane, typeInAll,
 } from "../terminal/sessions";
 import { terminalColours } from "../terminal/themes";
 import { Files } from "./Files";
 import { Server } from "./Server";
 
-/** What a terminal on this computer is called, where others have the name of their host. */
-const HERE = `This ${COMPUTER}`;
-
-function look(t: Tab, snap: Snapshot) {
+export function look(t: Tab, snap: Snapshot) {
   const host = snap.hosts.find((h) => h.id === t.hostId);
   const profile = host?.profiles.find((p) => p.id === t.profileId) ?? (host && defaultProfile(host));
   const keyId = t.keyId ?? (profile?.auth === "key" ? profile.keyId : null);
-  const place = t.pane.kind === "local" ? HERE : (host?.name ?? "Deleted host");
+  const place = t.hostId ? (host?.name ?? "Deleted host") : HERE;
   return { host, profile, key: snap.keys.find((k) => k.id === keyId), place };
 }
 
 /** What a pane shows, when that is not simply a shell on the host. */
 function paneNote(t: Tab): string {
-  if (t.pane.kind === "files") return "Files";
+  if (t.pane.kind === "files") return t.pane.as ? `Files as ${t.pane.as.user}` : "Files";
   if (t.pane.kind === "server") return "Server";
+  if (t.pane.kind === "database") return t.pane.name;
   if (t.pane.kind === "container") return t.pane.logs ? `Log of ${t.pane.name}` : t.pane.name;
   return "";
 }
 
-const shape = (t: Tab): CursorState => (t.state === "connected" ? "live" : t.state === "connecting" || t.again ? "busy" : t.error ? "failed" : "idle");
+export const shape = (t: Tab): CursorState => (t.state === "connected" ? "live" : t.state === "connecting" || t.again ? "busy" : t.error ? "failed" : "idle");
 
 /** Closing a live terminal ends whatever is running in it, so that is confirmed first. */
 export function requestClose(ids: string[]) {
@@ -102,7 +101,7 @@ export function Sessions({ visible }: { visible: boolean }) {
   return (
     <div className="sessions" hidden={!visible}>
       <div ref={stage} className="stage" style={{ "--term-bg": terminalColours(terminal.palette, terminalTheme(terminal)).background } as CSSProperties}>
-        {tabs.map((t) => {
+        {tabs.filter((t) => !sideOf(t)).map((t) => {
           const box = placed?.boxes[t.id];
           return (
             <Pane
@@ -210,7 +209,6 @@ function Pane({ tab, on, mine, all, many, style }: PaneProps) {
   const snap = useStore((s) => s.snap)!;
   const { key, place } = look(tab, snap);
   const note = paneNote(tab);
-  const kept = tab.opened && !tab.prompts.length;
   return (
     <section
       className={cx("pane", !on && "pane-off", many && mine && "pane-mine", all && "pane-all")}
@@ -233,11 +231,18 @@ function Pane({ tab, on, mine, all, many, style }: PaneProps) {
       )}
       <div className="pane-body">
         {isTerminal(tab) ? <Term tab={tab} on={on} mine={mine} /> : tab.pane.kind === "files" ? <Files tab={tab} on={on} mine={mine} /> : <Server tab={tab} on={on} />}
-        {tab.state === "connecting" && (kept ? <Again tab={tab} /> : <Progress tab={tab} />)}
-        {tab.state === "ended" && !tab.resting && (kept ? <EndedStrip tab={tab} mine={mine} /> : <Failed tab={tab} mine={mine} />)}
+        <Link tab={tab} mine={mine} />
       </div>
     </section>
   );
+}
+
+/** What there is to say about the connection of a pane, over the pane itself. */
+export function Link({ tab, mine }: { tab: Tab; mine: boolean }) {
+  const kept = tab.opened && !tab.prompts.length;
+  if (tab.state === "connecting") return kept ? <Again tab={tab} /> : <Progress tab={tab} />;
+  if (tab.state === "ended" && !tab.resting) return kept ? <EndedStrip tab={tab} mine={mine} /> : <Failed tab={tab} mine={mine} />;
+  return null;
 }
 
 function Term({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean }) {
@@ -245,6 +250,8 @@ function Term({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean }) {
   const [menu, setMenu] = useState<MenuAt | null>(null);
   const [finding, setFinding] = useState(false);
   const s = useMemo(() => session(tab.id), [tab.id]);
+  /** Telnet or a serial port, which have a break and nothing beside the terminal. */
+  const plain = tab.pane.kind === "shell" ? [profileOf(tab)].find((p) => p && !isSsh(p)) : undefined;
 
   useEffect(() => {
     if (!on) {
@@ -272,6 +279,7 @@ function Term({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean }) {
     return () => removeEventListener("patchbay:find", find);
   }, [on, mine]);
 
+  const now = menu && s.running();
   return (
     <>
       {finding && <Find tabId={tab.id} onClose={() => { setFinding(false); s.search.clearDecorations(); s.term.focus(); }} />}
@@ -295,10 +303,10 @@ function Term({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean }) {
             { label: "Select all", note: keyHint("select-all"), run: () => s.term.selectAll() },
             "line",
             { label: "Find\u2026", icon: "search", note: keyHint("find"), run: () => setFinding(true) },
+            ...(now ? [{ label: `Tell me when ${now.name} is done`, icon: "bell" as const, checked: now.asked, run: () => { s.askWhenDone(!now.asked); if (!now.asked) void permit(); s.term.focus(); } }] : []),
             { label: "Clear scrollback", run: () => { s.term.clear(); s.term.focus(); } },
-            "line",
-            { label: "Split right", icon: "splitRight", note: keyHint("split-right"), run: () => splitPane("row") },
-            { label: "Split down", icon: "splitDown", note: keyHint("split-down"), run: () => splitPane("column") },
+            ...(plain ? [{ label: "Send a break", disabled: tab.state !== "connected", run: () => { void sendBreak(tab); s.term.focus(); } }] : []),
+            ...(plain?.protocol === "serial" ? [] : ["line", { label: "Split right", icon: "splitRight", note: keyHint("split-right"), run: () => splitPane("row") }, { label: "Split down", icon: "splitDown", note: keyHint("split-down"), run: () => splitPane("column") }] satisfies MenuItem[]),
           ]}
         />
       )}
@@ -354,7 +362,7 @@ const hopNames = (tab: Tab, snap: Snapshot): string[] => {
 function Progress({ tab }: { tab: Tab }) {
   const snap = useStore((s) => s.snap)!;
   const { key, profile } = look(tab, snap);
-  if (tab.pane.kind === "local") return null;
+  if (!tab.hostId) return null;
   return (
     <div className="cover">
       <div className="cover-in">
@@ -363,7 +371,7 @@ function Progress({ tab }: { tab: Tab }) {
           tab.prompts.slice(0, 1).map((p) => <PromptCard key={p.id} id={p.id} q={p.question} keys={snap.keys} />)
         ) : (
           <div className="working">
-            <p role="status">{STAGES[tab.stage?.stage ?? "resolving"]}</p>
+            <p role="status">{profile?.protocol === "serial" ? "Opening the port" : stageSays(tab.stage?.stage ?? "resolving", tab.pane.kind === "files")}</p>
             <p className="muted">{profile && address(profile)}</p>
             <Button onClick={() => link(tab.id).disconnect()}>Cancel</Button>
           </div>
@@ -395,7 +403,7 @@ function useClock(on: boolean) {
 
 function useFocusOnce(on: boolean) {
   const ref = useRef<HTMLButtonElement>(null);
-  const showing = useStore((s) => s.view === "sessions");
+  const showing = useStore((s) => s.view === "sessions" || s.view === "files");
   useEffect(() => {
     if (on && showing && !document.querySelector("dialog[open]")) ref.current?.focus();
   }, [on, showing]);
@@ -416,7 +424,8 @@ function EndedStrip({ tab, mine }: { tab: Tab; mine: boolean }) {
       </div>
     );
   }
-  const what = tab.pane.kind === "container" && tab.pane.logs ? "The log" : "The shell";
+  const plain = tab.pane.kind === "shell" && !isSsh(profileOf(tab));
+  const what = tab.pane.kind === "container" && tab.pane.logs ? "The log" : tab.pane.kind === "database" ? tab.pane.name : plain ? "The connection" : "The shell";
   return (
     <div className="ended" role="status">
       <div className="grow">
@@ -472,6 +481,8 @@ function Foot({ tab, group }: { tab: Tab; group: Group }) {
   useClock(true);
   const on = tab.state === "connected";
   const local = tab.pane.kind === "local";
+  const ssh = !local && isSsh(profile);
+  const serial = !local && profile?.protocol === "serial";
   const ids = panes(group.layout);
   /** Until the first sign-in there is nothing to look at or to split. */
   const been = tab.opened || ids.length > 1;
@@ -485,14 +496,17 @@ function Foot({ tab, group }: { tab: Tab; group: Group }) {
       ) : (
         <>
           {profile && !local && <span className="foot-address">{address(profile)}</span>}
-          {tab.info && on && !local && <span className="foot-tech" title={`${tab.info.serverVersion}\nKey exchange: ${tab.info.keyExchange}\nCipher: ${tab.info.cipher}\nHost key: ${tab.info.hostKeyFingerprint}${tab.info.vouchedBy ? `\nVouched for by: ${tab.info.vouchedBy}` : ""}`}>Signed in with {tab.info.signedInWith}</span>}
+          {on && profile?.protocol === "telnet" && <span className="foot-tech">Not encrypted</span>}
+          {on && serial && <span className="foot-tech">{lineCode(profile)}</span>}
+          {tab.info && on && ssh && <span className="foot-tech" title={`${tab.info.serverVersion}\nKey exchange: ${tab.info.keyExchange}\nCipher: ${tab.info.cipher}\nHost key: ${tab.info.hostKeyFingerprint}${tab.info.vouchedBy ? `\nVouched for by: ${tab.info.vouchedBy}` : ""}`}>Signed in with {tab.info.signedInWith}</span>}
         </>
       )}
       <span className="grow" />
-      {been && !local && <button type="button" aria-pressed={shows("files")} title={`Files, ${keyHint("files")}`} onClick={() => togglePane("files")}>Files</button>}
-      {been && !local && <button type="button" aria-pressed={shows("server")} title={`Server status, ${keyHint("server")}`} onClick={() => togglePane("server")}>Status</button>}
+      {on && serial && <button type="button" title="The long pause that a router or a boot loader listens for" onClick={() => void sendBreak(tab)}>Send a break</button>}
+      {been && ssh && <button type="button" aria-pressed={shows("files")} title={`Files, ${keyHint("files")}`} onClick={() => togglePane("files")}>Files</button>}
+      {been && ssh && <button type="button" aria-pressed={shows("server")} title={`Server status, ${keyHint("server")}`} onClick={() => togglePane("server")}>Status</button>}
       {been && <MenuButton label="Commands" items={() => commandItems(tab, snap)}>Commands</MenuButton>}
-      {been && <MenuButton
+      {been && !serial && <MenuButton
         label="Split"
         items={() => [
           { label: "Split right", icon: "splitRight", note: keyHint("split-right"), run: () => splitPane("row") },

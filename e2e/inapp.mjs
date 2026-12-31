@@ -1,7 +1,7 @@
 // Builds the real app around the real interface plus a small driver, runs it with a scratch
 // home folder, and reads the outcome from its data file. A window appears for a few seconds.
 import { execFileSync, spawn } from "node:child_process";
-import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { root, scratch, sleep } from "./harness.mjs";
 
@@ -15,6 +15,8 @@ const config = JSON.stringify({ identifier: "app.patchbay.test", build: { fronte
 run("npx", ["tauri", "build", "--debug", "--no-bundle", "--config", config]);
 
 const home = scratch();
+mkdirSync(join(home, "to-copy"));
+writeFileSync(join(home, "to-copy/patchbay-test-file.txt"), "from the in-app test\n");
 const app = spawn(join(root, "target/debug/patchbay"), [], { env: { ...process.env, HOME: home }, stdio: ["ignore", "ignore", "inherit"] });
 const file = join(home, "Library/Application Support/app.patchbay.test/patchbay.json");
 let names = [];

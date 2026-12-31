@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { address, byUse, filterHosts, NO_FILTERS, rank } from "../lib/hosts";
+import { openAccess } from "../lib/access";
+import { KINDS } from "../lib/databases";
+import { NO_FILTERS, address, byUse, defaultProfile, filterHosts, hasFiles, rank, speaksSsh } from "../lib/hosts";
 import { ipc } from "../lib/ipc";
 import { COMPUTER, isMac } from "../lib/platform";
 import { attempt, go, saveSettings, set, toast, useStore } from "../lib/store";
 import { portKey, switchPort } from "../lib/tasks";
-import { closeTab, connectHost, isTerminal, openFor, openLocal, session, showTab } from "../terminal/sessions";
+import { closeTab, connectHost, isTerminal, openDatabase, openFiles, openLocal, openStatus, session, showTab } from "../terminal/sessions";
 import { Icon, type IconName } from "./Icon";
 import { Cursor } from "./Cursor";
 import { cx } from "./ui";
@@ -67,15 +69,21 @@ function Inner() {
       }
     }
     // More about one host, once it is clear which one is meant.
-    for (const h of q ? filterHosts(snap.hosts, { ...NO_FILTERS, text: q.replace(/\b(files|server|status)\b/gi, " ") }, snap.keys, snap.workspaces, {}) : []) {
+    for (const h of q ? filterHosts(snap.hosts.filter((h) => hasFiles(defaultProfile(h))), { ...NO_FILTERS, text: q.replace(/\b(files|server|status)\b/gi, " ") }, snap.keys, snap.workspaces, {}) : []) {
       const score = (label: string) => Math.max(rank(label, q), rank(h.name, q) ? 0.6 : 0);
-      out.push({ id: `files ${h.id}`, label: `Files on ${h.name}`, mark: <Icon name="folder" />, verb: "Open", run: () => openFor(h.id, "files"), score: score(`Files on ${h.name}`) });
-      out.push({ id: `server ${h.id}`, label: `Status of ${h.name}`, mark: <Icon name="gauge" />, verb: "Open", run: () => openFor(h.id, "server"), score: score(`Status of ${h.name}`) });
+      out.push({ id: `files ${h.id}`, label: `Files on ${h.name}`, mark: <Icon name="folder" />, verb: "Open", run: () => openFiles(h.id), score: score(`Files on ${h.name}`) });
+      if (!speaksSsh(h)) continue;
+      out.push({ id: `server ${h.id}`, label: `Status of ${h.name}`, mark: <Icon name="gauge" />, verb: "Open", run: () => openStatus(h.id), score: score(`Status of ${h.name}`) });
+      out.push({ id: `access ${h.id}`, label: `Who can get in to ${h.name}`, mark: <Icon name="lock" />, verb: "Open", run: () => openAccess(h), score: score(`Who can get in to ${h.name}`) });
     }
     const terminal = tabs.find((t) => t.id === active && t.state === "connected" && isTerminal(t));
     for (const c of snap.commands) {
       if (terminal) command(`Type ${c.name}`, "enter", () => (go("sessions"), session(terminal.id).insert(c.command)), "Type");
       command(`Run ${c.name} on hosts`, "commands", () => set({ runSheet: { name: c.name, command: c.command } }), "Choose");
+    }
+    for (const d of snap.databases) {
+      const host = snap.hosts.find((h) => h.id === d.hostId)?.name;
+      command(`${d.name}, ${KINDS[d.kind].label} on ${host}`, "database", () => openDatabase(d.id), "Open");
     }
     for (const f of snap.forwards) {
       const t = tasks[portKey(f.id)];
@@ -86,9 +94,12 @@ function Inner() {
     command(`Terminal on this ${COMPUTER}`, "laptop", () => void openLocal(), "Open");
     command("Ports", "ports", () => go("ports"));
     command("Commands", "commands", () => go("commands"));
+    command("New database", "database", () => set({ databaseSheet: {} }), "Open");
     command("New port", "ports", () => set({ portSheet: {} }), "Open");
     command("Run a command on several hosts", "commands", () => set({ runSheet: { name: "", command: "" } }), "Choose");
     command("Hosts", "hosts", () => go("hosts"));
+    command("Copy files", "folder", () => go("files"));
+    command("Access: who can get in", "lock", () => go("access"));
     command("SSH keys", "keys", () => go("keys"));
     if (active) command("Active sessions", "sessions", () => showTab(active));
     command("Settings", "settings", () => go("settings"));
@@ -101,10 +112,7 @@ function Inner() {
   }, [q, snap, tabs, active, tasks]);
 
   useEffect(() => setAt(0), [q]);
-  useEffect(() => {
-    // Chromium gives back a promise here, which React would take for a clean-up function.
-    list.current?.children[at]?.scrollIntoView({ block: "nearest" });
-  }, [at]);
+  useEffect(() => void list.current?.children[at]?.scrollIntoView({ block: "nearest" }), [at]);
   const run = (i: Item | undefined, another: boolean) => {
     if (!i) return;
     close();

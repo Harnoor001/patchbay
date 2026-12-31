@@ -8,13 +8,17 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import { asError, ipc } from "../lib/ipc";
+import { hasFiles, isFtp, isSsh } from "../lib/hosts";
 import { type Layout, panes, resize, split, without } from "../lib/layout";
 import { Meter, placeOf, turn, waitAfter } from "../lib/link";
-import { commandFor, isMac } from "../lib/platform";
-import { type Group, type PaneKind, type Tab, attempt, get, set, toast, toastError, uid, useStore } from "../lib/store";
+import { COMPUTER, commandFor, isMac } from "../lib/platform";
+import { type Group, type PaneKind, type SideName, type Tab, attempt, choose, get, set, toast, toastError, uid, useStore } from "../lib/store";
 import { asksPassword } from "../lib/sudo";
+import { duration } from "../lib/format";
 import { isReport } from "../lib/text";
-import type { Purpose, SessionEvent, TerminalSettings } from "../lib/types";
+import type { Purpose, SessionEvent, TerminalSettings, Transfer } from "../lib/types";
+import { offer, tell } from "../lib/tell";
+import { Doing, brief } from "./doing";
 import { terminalColours } from "./themes";
 
 export const DEFAULT_FONT = "Commit Mono";
@@ -66,6 +70,8 @@ class Writer {
 
 function purposeOf(p: PaneKind): Purpose {
   if (p.kind === "container") return { kind: "container", id: p.id, logs: p.logs };
+  if (p.kind === "database") return { kind: "database", id: p.id };
+  if (p.kind === "files" && p.as) return { kind: "filesAs", ...p.as };
   return { kind: p.kind === "server" ? "stats" : p.kind };
 }
 
@@ -86,6 +92,8 @@ export class Link {
   protected connected(_id: string) {}
   protected ended() {}
   protected said(_text: string) {}
+  /** The connection broke, and nobody asked for that. */
+  protected lost() {}
 
   /** Connects a pane that is on screen for the first time. */
   wake() {
@@ -105,7 +113,7 @@ export class Link {
       opened: auto && t.opened, again: auto && t.again ? { tries: t.again.tries, at: 0 } : null,
     }));
     const keyId = change.keyId ?? tab.keyId;
-    const local = tab.pane.kind === "local";
+    const local = !tab.hostId;
     if (!local) {
       const done = await turn(placeOf({ ...tab, keyId }));
       // The pane may have been closed, or stopped, while another one was signing in.
@@ -143,6 +151,7 @@ export class Link {
       case "notice":
         return toast(e.message);
       case "transfer":
+        copied(this.tabId, e.transfer);
         return set((s) => {
           // Saving the same file again replaces the line about the last time.
           const old = (s.transfers[this.tabId] ?? []).filter((t) => t.id === e.transfer.id || t.name !== e.transfer.name || t.state !== "done" || !t.upload);
@@ -161,6 +170,7 @@ export class Link {
         return patch(this.tabId, { state: "ended", exitStatus: e.exitStatus, byUser: e.byUser, prompts: [], again: null });
       case "failed": {
         this.settle();
+        if (e.wasConnected) this.lost();
         this.ended();
         const tab = find(this.tabId);
         const tries = tab?.again?.tries ?? 0;
@@ -183,7 +193,7 @@ export class Link {
 
   disconnect() {
     clearTimeout(this.timer);
-    if (this.live && !this.signedIn && find(this.tabId)?.state === "connecting" && find(this.tabId)?.pane.kind !== "local") {
+    if (this.live && !this.signedIn && find(this.tabId)?.state === "connecting" && find(this.tabId)?.hostId) {
       // Still waiting for its turn, so the engine does not know about it yet.
       this.live = null;
       return patch(this.tabId, { state: "ended", byUser: true, error: { code: "cancelled", message: "Cancelled." }, again: null });
@@ -217,6 +227,9 @@ export class Session extends Link {
   private answered: number | null = null;
   /** Runs while a password that was just entered may yet be refused. */
   private entered = 0;
+  private doing: Doing;
+  private quiet = 0;
+  private offering = 0;
 
   constructor(tabId: string) {
     super(tabId);
@@ -240,6 +253,14 @@ export class Session extends Link {
     this.term.loadAddon(new Unicode11Addon());
     this.term.unicode.activeVersion = "11";
     this.term.loadAddon(new WebLinksAddon((e, url) => this.openLink(e, url)));
+    this.doing = new Doing({ before: () => this.line(0, true), above: (most) => Array.from({ length: most }, (_, i) => this.line(i)) });
+    // Programs and shells that say something themselves, in the ways that iTerm and others understand too.
+    this.term.parser.registerOscHandler(9, (text) => /^\d+(;|$)/.test(text) || this.says(text));
+    this.term.parser.registerOscHandler(777, (text) => text.startsWith("notify;") && this.says(text.slice(7).replace(";", ": ")));
+    this.term.parser.registerOscHandler(133, (text) => {
+      if (text[0] === "D") this.doing.ended(/^D;\d+/.test(text) ? Number.parseInt(text.slice(2)) : null);
+      return true;
+    });
     this.term.onData((d) => this.typed(d));
     // Only the oldest mouse protocol uses this. Current programs send plain text reports instead.
     this.term.onBinary((d) => void this.writer?.send(d));
@@ -311,7 +332,90 @@ export class Session extends Link {
     if (asks && !isReport(d)) this.dismiss();
     // A new command, so the password before it was fine. A refusal asks again by itself.
     else if (d.includes("\r")) this.settled(true);
+    if (!isReport(d) && this.writer && this.doing.typed(d)) this.began();
     void this.writer?.send(d);
+  }
+
+  /** One line of the screen, counted up from the cursor. */
+  private line(up: number, toCursor = false) {
+    const b = this.term.buffer.active;
+    let y = b.baseY + b.cursorY - up;
+    let text = b.getLine(y)?.translateToString(!toCursor, 0, toCursor ? b.cursorX : undefined) ?? "";
+    // A long line continues on the next row.
+    while (y > 0 && b.getLine(y)?.isWrapped) text = (b.getLine(--y)?.translateToString(false) ?? "") + text;
+    return text;
+  }
+
+  // ---- telling when a command is done ----
+
+  private get after() {
+    return (get().snap?.settings.tellAfter ?? 0) * 1000;
+  }
+
+  private began() {
+    // What is on the screen now is still the prompt from before.
+    clearTimeout(this.quiet);
+    clearTimeout(this.offering);
+    if (this.after) {
+      this.offering = window.setTimeout(() => {
+        const now = this.doing.current();
+        if (now) void offer(brief(now.command));
+      }, this.after);
+    }
+  }
+
+  private heard() {
+    if (!this.doing.busy) return;
+    this.doing.heard();
+    clearTimeout(this.quiet);
+    this.quiet = window.setTimeout(() => {
+      const done = this.doing.rest();
+      if (!done) return;
+      if (!this.doing.busy) clearTimeout(this.offering);
+      const long = this.after > 0 && done.took >= this.after;
+      if (!done.asked && !(long && !looking(this.tabId))) return;
+      const bad = done.status !== null && done.status !== 0;
+      void tell(`${brief(done.command)} ${bad ? "failed" : "is done"}`, `${this.where()}, after ${duration(done.took)}${bad ? `, with exit status ${done.status}` : ""}.`, `pane ${this.tabId}`);
+    }, 300);
+  }
+
+  /** At the start of a sentence. */
+  private where() {
+    const tab = find(this.tabId);
+    return tab?.hostId ? `On ${get().snap?.hosts.find((h) => h.id === tab.hostId)?.name ?? "a deleted host"}` : `On this ${COMPUTER}`;
+  }
+
+  /** tmux keeps programs running while nothing is connected. */
+  private get kept() {
+    const tab = find(this.tabId);
+    return tab?.pane.kind === "shell" && !!get().snap?.hosts.find((h) => h.id === tab.hostId)?.profiles.find((p) => p.id === tab.profileId)?.advanced.tmux;
+  }
+
+  /** What is running here, if the terminal is not waiting for a command. */
+  running() {
+    const now = this.doing.current();
+    return now && { name: brief(now.command), asked: now.asked };
+  }
+
+  askWhenDone(on: boolean) {
+    this.doing.ask(on);
+  }
+
+  private saidAt = 0;
+  /** A program asks for a notification. The title says where it comes from, so it cannot pose as something else. */
+  private says(text: string) {
+    const now = Date.now();
+    if (!text.trim() || !this.after || looking(this.tabId) || now - this.saidAt < 5000) return true;
+    this.saidAt = now;
+    void tell(`${this.where().slice(3).replace(/^this/, "This")} says`, text.slice(0, 300), `pane ${this.tabId}`);
+    return true;
+  }
+
+  protected override lost() {
+    const now = this.doing.current();
+    if (!now || this.kept || looking(this.tabId)) return;
+    const took = Date.now() - now.since;
+    if (now.asked || (this.after && took >= this.after)) void tell(`${brief(now.command)} was cut off`, `${this.where()}, after ${duration(took)}. The connection was lost.`, `pane ${this.tabId}`);
   }
 
   private dismiss() {
@@ -356,7 +460,7 @@ export class Session extends Link {
     const id = this.live;
     this.term.focus();
     if (!typed && get().snap?.settings.touchId && !(await attempt(ipc.call("unlock_passwords"))).ok) return;
-    // Touch ID takes a moment. At any other place the password would be typed as a command.
+    // Touch ID or Windows Hello takes a moment. At any other place the password would be typed as a command.
     this.watch();
     if (!id || id !== this.live || !find(this.tabId)?.asks) return toast("The server is no longer asking for a password, so nothing was entered.");
     this.dismiss();
@@ -376,6 +480,7 @@ export class Session extends Link {
 
   protected override starting(id: string) {
     this.writer = null;
+    if (!this.kept) this.doing.clear();
     this.meter = new Meter(id);
     if (!this.used) return;
     this.used = false;
@@ -387,7 +492,10 @@ export class Session extends Link {
 
   protected override data(b: Uint8Array) {
     const { meter } = this;
-    this.term.write(b, () => meter?.drawn(b.length));
+    this.term.write(b, () => {
+      meter?.drawn(b.length);
+      this.heard();
+    });
     const tab = find(this.tabId);
     if (tab && get().view === "hosts") dispatchEvent(new CustomEvent("patchbay:traffic", { detail: tab.hostId }));
     if (tab && !tab.unread && (get().view !== "sessions" || tab.group !== activeGroup()?.id)) patch(this.tabId, { unread: true });
@@ -463,6 +571,8 @@ export class Session extends Link {
   override dispose() {
     super.dispose();
     clearTimeout(this.entered);
+    clearTimeout(this.quiet);
+    clearTimeout(this.offering);
     this.webgl?.dispose();
     this.term.dispose();
   }
@@ -487,6 +597,25 @@ export class Session extends Link {
 }
 
 const links = new Map<string, Link>();
+
+/** Whether the user has this pane in front of them. */
+function looking(id: string) {
+  const tab = find(id);
+  if (!tab || !document.hasFocus()) return false;
+  return sideOf(tab) ? get().view === "files" : get().view === "sessions" && tab.group === activeGroup()?.id;
+}
+
+const begun = new Map<string, number>();
+/** Says when a copy that took long has arrived, or has not. */
+function copied(tabId: string, t: Transfer) {
+  const after = (get().snap?.settings.tellAfter ?? 0) * 1000;
+  if (t.state === "running" || t.state === "counting") return void begun.set(t.id, begun.get(t.id) ?? Date.now());
+  const took = Date.now() - (begun.get(t.id) ?? Date.now());
+  begun.delete(t.id);
+  if (!after || took < after || t.state === "cancelled" || looking(tabId)) return;
+  const place = t.to || `this ${COMPUTER}`;
+  void tell(t.state === "done" ? `${t.name} is copied` : `${t.name} was not copied`, t.state === "done" ? `To ${place}, after ${duration(took)}.` : (t.note ?? "Something went wrong."), `pane ${tabId}`);
+}
 
 export function link(tabId: string): Link {
   let l = links.get(tabId);
@@ -534,6 +663,7 @@ export interface NewPane {
   hostId?: string;
   profileId?: string;
   keyId?: string;
+  path?: string;
 }
 
 /** Terminals on one host each keep their own tmux session, and get the same one back. */
@@ -547,7 +677,7 @@ function freeSlot(hostId: string) {
 const newTab = (p: NewPane, group: string): Tab => ({
   id: uid(), group, pane: p.pane, hostId: p.hostId ?? "", profileId: p.profileId ?? "", keyId: p.keyId, slot: p.pane.kind === "shell" ? freeSlot(p.hostId ?? "") : 0,
   state: "connecting", stage: null, prompts: [], banner: null, info: null, error: null, opened: false, exitStatus: null, byUser: false, since: Date.now(), unread: false,
-  resting: false, again: null, asks: null,
+  resting: false, again: null, asks: null, path: p.path,
 });
 
 /** Opens a pane in a tab of its own, or next to another one. */
@@ -566,14 +696,60 @@ export function openPane(p: NewPane, next?: { to: string; dir: "row" | "column";
 
 const MOST_PANES = 8;
 
+export const profileOf = (t: Tab) => get().snap?.hosts.find((h) => h.id === t.hostId)?.profiles.find((p) => p.id === t.profileId);
+/** The long pause that a router or a boot loader listens for. */
+export const sendBreak = (t: Tab) => attempt(ipc.call("send_break", { id: link(t.id).live }));
+
 /** Another of the same beside the current pane. It shares the connection, so nothing is asked again. */
 export function splitPane(dir: "row" | "column") {
   const tab = find(get().activeTab ?? "");
   const group = activeGroup();
   if (!tab || !group || get().view !== "sessions") return;
+  if (tab.pane.kind === "shell" && profileOf(tab)?.protocol === "serial") return toast("A serial port can only be open once.");
   if (panes(group.layout).length >= MOST_PANES) return toast("This tab is full. Open another one instead.");
   const pane: PaneKind = tab.pane.kind === "server" ? { kind: "shell" } : tab.pane;
   openPane({ ...tab, pane }, { to: tab.id, dir });
+}
+
+// ---- the two sides of the Files page -------------------------------------------------------------
+
+export const sideOf = (t: Tab): SideName | null => (t.group === "left" || t.group === "right" ? t.group : null);
+export const onSide = (side: SideName, tabs = get().tabs) => tabs.find((t) => t.group === side);
+export const isCopying = (id: string) => !!get().transfers[id]?.some((t) => t.state === "running" || t.state === "counting");
+
+/** Shows a place on one side, or nothing. What was there is disconnected. */
+export function setSide(side: SideName, p: Omit<NewPane, "pane"> & { as?: { user: string; via: "su" | "sudo" } } | null) {
+  const old = onSide(side);
+  if (old) closeTab(old.id);
+  if (p) set((s) => ({ tabs: [...s.tabs, newTab({ ...p, pane: { kind: "files", as: p.as } }, side)] }));
+}
+
+/** The files of a host, with this computer beside them. */
+export function openFiles(hostId: string, o: { profileId?: string; path?: string } = {}) {
+  const host = get().snap?.hosts.find((h) => h.id === hostId);
+  if (!host) return;
+  const profileId = o.profileId ?? host.defaultProfileId;
+  if (!hasFiles(host.profiles.find((p) => p.id === profileId))) return toast("Files need SSH or FTP. This connection has neither.");
+  const [left, right] = [onSide("left"), onSide("right")];
+  const there = [left, right].find((t) => t && t.hostId === hostId && t.profileId === profileId && t.pane.kind === "files" && !t.pane.as && !o.path);
+  set({ view: "files", palette: false });
+  if (there) return;
+  // Changing a side would cut off what is being copied.
+  if (right && [left, right].some((t) => t && isCopying(t.id))) return toast("Files are still being copied. When that is done, you can open another host here.");
+  if (!left) setSide("left", {});
+  const side = left?.hostId && right && !right.hostId ? "left" : "right";
+  setSide(side, { hostId, profileId, path: o.path });
+}
+
+/** The same list of files, seen as another user of the server, or as oneself again. */
+export function seeAs(id: string, as: { user: string; via: "su" | "sudo" } | null) {
+  const t = find(id);
+  if (!t) return;
+  const pane: NewPane = { pane: { kind: "files", as: as ?? undefined }, hostId: t.hostId, profileId: t.profileId, keyId: t.keyId };
+  const side = sideOf(t);
+  if (side) return setSide(side, { ...pane, as: as ?? undefined });
+  openPane(pane, { to: id, dir: "row" });
+  closeTab(id);
 }
 
 /** Shows files or status beside the current terminal, or puts them away again. */
@@ -581,6 +757,8 @@ export function togglePane(kind: "files" | "server") {
   const tab = find(get().activeTab ?? "");
   if (!tab || get().view !== "sessions") return;
   if (!tab.hostId) return toast("This terminal is on your own computer. Open one on a host first.");
+  const p = profileOf(tab);
+  if (p && !isSsh(p)) return toast(`Files and status need SSH. This connection uses ${p.protocol === "serial" ? "a serial port" : "Telnet"}.`);
   const there = get().tabs.find((t) => t.group === tab.group && t.hostId === tab.hostId && t.pane.kind === kind);
   if (there) return closeTab(there.id);
   openPane({ ...tab, pane: { kind } }, { to: tab.id, dir: "row", at: 0.6 });
@@ -610,8 +788,12 @@ export async function connectHost(hostId: string, o: ConnectOptions = {}) {
   const host = snap?.hosts.find((h) => h.id === hostId);
   if (!snap || !host) return;
   const profileId = o.profileId ?? host.defaultProfileId;
+  const profile = host.profiles.find((p) => p.id === profileId);
+  // There is nothing to type into, only files.
+  if (isFtp(profile)) return openFiles(hostId, { profileId });
   const app = o.app ?? snap.settings.openIn;
-  if (app !== "builtin") {
+  // Other terminals are handed an ssh command.
+  if (app !== "builtin" && isSsh(profile)) {
     try {
       const name = await ipc.call<string>("open_external", { app, hostId, profileId, keyId: o.keyId });
       toast(`Opened ${host.name} in ${name}.`);
@@ -622,20 +804,46 @@ export async function connectHost(hostId: string, o: ConnectOptions = {}) {
   }
   const same = tabs.filter((t) => t.pane.kind === "shell" && t.hostId === hostId && t.profileId === profileId);
   const open = same.find((t) => (t.state !== "ended" || t.resting || t.again) && !o.keyId);
-  if (open && !o.another) return showTab(open.id);
+  // A serial port cannot be opened twice.
+  if (open && (!o.another || profile?.protocol === "serial")) return showTab(open.id);
   // An ended tab for the same host has served its purpose.
   const stale = same.find((t) => t.state === "ended" && !t.opened && !t.resting);
   if (stale) closeTab(stale.id);
   openPane({ pane: { kind: "shell" }, hostId, profileId, keyId: o.keyId });
 }
 
-/** Files or status in a tab of their own, or the one that is already open. */
-export function openFor(hostId: string, kind: "files" | "server") {
+/** The status of a host in a tab of its own, or in the one that is already open. */
+export function openStatus(hostId: string) {
   const host = get().snap?.hosts.find((h) => h.id === hostId);
   if (!host) return;
-  const there = get().tabs.find((t) => t.pane.kind === kind && t.hostId === hostId && t.state !== "ended");
+  const there = get().tabs.find((t) => t.pane.kind === "server" && t.hostId === hostId && t.state !== "ended");
   if (there) return showTab(there.id);
-  openPane({ pane: { kind }, hostId, profileId: host.defaultProfileId });
+  openPane({ pane: { kind: "server" }, hostId, profileId: host.defaultProfileId });
+}
+
+/** Connects to the server, runs the database's own client there and signs in. */
+export function openDatabase(id: string, o: { another?: boolean } = {}) {
+  const { snap, tabs } = get();
+  const d = snap?.databases.find((x) => x.id === id);
+  const host = snap?.hosts.find((h) => h.id === d?.hostId);
+  if (!d || !host) return;
+  const same = tabs.filter((t) => t.pane.kind === "database" && t.pane.id === id);
+  const open = same.find((t) => t.state !== "ended" || t.again);
+  if (open && !o.another) return showTab(open.id);
+  // One that has ended is in the way, unless there is something to read in it.
+  same.filter((t) => t.state === "ended" && (!t.opened || t.error)).forEach((t) => closeTab(t.id));
+  openPane({ pane: { kind: "database", id, name: d.name }, hostId: host.id, profileId: host.defaultProfileId });
+}
+
+/** Where a notification leads to. */
+export function openAbout(about: string) {
+  const [kind, id] = about.split(" ");
+  if (kind === "run") return choose("commands", id);
+  if (kind === "server") return openStatus(id);
+  const tab = find(id);
+  if (!tab) return;
+  if (sideOf(tab)) return set({ view: "files", palette: false });
+  showTab(id);
 }
 
 export const openLocal = () => openPane({ pane: { kind: "local" } });
@@ -668,14 +876,16 @@ export function closeTab(id: string) {
   set((s) => {
     const gone = s.tabs.find((t) => t.id === id);
     const at = s.groups.findIndex((g) => g.id === gone?.group);
-    if (!gone || at < 0) return s;
+    if (!gone) return s;
     const tabs = s.tabs.filter((t) => t.id !== id);
+    const drop = <T>(r: Record<string, T>) => Object.fromEntries(Object.entries(r).filter(([k]) => k !== id));
+    // A side of the Files page is not in any tab.
+    if (at < 0) return { tabs, transfers: drop(s.transfers), stats: drop(s.stats) };
     const order = panes(s.groups[at].layout);
     const layout = without(s.groups[at].layout, id);
     const i = order.indexOf(id);
     const next = order[i + 1] ?? order[i - 1];
     const groups: Group[] = layout ? s.groups.map((g, n) => (n === at ? { ...g, layout, front: g.front === id ? next : g.front, typeInAll: g.typeInAll && order.length > 2 } : g)) : s.groups.filter((_, n) => n !== at);
-    const drop = <T>(r: Record<string, T>) => Object.fromEntries(Object.entries(r).filter(([k]) => k !== id));
     return {
       tabs, groups, transfers: drop(s.transfers), stats: drop(s.stats),
       activeTab: s.activeTab !== id ? s.activeTab : layout ? next : (groups[Math.min(at, groups.length - 1)]?.front ?? null),

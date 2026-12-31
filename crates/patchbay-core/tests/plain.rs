@@ -100,7 +100,7 @@ async fn what_needs_ssh_says_so() {
     let h = l.host(p.clone());
     let kept = &h.profiles[0];
     assert!(kept.key_id.is_none() && kept.auth == AuthMethod::Password && !kept.advanced.forward_agent && kept.advanced.startup_command.is_empty());
-    for purpose in [Purpose::Files, Purpose::Stats, Purpose::Run { command: "ls".into() }] {
+    for purpose in [Purpose::Files, Purpose::Stats { every: None }, Purpose::Run { command: "ls".into() }] {
         let rec = std::sync::Arc::new(Recorder { events: Default::default(), text: Default::default(), script: std::sync::Mutex::new(Box::new(silent)), prompts: l.core.prompts.clone(), ack: Default::default() });
         let req = patchbay_core::core::OpenRequest { session_id: new_id(), host_id: h.id.clone(), purpose, cols: 80, rows: 24, ..Default::default() };
         let e = l.core.open_session(req, rec).unwrap_err();
@@ -162,7 +162,8 @@ async fn a_serial_port_is_a_terminal() {
     drop(pair);
     let e = s.failed().await;
     assert!(e.code == Code::ConnectionLost && e.message.contains("unplugged"), "{e:?}");
-    let e = l.open(&h, silent).failed().await;
+    // Not the same name again: the system may have given it to another program by now.
+    let e = l.open(&l.host(port("/dev/cu.patchbay-is-not-there")), silent).failed().await;
     assert_eq!(e.code, Code::Unreachable, "{e:?}");
     // No other file can be opened this way.
     for bad in ["/etc/passwd", "/dev/disk0", "/dev/cu./../disk0", "/dev/random", ""] {

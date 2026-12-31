@@ -37,6 +37,10 @@ impl Platform for Fake {
     }
     fn can_prove_owner(&self) -> bool { true }
     fn prove_owner(&self, reason: &str) -> Later<bool> { self.confirm("owner", reason, "") }
+    fn discard(&self, paths: Vec<PathBuf>) -> Later<Result<()>> {
+        self.asked.lock().unwrap().push(format!("bin {paths:?}"));
+        Box::pin(async { Ok(()) })
+    }
     fn edit_text(&self, path: &Path) -> Result<()> {
         *OPENED.lock().unwrap() = Some(path.to_path_buf());
         Ok(())
@@ -103,6 +107,7 @@ pub fn lab_with(agent: Agent) -> Lab {
         std::fs::copy(f.path(), ssh.join(f.file_name())).unwrap();
     }
     let os = Arc::new(Fake::default());
+    // With a space in it, as where the app keeps its data.
     let paths = Paths { home: d.path().into(), ssh_dir: ssh, data_dir: d.path().join("Application Support"), downloads: d.path().join("Downloads"), system_known_hosts: vec![] };
     let core = Core::new(paths, Arc::new(MemoryStore::default()), agent, os.clone()).unwrap();
     core.rescan_keys().unwrap();
@@ -122,6 +127,7 @@ impl Lab {
         Profile {
             protocol: Protocol::Ssh,
             line: Line::default(),
+            encryption: Encryption::default(),
             id: new_id(),
             name: "Direct".into(),
             hostname: "127.0.0.1".into(),
@@ -133,6 +139,9 @@ impl Lab {
             advanced: Advanced { connect_timeout_secs: 8, ..Default::default() },
             proxy_command: String::new(),
             has_saved_password: false,
+            has_saved_sudo: false,
+            last_address: None,
+            users: vec![],
         }
     }
 

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use futures::{SinkExt, StreamExt};
 use patchbay_core::agent::Agent;
-use patchbay_core::core::{Later, TerminalApp};
+use patchbay_core::core::{Later, Note, TerminalApp};
 use patchbay_core::secrets::MemoryStore;
 use patchbay_core::session::{Event, Sink};
 use patchbay_core::{AppError, Core, Paths, Platform, Result, rpc};
@@ -52,6 +52,16 @@ impl Platform for Fake {
     fn pick_folder(&self) -> Later<Option<PathBuf>> {
         let p = self.home.join("picked");
         Box::pin(async move { std::fs::create_dir_all(&p).ok().map(|()| p) })
+    }
+    fn discard(&self, paths: Vec<PathBuf>) -> Later<Result<()>> {
+        let bin = self.home.join("Bin");
+        Box::pin(async move {
+            let _ = std::fs::create_dir_all(&bin);
+            for p in paths {
+                let _ = std::fs::rename(&p, bin.join(p.file_name().unwrap_or_default()));
+            }
+            Ok(())
+        })
     }
     fn pick_backup(&self) -> Later<Option<PathBuf>> {
         let p = self.home.join("pick-backup");
@@ -101,6 +111,28 @@ impl Platform for Fake {
     fn update(&self, version: String) -> Later<Result<()>> {
         let done = self.note("updated-to", &version);
         Box::pin(async move { done })
+    }
+    /// What the test has written to `notifications`, or "ask".
+    fn notifications(&self) -> Later<&'static str> {
+        let now = std::fs::read_to_string(self.home.join("notifications")).unwrap_or_default();
+        Box::pin(async move { ["on", "off"].into_iter().find(|s| *s == now.trim()).unwrap_or("ask") })
+    }
+    fn allow_notifications(&self) -> Later<bool> {
+        let yes = !self.home.join("say-no").exists();
+        let _ = self.note("notifications", if yes { "on" } else { "off" });
+        Box::pin(async move { yes })
+    }
+    fn notify(&self, n: Note) -> Later<bool> {
+        let shown = std::fs::read_to_string(self.home.join("notifications")).is_ok_and(|s| s.trim() == "on");
+        if shown {
+            use std::io::Write;
+            let line = serde_json::to_string(&n).unwrap();
+            let _ = std::fs::OpenOptions::new().create(true).append(true).open(self.home.join("notified")).and_then(|mut f| writeln!(f, "{line}"));
+        }
+        Box::pin(async move { shown })
+    }
+    fn open_notification_settings(&self) -> Result<()> {
+        self.note("opened-url", "notification settings")
     }
     fn display(&self) -> Option<patchbay_core::session::x11::Display> {
         None
@@ -154,7 +186,9 @@ async fn handle(core: Arc<Core>, out: Out, name: String, args: Value) -> Result<
         // Stands in for a drop on the window, which a headless browser cannot make.
         "test_drop" => {
             let paths = args["paths"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(PathBuf::from)).collect();
-            let _ = out.send(Message::text(json!({ "emit": "dropped", "payload": core.dropped(paths) }).to_string()));
+            let mut dropped = core.dropped(paths);
+            dropped["at"] = args["at"].clone();
+            let _ = out.send(Message::text(json!({ "emit": "dropped", "payload": dropped }).to_string()));
             Ok(Value::Null)
         }
         "write_session" => {

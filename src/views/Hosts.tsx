@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { Databases, Secret } from "../components/Databases";
 import type { CursorState } from "../components/Cursor";
 import { Icon } from "../components/Icon";
 import { ask } from "../components/Overlays";
@@ -7,13 +8,16 @@ import { hostMenu, keyMenu } from "../components/hostMenu";
 import { Button, Dialog, Menu, type MenuAt, MenuButton, type MenuItem, cx } from "../components/ui";
 import { ago, duration, list, plural } from "../lib/format";
 import { leave } from "../lib/glide";
-import { AUTH_LABEL, type Filters, NO_FILTERS, STATUS_LABEL, type Status, address, allTags, byUse, defaultProfile, filterHosts, hostsUsing, rank, statusOf } from "../lib/hosts";
+import { AUTH_LABEL, type Filters, NO_FILTERS, PROTOCOL_LABEL, STATUS_LABEL, type Status, address, allTags, byUse, defaultProfile, filterHosts, hostsUsing, isFtp, isOpen, isSsh, portName, rank, statusOf } from "../lib/hosts";
 import { ipc } from "../lib/ipc";
 import { advice } from "../lib/keyAdvice";
+import { lookToday } from "../components/updates";
 import { COMPUTER } from "../lib/platform";
-import { attempt, choose, liveHosts, refresh, set, tidy, useStore } from "../lib/store";
-import type { AuthMethod, Host, Key, Probe, Workspace } from "../lib/types";
-import { connectHost, openFor, tailOf } from "../terminal/sessions";
+import { attempt, choose, liveHosts, refresh, saveSettings, set, tidy, useStore } from "../lib/store";
+import type { AuthMethod, Host, Key, Probe, Profile, Workspace } from "../lib/types";
+import { PromptCard } from "../components/Connecting";
+import { reasons, unwatch, watchKey } from "../lib/watch";
+import { connectHost, openFiles, openStatus, tailOf } from "../terminal/sessions";
 import { keyType } from "./Keys";
 
 const SHAPE: Record<Status, CursorState> = { connected: "live", connecting: "busy", failed: "failed", idle: "idle", never: "idle" };
@@ -152,6 +156,7 @@ export function Hosts() {
 /** How a host is signed in to by default. */
 function signIn(h: Host, keys: Key[]) {
   const p = defaultProfile(h);
+  if (!isSsh(p)) return { key: undefined, missing: false, name: PROTOCOL_LABEL[p.protocol] };
   const key = p.auth === "key" ? keys.find((k) => k.id === p.keyId) : undefined;
   const missing = p.auth === "key" && (!key || (!key.hasPrivate && !key.inAgent));
   return { key, missing, name: p.auth !== "key" ? AUTH_LABEL[p.auth] : (key?.name ?? "No key chosen") };
@@ -159,25 +164,34 @@ function signIn(h: Host, keys: Key[]) {
 
 function Reach({ p, behind }: { p: Probe | "checking"; behind: boolean }) {
   if (p === "checking") return <>Checking</>;
+  if (p.reachable && p.millis === null) return <>Plugged in</>;
+  if (p.message === "It is not plugged in.") return <span className="bad">Not plugged in</span>;
   if (behind) return <span title={p.message ?? undefined}>Behind a jump host</span>;
   return <span className={cx(!p.reachable && "bad")} title={p.message ?? undefined}>{p.reachable ? `Answers in ${p.millis || "under 1"} ms` : "No answer"}</span>;
 }
+
+const PARITY: Record<Profile["line"]["parity"], string> = { none: "no parity", even: "even parity", odd: "odd parity" };
 
 function Details({ h, status, onOpen }: { h: Host; status: Status; onOpen: () => void }) {
   const { keys, hosts, history } = useStore((s) => s.snap)!;
   const probe = useStore((s) => s.probes[h.id]);
   const since = useStore((s) => s.tabs.find((t) => t.hostId === h.id && t.state === "connected")?.since);
+  const watch = useStore((s) => s.watches[h.id]);
+  const asking = useStore((s) => s.tasks[watchKey(h.id)]?.prompts[0]);
   const p = defaultProfile(h);
   const { key, name, missing } = signIn(h, keys);
   const on = status === "connected" || status === "connecting";
   const past = history.filter((e) => e.hostId === h.id && e.endedAt !== null).slice(0, 4);
   const failed = status === "failed" && h.lastResult;
+  const ssh = isSsh(p);
+  const serial = p.protocol === "serial";
+  const guest = isFtp(p) && !p.username;
   return (
     <>
       <Acts>
         <Button tone="primary" onClick={onOpen}>{on ? "Show" : "Connect"}</Button>
-        <Button onClick={() => openFor(h.id, "files")}>Files</Button>
-        <Button onClick={() => openFor(h.id, "server")}>Status</Button>
+        {ssh && <Button onClick={() => openFiles(h.id)}>Files</Button>}
+        {ssh && <Button onClick={() => openStatus(h.id)}>Status</Button>}
         <MenuButton className="btn btn-plain" label={`More for ${h.name}`} right items={() => hostMenu(h)}>More</MenuButton>
       </Acts>
       {failed && (
@@ -188,18 +202,27 @@ function Details({ h, status, onOpen }: { h: Host; status: Status; onOpen: () =>
       )}
       <Facts>
         {h.description && <Fact name="About">{h.description}</Fact>}
-        <Fact name="Address">
-          <Address>{address(p)}</Address>
+        {!ssh && <Fact name="Type">{name}{isOpen(p) ? <small>Nothing is encrypted</small> : isFtp(p) && <small>Encrypted with TLS</small>}</Fact>}
+        <Fact name={serial ? "Port" : "Address"}>
+          <Address>{serial ? portName(p.hostname) : address(p)}</Address>
           {p.jumps.length > 0 && <small>Through {list(p.jumps.map((j) => (j.kind === "host" ? (hosts.find((x) => x.id === j.hostId)?.name ?? "a deleted host") : j.hostname)))}</small>}
           {p.proxyCommand && <small>Through a proxy command</small>}
         </Fact>
-        <Fact name={p.auth === "key" ? "Key" : "Sign-in"}>
+        {serial && <Fact name="Speed">{p.line.speed}<small>{p.line.dataBits} data bits, {PARITY[p.line.parity]}, {plural(p.line.stopBits, "stop bit")}</small></Fact>}
+        {p.lastAddress && p.lastAddress !== p.hostname && <Fact name="IP"><code>{p.lastAddress}</code></Fact>}
+        {ssh && <Fact name={p.auth === "key" ? "Key" : "Sign-in"}>
           <MenuButton className={cx("fact-btn", missing && "bad")} label={`Sign-in for ${h.name}`} items={() => keyMenu(h)}>
             {name} <Icon name="down" size={13} />
           </MenuButton>
           {key && <small>{keyType(key)}, {tidy(key.privatePath ?? key.publicPath) || "in the SSH agent"}</small>}
           {missing && key && <small className="bad">The private key is not on this {COMPUTER}.</small>}
+        </Fact>}
+        <Fact name="Password">
+          {guest ? "Not needed, signs in as a guest" : p.hasSavedPassword ? <Secret what={{ of: "login", hostId: h.id, profileId: p.id }} name={`password of ${h.name}`} /> : <Add h={h} />}
         </Fact>
+        {ssh && <Fact name="Sudo">
+          {p.hasSavedSudo ? <Secret what={{ of: "sudo", hostId: h.id, profileId: p.id }} name={`sudo password of ${h.name}`} /> : p.hasSavedPassword ? "Same password" : <Add h={h} />}
+        </Fact>}
         {h.profiles.length > 1 && (
           <Fact name="Profile">
             <MenuButton className="fact-btn" label={`Profiles of ${h.name}`} items={() => h.profiles.map((x): MenuItem => ({ label: x.name, note: address(x), run: () => void connectHost(h.id, { profileId: x.id }) }))}>
@@ -210,9 +233,12 @@ function Details({ h, status, onOpen }: { h: Host; status: Status; onOpen: () =>
         )}
         <Fact name="Last used">{since ? <Since at={since} /> : ago(h.lastConnectedAt)}</Fact>
         {probe && <Fact name="Reachable"><Reach p={probe} behind={p.jumps.length > 0} /></Fact>}
+        {watch && <Fact name="Watching for"><span className="watching">{list(reasons(watch))}</span> <span className="secret-acts"><button type="button" className="link" onClick={() => unwatch(h.id)}>Stop</button></span></Fact>}
         {h.tags.length > 0 && <Fact name="Tags">{h.tags.join(", ")}</Fact>}
         {h.notes && <Fact name="Notes"><span className="server-text">{h.notes}</span></Fact>}
       </Facts>
+      {asking && <PromptCard key={asking.id} id={asking.id} q={asking.question} keys={keys} />}
+      {ssh && <Databases h={h} />}
       {status === "connected" && <Peek hostId={h.id} name={h.name} onOpen={onOpen} />}
       {past.length > 0 && (
         <section>
@@ -230,6 +256,8 @@ function Details({ h, status, onOpen }: { h: Host; status: Status; onOpen: () =>
     </>
   );
 }
+
+const Add = ({ h }: { h: Host }) => <button type="button" className="fact-btn" onClick={() => set({ sheet: { host: h, passwords: true } })}>Not saved</button>;
 
 function Since({ at }: { at: number }) {
   const [, tick] = useState(0);
@@ -310,7 +338,13 @@ function Notices() {
   const fresh = settings.watchSshConfig ? (config?.items.filter((i) => i.state === "new" || i.state === "changed") ?? []) : [];
   const open = keys.filter((k) => k.tooOpen);
   const weak = keys.filter((k) => advice(k)?.weak && hostsUsing(k.id, hosts).length);
-  if (!welcome && !fresh.length && !open.length && !weak.length) return null;
+  // One question at a time, and never the first thing someone reads.
+  const askUpdates = settings.updates === "ask" && hosts.length > 0 && !welcome && !fresh.length && !open.length && !weak.length;
+  if (!welcome && !fresh.length && !open.length && !weak.length && !askUpdates) return null;
+  const answer = (updates: "on" | "off") => {
+    saveSettings((s) => ({ ...s, updates }));
+    void lookToday();
+  };
   return (
     <div className="notices">
       {welcome && (
@@ -339,6 +373,13 @@ function Notices() {
           <button type="button" className="link" onClick={() => set({ replacing: k.id })}>Replace</button>
         </div>
       ))}
+      {askUpdates && (
+        <div className="notice">
+          <p>Tell you when a new version of Patchbay is out? It asks GitHub once a day and sends nothing about you.</p>
+          <button type="button" className="link" onClick={() => answer("on")}>Yes, tell me</button>
+          <button type="button" className="link" onClick={() => answer("off")}>No</button>
+        </div>
+      )}
     </div>
   );
 }

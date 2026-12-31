@@ -1,6 +1,7 @@
 //! Everything that is saved to disk. No secret ever appears in these types: saved passwords
 //! and passphrases live in the OS keychain, and only a "there is one" flag lives here.
 
+use crate::session::access::Access;
 use serde::{Deserialize, Serialize};
 
 pub fn now_ms() -> i64 {
@@ -81,6 +82,21 @@ pub enum Protocol {
     Ssh,
     Telnet,
     Serial,
+    /// Only files, no terminal.
+    Ftp,
+}
+
+/// How FTP is protected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Encryption {
+    /// Begins right after connecting, before anything is said. If the server cannot, that is the end.
+    #[default]
+    Tls,
+    /// The older way, on a port of its own.
+    FromTheStart,
+    /// Anyone on the network can read everything.
+    Off,
 }
 
 impl Protocol {
@@ -89,6 +105,7 @@ impl Protocol {
             Self::Ssh => "SSH",
             Self::Telnet => "Telnet",
             Self::Serial => "a serial port",
+            Self::Ftp => "FTP",
         }
     }
 }
@@ -128,6 +145,27 @@ impl Default for Line {
     }
 }
 
+/// How one user of a server becomes another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Via {
+    /// With the other user’s password.
+    #[default]
+    Su,
+    /// With one’s own.
+    Sudo,
+}
+
+/// Another user of the server, whose files have been opened from here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OtherUser {
+    pub name: String,
+    pub via: Via,
+    #[serde(default)]
+    pub has_saved_password: bool,
+}
+
 /// One way of reaching a host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -156,7 +194,17 @@ pub struct Profile {
     #[serde(default)]
     pub line: Line,
     #[serde(default)]
+    pub encryption: Encryption,
+    #[serde(default)]
     pub has_saved_password: bool,
+    /// A password for sudo that is not the one for signing in.
+    #[serde(default)]
+    pub has_saved_sudo: bool,
+    /// The IP address its name led to the last time.
+    #[serde(default)]
+    pub last_address: Option<String>,
+    #[serde(default)]
+    pub users: Vec<OtherUser>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -258,6 +306,53 @@ pub struct Forward {
     /// Read from ~/.ssh/config, so a later import may replace it.
     #[serde(default)]
     pub from_config: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DbKind {
+    /// MariaDB too.
+    #[default]
+    Mysql,
+    Postgres,
+    Mongodb,
+    Cassandra,
+    Redis,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DbSignIn {
+    #[default]
+    Password,
+    /// As a user of the server, such as root or postgres, through sudo.
+    System,
+    None,
+}
+
+/// A database that a server can open.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SavedDatabase {
+    pub id: String,
+    pub host_id: String,
+    pub name: String,
+    pub kind: DbKind,
+    /// As seen from the server, so usually localhost.
+    pub host: String,
+    /// 0 stands for the usual one.
+    pub port: u16,
+    pub username: String,
+    pub database: String,
+    /// MongoDB: where the user was made.
+    pub auth_database: String,
+    pub tls: bool,
+    pub sign_in: DbSignIn,
+    /// The user of the server for `DbSignIn::System`.
+    pub run_as: String,
+    /// The Docker or Podman container it runs in, if it does.
+    pub container: String,
+    pub has_saved_password: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -376,6 +471,10 @@ pub struct Settings {
     pub local_terminal: bool,
     /// "ask", "on" or "off": whether to look for a new version once a day.
     pub updates: String,
+    /// Tell when a command ends that ran for this many seconds. Zero is never.
+    pub tell_after: u32,
+    /// The user has been offered notifications, so it does not come up again.
+    pub tell_offered: bool,
 }
 
 impl Default for Settings {
@@ -393,11 +492,28 @@ impl Default for Settings {
             offer_passwords: true,
             local_terminal: false,
             updates: "ask".into(),
+            tell_after: 30,
+            tell_offered: false,
         }
     }
 }
 
 pub const SCHEMA_VERSION: u32 = 2;
+
+/// A server's certificate that nobody vouches for, but the user does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Certificate {
+    pub hostname: String,
+    pub port: u16,
+    pub fingerprint: String,
+}
+
+impl Certificate {
+    pub fn is_for(&self, host: &str, port: u16) -> bool {
+        self.hostname.eq_ignore_ascii_case(host) && self.port == port
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -413,6 +529,11 @@ pub struct Database {
     pub first_import_done: bool,
     pub forwards: Vec<Forward>,
     pub commands: Vec<SavedCommand>,
+    pub databases: Vec<SavedDatabase>,
+    /// Which keys open which server, as last seen there.
+    pub access: Vec<Access>,
+    /// Certificates that the user has said yes to.
+    pub certificates: Vec<Certificate>,
     /// `ProxyCommand` programs the user has agreed to run on this computer.
     pub approved_programs: Vec<String>,
     pub open_tabs: Vec<OpenTab>,
@@ -431,6 +552,9 @@ impl Default for Database {
             first_import_done: false,
             forwards: vec![],
             commands: vec![],
+            databases: vec![],
+            access: vec![],
+            certificates: vec![],
             approved_programs: vec![],
             open_tabs: vec![],
         }

@@ -11,6 +11,13 @@ export const REVEAL = isWindows ? "Show in File Explorer" : "Show in Finder";
 /** What this computer is called, as in "this Mac". */
 export const COMPUTER = isWindows ? "PC" : "Mac";
 
+/** What a list or a terminal of this computer is called, where others have the name of their host. */
+export const HERE = `This ${COMPUTER}`;
+/** Where files go that are deleted here. */
+export const BIN = isWindows ? "Recycle Bin" : "Bin";
+export const SYSTEM = isWindows ? "Windows" : "macOS";
+export const SYSTEM_SETTINGS = isWindows ? "Windows Settings" : "System Settings";
+
 /** How a shortcut is written in menus and hints: on a Mac, and elsewhere. */
 const HINTS = {
   palette: ["\u2318K", "Ctrl+Shift+K"],
@@ -24,6 +31,8 @@ const HINTS = {
   files: ["\u21e7\u2318F", "Ctrl+Shift+O"],
   server: ["\u21e7\u2318I", "Ctrl+Shift+I"],
   "type-in-all": ["\u2325\u2318I", "Ctrl+Alt+Shift+I"],
+  "copy-right": ["\u2318\u2192", "Ctrl+\u2192"],
+  "copy-left": ["\u2318\u2190", "Ctrl+\u2190"],
   "enter-password": ["\u2318\u23ce", "Ctrl+Shift+Enter"],
 } as const;
 export const keyHint = (command: keyof typeof HINTS) => HINTS[command][isMac ? 0 : 1];
@@ -67,6 +76,14 @@ export function commandFor(e: Keys, mac = isMac): string | null {
 
 /** The last part of a path, whichever slashes it uses. */
 export const baseName = (path: string) => path.split(/[\\/]/).at(-1) ?? "";
+
+/** A path of this computer as people write it here. The engine writes `C:\\Users` as `/C:/Users`. */
+export function pathHere(path: string, windows = isWindows): string {
+  if (path === "/" && windows) return "This PC";
+  if (!windows || !/^\/([a-z]:|\\\\)/i.test(path)) return path;
+  const p = path.slice(1).replaceAll("/", "\\");
+  return p.endsWith(":") ? `${p}\\` : p;
+}
 
 /** Shortens the home folder to `~`. The `.ssh` folder tells where that is. */
 export function tilde(path: string, sshDir: string): string {

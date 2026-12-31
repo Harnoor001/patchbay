@@ -23,7 +23,15 @@ Everything stays on your computer. There is no account, sync or analytics.
 - Several profiles for one server, such as direct, through a bastion, or as another user
 - Jump hosts, proxy commands, startup commands, environment variables, agent forwarding, and X11 forwarding with [XQuartz](https://www.xquartz.org) on a Mac or an X server such as [VcXsrv](https://github.com/marchaesen/vcxsrv) on Windows
 - Test a connection before saving it
-- Paste a whole `ssh user@host -p 2222 -J bastion` command and the form fills itself in
+- Telnet and serial ports too, for switches, boards and older machines, with the same tabs and saved passwords. Patchbay says so wherever nothing is encrypted
+- Paste a whole `ssh user@host -p 2222 -J bastion` command, or a link such as `ftps://user@host`, and the form fills itself in
+- See what each server has in one place: its IP address, key, saved password, sudo password and databases
+
+**Databases**
+- Open MySQL, MariaDB, PostgreSQL, MongoDB, Cassandra or Redis on a server with one click. Patchbay connects, starts the client that is installed there and signs in
+- With a username and password, or as a user of the server such as `root` or `postgres` through `sudo`
+- Inside a Docker or Podman container, or on another machine that only the server can reach
+- Or open its port on your computer, for the database app you like
 
 **SSH keys**
 - Finds the keys in `~/.ssh` and shows type, fingerprint and every server each one opens
@@ -33,6 +41,11 @@ Everything stays on your computer. There is no account, sync or analytics.
 - Warns about weak and old keys, and replaces one everywhere it is used
 - Copies, exports and shares public keys. Private keys cannot be shown, copied or shared
 - Uses a certificate that lies beside a key, and says when it has expired
+
+**Who can get in**
+- Lists every key that opens a server, says which ones are yours, and when each was last used if the server's log can be read
+- Find a name to see every server that person can still get in to
+- Takes an old key off one server or all of them, with Undo. It never removes the key you are signed in with
 
 **Sessions**
 - Several terminals at once in tabs and split panes, with find, resize and full colour
@@ -45,14 +58,28 @@ Everything stays on your computer. There is no account, sync or analytics.
 - A terminal on your own computer, if you allow it
 - Or open any server in another terminal instead, once or always: iTerm, Terminal, Warp or kitty on a Mac, and Windows Terminal, PowerShell or Command Prompt on Windows
 
-**Files, ports and commands**
-- Browse a server's files beside its terminal. Upload, download, rename, delete, or edit one in your own editor
+**Files**
+- Two places side by side: this computer or any server. Drag files across to copy them
+- Copy from one server to another. The files pass through your computer without being saved on it
+- See the files of `root` or any other user, with that user's password through `su`, or your own through `sudo`
+- When a name is taken, replace the file, keep both, or skip it
+- Drop files in from the Finder or File Explorer, rename, delete, or edit one in your own editor
+- Uses SFTP, and SCP on servers that have no SFTP
+- FTP servers too, encrypted with TLS unless you choose otherwise, and through jump hosts if needed
+- Or keep a server's files open beside its terminal
+
+**Ports and commands**
 - Open a port with one click: a notebook on the server in your browser, a page on your computer for the server, or a SOCKS proxy
 - Save commands, and run one on several servers with the results side by side
 - See processor, memory, disk and GPU use as it changes, and open a shell in a Docker or Podman container
 
+**Telling you when it's done**
+- When a command has run for a while and you are doing something else, a notification says that it is done. Click it to go there. Nothing has to be installed on the server
+- Watch a server for a free GPU, a disk that is nearly full, or the end of a program you started earlier, even in `nohup` or `tmux`
+- Copies and commands on several servers count too, and scripts can send a notification themselves: `printf '\e]9;Model saved\a'`
+
 **Protection**
-- Touch ID or Windows Hello before a saved password is used
+- Touch ID or Windows Hello before a saved password is used, if you like, and always before one is shown or copied
 - Encrypted backups, which never contain private keys
 - Trust a certificate authority once, and every server it vouches for is known
 
@@ -64,6 +91,11 @@ Everything stays on your computer. There is no account, sync or analytics.
 - Imported on first launch, including aliases, `IdentityFile`, `ProxyJump`, `ProxyCommand`, forwarded ports and more
 - Watched for new entries, and never written to
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/copying-dark.png">
+  <img src="docs/copying-light.png" alt="Files of this Mac on the left and of a server on the right. Four files are being dragged onto a folder of the server">
+</picture>
+
 | Terminal | Keys |
 |---|---|
 | ![A terminal session in the dark theme](docs/sessions-dark.png) | ![A key, and the servers it opens](docs/keys-light.png) |
@@ -71,30 +103,59 @@ Everything stays on your computer. There is no account, sync or analytics.
 | ![A folder on the server next to a terminal](docs/files-light.png) | ![Processor, memory, GPUs and containers](docs/server-dark.png) |
 | **One command on several servers** | **Ports** |
 | ![The output of a command from two servers](docs/commands-light.png) | ![A port that leads to a notebook on the server](docs/ports-dark.png) |
+| **Databases of a server** | **Who can get in** |
+| ![A server with its key, saved password and three databases](docs/databases-light.png) | ![Every key that opens a server, and which ones are yours](docs/access-dark.png) |
 
-## Install
-
-There is no ready-made download yet, so build it from source. You need [Rust](https://rustup.rs) and Node 22 or later. The first build takes several minutes.
+## Getting started
 
 ### macOS
 
-You need macOS 13 or later and the Xcode command line tools (`xcode-select --install`).
+You need macOS 13 or newer.
+
+1. **Check which Mac you have.** Apple menu → About This Mac. If it says "Chip" (Apple M1, M2…) you have Apple Silicon. If it says "Processor" (Intel Core…) you have Intel.
+2. **Download the zip** from the [latest release](https://github.com/ips610/patchbay/releases/latest), under Assets:
+   - `patchbay-apple-silicon.zip` for Apple Silicon
+   - `patchbay-intel.zip` for Intel
+
+   If you want to check the download first, get `SHA256SUMS` from the same place and run this in Terminal, in the folder with both files. It should say `OK`. (Safari unzips by itself and moves the zip to the Trash, so drag the zip back out first.)
+
+   ```sh
+   shasum -a 256 -c SHA256SUMS --ignore-missing
+   ```
+3. **Unzip it.** Safari does this by itself. Otherwise double-click the zip in Downloads. You get `Patchbay.app`.
+4. **Move it to Applications.** Drag `Patchbay.app` onto Applications in the Finder sidebar.
+5. **Open it the first time.** Double-click Patchbay in Applications. macOS says it can't check the app for malware, because I haven't paid Apple to notarise it. Click **Done** (not Move to Trash). Then open System Settings → Privacy & Security, scroll down to Security, and next to "Patchbay was blocked" click **Open Anyway**. Enter your password and click **Open Anyway** once more. You only do this once per download.
+6. **Use it.** Patchbay lists the keys in `~/.ssh` and the servers in `~/.ssh/config`. Click a name, and click it again to connect. If you have neither, press **New host**. The first time you open Desktop, Documents or Downloads on the Files page, macOS asks whether Patchbay may read that folder.
+
+**Updating:** Patchbay asks once whether it may look for new versions every day. If you say yes, **Update to …** appears at the top when there is one. You can also look yourself in Settings → Updates.
+
+### Windows
+
+You need Windows 10 or 11. There is no ready-made download yet, so [build the installer yourself](#build-it-yourself). It installs for your account only and needs no administrator rights. It is not signed, so on another computer Windows shows "Windows protected your PC" until you choose More info, then Run anyway.
+
+**Updating:** Patchbay tells you when there is a new version and opens it on GitHub. Run the new installer over the old one.
+
+## Build it yourself
+
+You need [Rust](https://rustup.rs) and Node 22 or later. The first build takes several minutes.
+
+### On a Mac
+
+You also need the Xcode command line tools (`xcode-select --install`).
 
 ```sh
 git clone https://github.com/ips610/patchbay.git
 cd patchbay
 npm install
 scripts/release.sh
-cp -R target/release/bundle/macos/Patchbay.app /Applications/
+cp -R target/app.noindex/Patchbay.app /Applications/
 ```
 
-The script also makes a disk image in `target/release/bundle/dmg`.
+To sign with your own certificate, pass its name: `scripts/release.sh "My Certificate"`. `scripts/package.sh` makes the two zips of a release.
 
-To sign with your own certificate, pass its name: `scripts/release.sh "My Certificate"`. Without an Apple Developer ID, macOS blocks the app on other Macs until the user allows it in System Settings, under Privacy & Security.
+### On Windows
 
-### Windows
-
-You need Windows 10 or 11 and the [C++ build tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/), with "Desktop development with C++" ticked.
+You also need the [C++ build tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/), with "Desktop development with C++" ticked.
 
 ```powershell
 git clone https://github.com/ips610/patchbay.git
@@ -103,7 +164,7 @@ npm install
 npm run release:windows
 ```
 
-Then run the installer in `target\release\bundle\nsis`. It installs for your account only and needs no administrator rights. It is not signed, so on another computer Windows shows "Windows protected your PC" until you choose More info, then Run anyway.
+Then run the installer in `target\release\bundle\nsis`.
 
 ## Shortcuts
 
@@ -115,7 +176,9 @@ Then run the installer in `target\release\bundle\nsis`. It installs for your acc
 | `⌘D` / `⇧⌘D` | `Ctrl+Shift+D` / `Ctrl+Shift+E` | Split right / down |
 | `⌘]` / `⌘[` | `Ctrl+Alt+→` / `Ctrl+Alt+←` | Next / previous pane |
 | `⌥⌘I` | `Ctrl+Alt+Shift+I` | Type in all panes |
-| `⇧⌘F` / `⇧⌘I` | `Ctrl+Shift+O` / `Ctrl+Shift+I` | Files / server status |
+| `⇧⌘F` / `⇧⌘I` | `Ctrl+Shift+O` / `Ctrl+Shift+I` | Files beside the terminal / server status |
+| `⌘→` / `⌘←` | `Ctrl+→` / `Ctrl+←` | Copy the chosen files to the other side |
+| `Esc` while dragging | `Esc` while dragging | Put the files back |
 | `⇧⌘T` | `Ctrl+Shift+L` | Terminal on this computer |
 | `⌘W` | `Ctrl+Shift+W` | Close pane |
 | `⌘R` | `Ctrl+Shift+R` | Reconnect. `Enter` in an ended session does the same |
@@ -131,7 +194,7 @@ On Windows, Ctrl with a letter always goes to the shell. The one exception is `C
 
 - Private keys are read only to sign in. Nothing in the app can return their contents to the interface.
 - Passwords and passphrases are saved only in the macOS Keychain or Windows Credential Manager, and only when you ask.
-- Servers are checked against `~/.ssh/known_hosts`. If a server's key changes, the connection stops with a clear warning.
+- Servers are checked against `~/.ssh/known_hosts`. If a server's key changes, the connection stops with a clear warning. The certificate of an FTP server is checked by the system, or shown to you before your password is sent.
 - The app keeps no log.
 
 Details are in [docs/security.md](docs/security.md). Please report security problems privately through GitHub's security advisories, not in a public issue.
@@ -146,20 +209,22 @@ npm run app                       # run it with live reload
 npm test                          # parsing, search, layout, formatting
 
 e2e/sshd/up.sh                    # throwaway SSH server in Docker, local only
-e2e/engine.sh                     # every engine test, most of them against that server
+e2e/databases/up.sh cassandra     # another one with real databases on it, about 2 GB
+e2e/engine.sh                     # every engine test, most of them against those servers
 cargo build -p patchbay-bridge
 npx playwright-core install webkit
 npm run test:ui                   # the real interface against that server, headless
                                   # (BROWSER=chromium for the engine Windows uses)
 npm run test:app                  # a session inside the real app window
 docker compose -f e2e/sshd/compose.yml down
+docker compose -f e2e/databases/compose.yml --profile cassandra down
 ```
 
 The tests make their own throwaway keys in `e2e/.run`, which git ignores. They never touch `~/.ssh`.
 
 ## Not supported yet
 
-Remote desktops (RDP, VNC), FTP, Telnet and serial ports. Config entries that use an unsupported option are imported with a note saying what was left out. Files can be dropped in from the Finder or File Explorer but not dragged out to it. The share sheet and "Update now" are only on macOS: on Windows, Patchbay says when there is a new version and shows it on GitHub. Linux has not been built as an app or tested.
+Remote desktops (RDP, VNC). FTP works in passive mode only. Config entries that use an unsupported option are imported with a note saying what was left out. Files can be dropped in from the Finder or File Explorer but not dragged out to it. The share sheet and "Update now" are only on macOS. Linux has not been built as an app or tested.
 
 ## Contributors
 

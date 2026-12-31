@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
+import { Print } from "../components/Connecting";
 import { ask } from "../components/Overlays";
 import { Button, Dialog, Field, IconButton } from "../components/ui";
 import { asError, ipc } from "../lib/ipc";
-import { attempt } from "../lib/store";
+import { attempt, refresh, useStore } from "../lib/store";
 
 interface Authority {
   patterns: string;
@@ -16,6 +17,7 @@ interface Authority {
 export function Authorities() {
   const [all, setAll] = useState<Authority[]>([]);
   const [adding, setAdding] = useState(false);
+  const certificates = useStore((s) => s.snap!.certificates);
   const load = useCallback(() => void ipc.call<Authority[]>("authorities").then(setAll, () => {}), []);
   useEffect(load, [load]);
   const remove = (a: Authority) =>
@@ -42,6 +44,22 @@ export function Authorities() {
         </ul>
       )}
       <div className="row"><Button icon="plus" onClick={() => setAdding(true)}>Trust an authority</Button></div>
+      {certificates.length > 0 && (
+        <>
+          <p className="muted">FTP servers whose certificate you said yes to:</p>
+          <ul className="pick-list">
+            {certificates.map((c) => {
+              const name = [21, 990].includes(c.port) ? c.hostname : `${c.hostname}, port ${c.port}`;
+              return (
+                <li key={name} className="pick-row">
+                  <span className="grow"><strong>{name}</strong><small><Print of={c.fingerprint} /></small></span>
+                  <IconButton icon="close" size={14} label={`Ask again about ${name}`} onClick={() => void attempt(ipc.call("forget_certificate", { hostname: c.hostname, port: c.port })).then(() => refresh())} />
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
       {adding && <Add onClose={() => setAdding(false)} onDone={load} />}
     </>
   );

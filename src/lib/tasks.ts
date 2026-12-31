@@ -3,8 +3,11 @@
 import { asError, ipc } from "./ipc";
 import { Meter, placeOf, turn, waitAfter } from "./link";
 import { type Run, type Task, get, set, toast, uid } from "./store";
+import { duration, plural } from "./format";
+import { tell } from "./tell";
 import { plainText } from "./text";
-import type { Host, Purpose } from "./types";
+import { brief } from "../terminal/doing";
+import type { Host, Purpose, Stats } from "./types";
 
 const MOST_OUTPUT = 400_000;
 const retries = new Map<string, number>();
@@ -19,6 +22,9 @@ interface Work {
   purpose: Purpose;
   /** Try again by itself when the network drops. */
   keep?: boolean;
+  stats?: (s: Stats) => void;
+  /** It has stopped for good without the user wanting that. */
+  gone?: (why: string) => void;
 }
 
 /** Starts it, replacing whatever ran under the same key. Resolves when it has ended. */
@@ -52,6 +58,7 @@ export async function start(w: Work, tries = 0): Promise<Task> {
           else if (e.type === "prompt") patch(w.key, id, (t) => ({ prompts: [...t.prompts, { id: e.id, question: e.question }] }));
           else if (e.type === "promptClosed") patch(w.key, id, (t) => ({ prompts: t.prompts.filter((p) => p.id !== e.id) }));
           else if (e.type === "notice") toast(e.message);
+          else if (e.type === "stats") w.stats?.(e.stats);
           else if (e.type === "forward") patch(w.key, id, () => ({ status: e.status }));
           else if (e.type === "installed") patch(w.key, id, () => ({ installed: { added: e.added, removed: e.removed } }));
           else if (e.type === "connected") {
@@ -60,11 +67,13 @@ export async function start(w: Work, tries = 0): Promise<Task> {
             patch(w.key, id, () => ({ state: "on", prompts: [], again: null }));
           } else if (e.type === "closed") {
             end({ exitStatus: e.exitStatus, byUser: e.byUser, again: null });
+            if (!e.byUser && now()?.id === id) w.gone?.("The server ended it.");
             done();
           } else if (e.type === "failed") {
             const wait = w.keep && (e.wasConnected || tries) && get().snap?.settings.autoReconnect ? waitAfter(e.error, tries) : null;
             end({ error: e.error, again: wait === null ? null : { tries, at: Date.now() + wait * 1000 } });
             if (wait !== null && now()?.id === id) retries.set(w.key, window.setTimeout(() => void start(w, tries + 1), wait * 1000));
+            else if (now()?.id === id) w.gone?.(e.error.message);
             done();
           }
         },
@@ -76,6 +85,7 @@ export async function start(w: Work, tries = 0): Promise<Task> {
       )
       .catch((e) => {
         end({ error: asError(e) });
+        w.gone?.(asError(e).message);
         done();
       });
   });
@@ -135,6 +145,16 @@ export async function runOn(name: string, command: string, hosts: Host[]) {
     }
   };
   await Promise.all(Array.from({ length: SIDE_BY_SIDE }, worker));
+  const { snap, tasks, view, runs, chosen } = get();
+  const after = (snap?.settings.tellAfter ?? 0) * 1000;
+  const took = Date.now() - run.at;
+  if (!after || took < after || !runs.some((r) => r.id === run.id) || (document.hasFocus() && view === "commands" && chosen.commands === run.id)) return;
+  const bad = hosts.filter((h) => {
+    const t = tasks[runKey(run.id, h.id)];
+    return !t || t.error || t.exitStatus !== 0;
+  });
+  const where = hosts.length === 1 ? hosts[0].name : plural(hosts.length, "server");
+  void tell(`${name || brief(command)} ${bad.length ? "failed" : "is done"}`, bad.length && hosts.length > 1 ? `On ${bad.length} of ${where}, after ${duration(took)}.` : `On ${where}, after ${duration(took)}.`, `run ${run.id}`);
 }
 
 export function forgetRun(run: Run) {

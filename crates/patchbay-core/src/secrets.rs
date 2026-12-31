@@ -19,6 +19,27 @@ pub fn password_account(host_id: &str, profile_id: &str) -> String {
     format!("password/{host_id}/{profile_id}")
 }
 
+/// The password of another user on the same server.
+pub fn user_account(host_id: &str, profile_id: &str, user: &str) -> String {
+    format!("user/{host_id}/{profile_id}/{user}")
+}
+
+/// The password for sudo, where it is not the one for signing in.
+pub fn sudo_account(host_id: &str, profile_id: &str) -> String {
+    format!("sudo/{host_id}/{profile_id}")
+}
+
+pub fn database_account(id: &str) -> String {
+    format!("database/{id}")
+}
+
+/// Everything saved for one profile.
+pub fn profile_accounts(host_id: &str, p: &crate::model::Profile) -> Vec<String> {
+    let own = p.has_saved_password.then(|| password_account(host_id, &p.id));
+    let sudo = p.has_saved_sudo.then(|| sudo_account(host_id, &p.id));
+    own.into_iter().chain(sudo).chain(p.users.iter().filter(|u| u.has_saved_password).map(|u| user_account(host_id, &p.id, &u.name))).collect()
+}
+
 pub fn passphrase_account(key_id: &str) -> String {
     format!("passphrase/{key_id}")
 }

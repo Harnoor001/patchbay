@@ -26,6 +26,15 @@ pub enum Question {
         status: &'static str,
         known: Vec<KnownKey>,
     },
+    /// The certificate of a server that nobody this computer trusts vouches for.
+    Certificate {
+        host: String,
+        port: u16,
+        fingerprint: String,
+        /// The one that was trusted until now, if this is another.
+        known: Option<String>,
+        why: String,
+    },
     Password {
         username: String,
         host: String,

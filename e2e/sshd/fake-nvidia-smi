@@ -1,3 +1,5 @@
 #!/bin/sh
-echo "0, NVIDIA H100 80GB HBM3, 87, 40213, 81559, 61"
+# Two GPUs that work, until a file in the home folder says that the first one is done.
+if [ -e "$HOME/gpu-free" ]; then echo "0, NVIDIA H100 80GB HBM3, 0, 4, 81559, 33"
+else echo "0, NVIDIA H100 80GB HBM3, 87, 40213, 81559, 61"; fi
 echo "1, NVIDIA H100 80GB HBM3, 12, 1024, 81559, 34"

@@ -476,7 +476,7 @@ pub fn explain_tcp(e: &std::io::Error, host: &str, port: u16, local: bool) -> Ap
     use std::io::ErrorKind::*;
     match e.kind() {
         ConnectionRefused => AppError::new(Code::Refused, format!("{host} refused the connection on port {port}."))
-            .hint("The machine is reachable, but SSH is not listening there. Check the port."),
+            .hint("The machine is reachable, but nothing is listening there. Check the port."),
         HostUnreachable | NetworkUnreachable | AddrNotAvailable | NetworkDown => {
             let e = AppError::new(Code::Unreachable, format!("{host} cannot be reached from this network."));
             if cfg!(target_os = "macos") && local {
@@ -668,6 +668,7 @@ pub async fn connect(hops: &[Hop], known: &KnownHosts, ui: &Ui, ctx: &AuthContex
         let mut chain: Vec<Handle<Client>> = vec![];
         let mut last = None;
         let mut proxy = None;
+        let mut address = None;
         for (i, hop) in hops.iter().enumerate() {
             let stage = |stage| {
                 ui.sink.event(Event::Stage { stage, hop: i + 1, hops: hops.len(), label: hop.label.clone() });
@@ -705,6 +706,7 @@ pub async fn connect(hops: &[Hop], known: &KnownHosts, ui: &Ui, ctx: &AuthContex
                 }
                 (None, None) => {
                     let tcp = open_tcp(&hop.hostname, hop.port, hop.timeout, stage).await.map_err(placed)?;
+                    address = tcp.peer_addr().ok().map(|a| a.ip().to_canonical().to_string());
                     stage(Stage::Verifying);
                     handshake(hop, tcp, known, ui).await.map_err(placed)?
                 }
@@ -721,7 +723,7 @@ pub async fn connect(hops: &[Hop], known: &KnownHosts, ui: &Ui, ctx: &AuthContex
                 }
             };
             stage(Stage::Authenticating);
-            let how = auth::authenticate(&mut handle, hop, ui, ctx).await.map_err(|e| {
+            let (how, with_key) = auth::authenticate(&mut handle, hop, ui, ctx).await.map_err(|e| {
                 // A dropped connection looks like a refusal to the auth layer.
                 let ended = shared.ended.lock().unwrap().clone();
                 placed(match (e.code, ended) {
@@ -729,13 +731,17 @@ pub async fn connect(hops: &[Hop], known: &KnownHosts, ui: &Ui, ctx: &AuthContex
                     _ => e,
                 })
             })?;
-            shared.info.lock().unwrap().signed_in_with = how;
+            {
+                let mut info = shared.info.lock().unwrap();
+                (info.signed_in_with, info.key_fingerprint) = (how, with_key);
+            }
             chain.push(handle);
             last = Some(shared);
         }
         let shared = last.ok_or_else(|| AppError::new(Code::Internal, "There is nothing to connect to."))?;
         let mut info = shared.info.lock().unwrap().clone();
         info.hops = hops.len();
+        info.address = address.filter(|_| hops.len() == 1);
         Ok(Connection { chain, info, identity: Identity::default(), shared, _proxy: proxy })
     };
     tokio::select! {

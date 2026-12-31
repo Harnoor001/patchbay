@@ -14,7 +14,7 @@ export function PasswordOffer({ tab, mine }: { tab: Tab; mine: boolean }) {
   const [value, setValue] = useState("");
   const box = useRef<HTMLDivElement>(null);
   const s = session(tab.id);
-  const saved = !!profile?.hasSavedPassword && !asks?.refused;
+  const saved = !!(profile?.hasSavedSudo || profile?.hasSavedPassword) && !asks?.refused;
 
   // The terminal's own measurements say where the cursor is.
   useLayoutEffect(() => {
@@ -69,7 +69,7 @@ export function PasswordOffer({ tab, mine }: { tab: Tab; mine: boolean }) {
   };
   return (
     <div ref={box} className="offer offer-form" role="group" aria-label="Save a password" onKeyDown={keys}>
-      <Field label={`Password for ${profile.username} on ${host.name}`} hint={`Kept in ${VAULT} once the server accepts it. Next time, one click enters it.`}>
+      <Field label={`Password for ${profile.username ? `${profile.username} on ` : ""}${host.name}`} hint={`Kept in ${VAULT} once it is accepted. Next time, one click enters it.`}>
         {(id, d) => <SecretInput id={id} describedBy={d} value={value} autoFocus onChange={setValue} />}
       </Field>
       <div className="row">

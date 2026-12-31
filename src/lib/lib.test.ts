@@ -1,17 +1,21 @@
+import { callIt, inOrder, mine, seenOn } from "./access";
 import { asksPassword } from "./sudo";
 import { describe, expect, it } from "vitest";
 import { ago, duration, list } from "./format";
-import { NO_FILTERS, address, byUse, filterHosts, rank, statusOf } from "./hosts";
-import { baseName, commandFor, tilde } from "./platform";
+import { address, byUse, filterHosts, hasFiles, isOpen, lineCode, NO_FILTERS, rank, speaksSsh, statusOf } from "./hosts";
+import { baseName, commandFor, pathHere, tilde } from "./platform";
 import { parseDestination, parsePasted } from "./sshCommand";
 import { advice } from "./keyAdvice";
 import { type Layout, panes, place, resize, split, without } from "./layout";
 import { isReport, memory, plainText, quote, size } from "./text";
-import type { Host, Profile } from "./types";
+import { Doing, brief, isPrompt, samePrompt } from "../terminal/doing";
+import { type Watch, judge, nothingSeen } from "./watch";
+import type { Access, Holder, Host, Key, Profile, Stats } from "./types";
 
 const profile = (p: Partial<Profile>): Profile => ({
-  id: "p", name: "Direct", hostname: "h", port: 22, username: "u", auth: "key", keyId: null, jumps: [], proxyCommand: "", hasSavedPassword: false,
-  advanced: { connectTimeoutSecs: 15, keepaliveSecs: 30, term: "xterm", startupCommand: "", env: [], tmux: false, forwardAgent: false, forwardX11: false }, ...p,
+  id: "p", name: "Direct", protocol: "ssh", hostname: "h", port: 22, username: "u", auth: "key", keyId: null, jumps: [], proxyCommand: "", hasSavedPassword: false, hasSavedSudo: false, lastAddress: null, users: [],
+  advanced: { connectTimeoutSecs: 15, keepaliveSecs: 30, term: "xterm", startupCommand: "", env: [], tmux: false, forwardAgent: false, forwardX11: false },
+  line: { speed: 115_200, dataBits: 8, parity: "none", stopBits: 1, flow: "none" }, encryption: "tls", ...p,
 });
 const host = (h: Partial<Host>): Host => ({
   id: h.name ?? "x", name: "x", description: "", notes: "", tags: [], workspaceId: null, pinned: false, profiles: [profile({})],
@@ -30,6 +34,20 @@ describe("pasted addresses", () => {
     expect(parsePasted("me@box:2200")).toEqual({ hostname: "box", port: 2200, username: "me" });
     expect(parsePasted("ssh://me@box/")).toEqual({ hostname: "box", port: 22, username: "me" });
     for (const s of ["box", "10.0.0.4", "::1", "ssh ", ""]) expect(parsePasted(s)).toBeNull();
+  });
+  it("reads telnet commands", () => {
+    expect(parsePasted("telnet switch")).toEqual({ protocol: "telnet", hostname: "switch", port: 23, username: undefined });
+    expect(parsePasted("telnet -l ada 10.0.0.9 2323")).toEqual({ protocol: "telnet", hostname: "10.0.0.9", port: 2323, username: "ada" });
+    expect(parsePasted("telnet://switch:22/")).toEqual({ protocol: "telnet", hostname: "switch", port: 22, username: undefined });
+    for (const s of ["telnet", "telnet ", "telnet switch x", "telnet.example.edu"]) expect(parsePasted(s)).toBeNull();
+  });
+  it("reads links to files", () => {
+    expect(parsePasted("ftp://files.example.edu/pub/a b.txt")).toEqual({ protocol: "ftp", hostname: "files.example.edu", port: 21, username: undefined });
+    expect(parsePasted("ftps://ada@files.example.edu")).toEqual({ protocol: "ftp", encryption: "fromTheStart", hostname: "files.example.edu", port: 990, username: "ada" });
+    expect(parsePasted("FTP://ada%40lab:p%3Aq:r@[::1]:22/")).toEqual({ protocol: "ftp", hostname: "::1", port: 22, username: "ada@lab", password: "p:q:r" });
+    expect(parsePasted("ftp://ada:100%@files")?.password).toBe("100%");
+    expect(parsePasted("sftp://ada@files:2222/home")).toEqual({ protocol: "ssh", hostname: "files", port: 2222, username: "ada" });
+    for (const s of ["ftp://", "ftp:///pub", "sftps://x", "ftp.example.edu"]) expect(parsePasted(s)).toBeNull();
   });
   it("handles IPv6 and rubbish", () => {
     expect(parseDestination("[::1]:22")).toEqual({ hostname: "::1", port: 22, username: null });
@@ -51,6 +69,23 @@ describe("hosts", () => {
     expect(names({ auth: "password" })).toEqual(["VPS"]);
     expect(names({ status: "connected" })).toEqual(["VPS"]);
     expect(names({ status: "never" })).toEqual(["DGX H100"]);
+  });
+  it("tells Telnet and serial ports from SSH", () => {
+    const telnet = profile({ protocol: "telnet", hostname: "switch", port: 23, username: "", auth: "password" });
+    const serial = profile({ protocol: "serial", hostname: "/dev/cu.usbserial-110", port: 0, username: "", auth: "password", line: { speed: 9600, dataBits: 7, parity: "even", stopBits: 2, flow: "none" } });
+    expect([telnet, { ...telnet, username: "ada", port: 2323 }, serial].map(address)).toEqual(["switch", "ada@switch:2323", "usbserial-110, 9600"]);
+    expect(lineCode(serial)).toBe("7E2");
+    const all = [host({ name: "a" }), host({ name: "b", profiles: [telnet] }), host({ name: "c", profiles: [serial] })];
+    expect(all.map(speaksSsh)).toEqual([true, false, false]);
+    const found = (f: object) => filterHosts(all, { ...NO_FILTERS, ...f }, [], [], {}).map((h) => h.name);
+    expect([found({ text: "telnet" }), found({ text: "serial" }), found({ auth: "password" })]).toEqual([["b"], ["c"], []]);
+  });
+  it("knows what FTP can do", () => {
+    const ftp = profile({ protocol: "ftp", hostname: "files", port: 21, username: "", auth: "password" });
+    const start = { ...ftp, encryption: "fromTheStart" as const, port: 990 };
+    expect([ftp, start, { ...ftp, port: 990 }, { ...start, port: 21 }].map(address)).toEqual(["files", "files", "files:990", "files:21"]);
+    expect([ftp, profile({}), profile({ protocol: "telnet" }), undefined].map(hasFiles)).toEqual([true, true, false, false]);
+    expect([ftp, start, { ...ftp, encryption: "off" as const }, profile({ encryption: "off" }), profile({ protocol: "telnet" })].map(isOpen)).toEqual([false, false, true, false, true]);
   });
   it("knows a host's status", () => {
     expect(statusOf(hosts[1], {})).toBe("failed");
@@ -99,6 +134,8 @@ describe("systems", () => {
     for (const p of shell) expect(pc(...p), p.join(" ")).toBeNull();
   });
   it("reads paths written either way", () => {
+    expect(["/", "/C:", "/C:/Users/me", "/\\\\nas\\media/films"].map((p) => pathHere(p, true))).toEqual(["This PC", "C:\\", "C:\\Users\\me", "\\\\nas\\media\\films"]);
+    expect(pathHere("/Users/me", false)).toBe("/Users/me");
     expect([baseName("C:\\Users\\me\\.ssh\\id_rsa"), baseName("~/.ssh/id_rsa"), baseName("id_rsa")]).toEqual(["id_rsa", "id_rsa", "id_rsa"]);
     expect(tilde("C:\\Users\\me\\.ssh\\id_rsa", "C:\\Users\\me\\.ssh")).toBe("~\\.ssh\\id_rsa");
     expect(tilde("/Users/me/.ssh", "/Users/me/.ssh")).toBe("~/.ssh");
@@ -175,4 +212,150 @@ it("knows a prompt for the user's own password from any other", () => {
     "Enter password: ", "Enter passphrase for key '/home/ada/.ssh/id': ", "New password: ", "Username for 'https://github.com': ", "ada@web:~$ echo Password:",
   ]) expect(asks(no), no).toBe(false);
   expect(asks("[sudo] password for ada:", " x")).toBe(false);
+});
+
+describe("who can get in", () => {
+  const keys = [{ id: "k", name: "work", fingerprint: "SHA256:me" }] as Key[];
+  const k = (fingerprint: string, comment = "", lastUsed: number | null = null) => ({ fingerprint, comment, lastUsed, authority: false }) as Holder;
+  it("puts strangers first, and the ones seen last before the others", () => {
+    const all = [k("SHA256:me", "ada@mac", 9), k("SHA256:b", "bob"), k("SHA256:c", "cy", 5), k("SHA256:d")];
+    expect(inOrder(all, keys).map((x) => callIt(x, keys))).toEqual(["cy", "A key without a name", "bob", "work"]);
+    expect(mine(all[1], keys)).toBeUndefined();
+  });
+  it("knows where a key was seen, for the account a host signs in to", () => {
+    const hosts = [host({ name: "a" }), host({ name: "b" })];
+    const seen = (hostId: string, profileId: string) => ({ hostId, profileId, keys: [k("SHA256:b")] }) as unknown as Access;
+    expect(seenOn("SHA256:b", hosts, [seen("a", "p"), seen("b", "other")]).map((h) => h.name)).toEqual(["a"]);
+  });
+});
+
+describe("noticing that a command is done", () => {
+  /** A terminal that prints what it is given and echoes what is typed. */
+  const terminal = () => {
+    let lines = [""];
+    let time = 0;
+    const doing = new Doing({ before: () => lines.at(-1)!, above: (n) => [...lines].reverse().slice(0, n) }, () => time);
+    const print = (s: string) => {
+      const parts = s.split("\n");
+      lines = [...lines.slice(0, -1), lines.at(-1)! + parts[0], ...parts.slice(1)];
+      doing.heard();
+    };
+    return {
+      doing, print,
+      wait: (s: number) => void (time += s * 1000),
+      type: (s: string, echo = true) => {
+        for (const c of s) {
+          doing.typed(c);
+          if (c === "\r") print("\n");
+          else if (echo) print(c);
+        }
+      },
+    };
+  };
+
+  it("knows a prompt when it sees one", () => {
+    for (const yes of ["ada@web:~$ ", "root@web:/# ", "web% ", "node3% ", "\u276f ", "\u279c  ~ git:(main) ", "\u279c  repo git:(main) \u2717 ", ">>> ", "mysql> ", "In [3]: ", "(base) ada@web:~$ ", " ~/x \ue0b0 "]) expect(isPrompt(yes), yes).toBe(true);
+    for (const no of ["", "   ", "Password: ", "Epoch 3/100: loss 0.2", "Epoch 2 45%", "[100%", "12.5 %", "Continue? [Y/n] ", "ada@web:~$ make"]) expect(isPrompt(no), no).toBe(false);
+  });
+  it("knows the same prompt in another folder, but not on another server", () => {
+    expect(samePrompt("ada@web:~$ ", "ada@web:/srv/app$ ")).toBe(true);
+    expect(samePrompt("[12:01:59] ~ $ ", "[14:33:01] ~ $ ")).toBe(true);
+    expect(samePrompt("\u279c  a git:(main) ", "\u279c  b ")).toBe(true);
+    expect(samePrompt("ada@web:~$ ", "ada@db:~$ ")).toBe(false);
+    expect(samePrompt("ada@web:~$ ", "ada@web:~# ")).toBe(false);
+    expect(samePrompt("$ ", ">>> ")).toBe(false);
+    expect(samePrompt("web% ", "Downloading 45%")).toBe(false);
+  });
+  it("says what ran and for how long", () => {
+    const t = terminal();
+    t.print("ada@web:~$ ");
+    t.type("python train.py --lr 0.1\r");
+    expect(t.doing.rest()).toBeNull();
+    t.wait(50);
+    t.print("Epoch 1\nEpoch 2 45%");
+    expect(t.doing.current()?.command).toBe("python train.py --lr 0.1");
+    expect(t.doing.rest()).toBeNull();
+    t.wait(50);
+    t.print("\nada@web:~/runs$ ");
+    t.wait(9);
+    expect(t.doing.rest()).toEqual({ command: "python train.py --lr 0.1", took: 100_000, asked: false, status: null });
+    expect([t.doing.rest(), t.doing.current(), t.doing.busy]).toEqual([null, null, false]);
+  });
+  it("does not take the old prompt for the new one", () => {
+    const t = terminal();
+    t.print("$ ");
+    // Pasted at once, and the server has not echoed it yet.
+    t.doing.typed("sleep 40\r");
+    expect(t.doing.rest()).toBeNull();
+    for (const piece of ["sl", "eep ", "40", "\n"]) t.print(piece);
+    expect(t.doing.rest()).toBeNull();
+    t.wait(40);
+    t.print("$ ");
+    expect(t.doing.rest()).toMatchObject({ command: "sleep 40", took: 40_000 });
+  });
+  it("follows into another server, and answers to questions change nothing", () => {
+    const t = terminal();
+    t.print("ada@web:~$ ");
+    t.type("ssh db\r");
+    t.print("Password: ");
+    t.type("secret\r", false);
+    t.print("ada@db:~$ ");
+    expect(t.doing.rest()).toBeNull();
+    t.type("sudo apt upgrade\r");
+    t.print("Continue? [Y/n] ");
+    t.type("y\r");
+    t.wait(60);
+    t.print("done\nada@db:~$ ");
+    expect(t.doing.rest()).toMatchObject({ command: "sudo apt upgrade", took: 60_000 });
+    t.type("exit\r");
+    t.print("ada@web:~$ ");
+    expect(t.doing.rest()).toMatchObject({ command: "ssh db" });
+    expect(t.doing.busy).toBe(false);
+  });
+  it("tells about a short one if asked, and how it went if the shell says so", () => {
+    const t = terminal();
+    t.print("$ ");
+    t.type("make\r");
+    t.doing.ask(true);
+    t.doing.ended(2);
+    t.print("$ ");
+    expect(t.doing.rest()).toMatchObject({ asked: true, status: 2 });
+  });
+  it("names a command without its options and secrets", () => {
+    const cases: [string, string][] = [
+      ["python train.py --lr 0.1", "python train.py"], ["TOKEN=abc /usr/bin/python3 scripts/train.py x", "python3 train.py x"], ["sudo apt upgrade", "apt upgrade"], ["mysql -uroot -phunter2", "mysql"],
+      ["curl -H 'Authorization: x' https://a", "curl"], ["git clone https://me:tok@host/x", "git clone"], ["make; ./run", "make"], ["sleep 3; echo x", "sleep 3"], ["make -j8 && ./run", "make"], ["export KEY=abc", "export"], ["", "The command"], ["(sleep 3)", "The command"],
+    ];
+    for (const [from, to] of cases) expect(brief(from), from).toBe(to);
+  });
+});
+
+describe("watching a server", () => {
+  const gpu = (index: number, percent: number, memoryUsed: number) => ({ index, name: "NVIDIA H100", percent, memoryUsed, memoryTotal: 80 * 1024 ** 3, degrees: 40 });
+  const s = (x: Partial<Stats>) => ({ gpus: [], disks: [], programs: null, ...x }) as unknown as Stats;
+  const w = (x: Partial<Watch>): Watch => ({ profileId: "p", gpu: false, disk: false, programs: [], ...x });
+  const G = 1024 ** 3;
+  it("waits until a GPU has rested for a while, and tells once", () => {
+    const seen = nothingSeen();
+    const look = (a: number, now = w({ gpu: true })) => judge("dgx", now, seen, s({ gpus: [gpu(0, a, a ? 40 * G : 0), gpu(1, 0, 0)] }));
+    expect(look(90).notes).toEqual([]);
+    for (const a of [0, 0, 0, 50, 0, 0, 0]) expect(look(a).notes).toEqual([]);
+    const { notes, next } = look(0);
+    expect(notes).toEqual([{ title: "GPU 0 on dgx is free", body: "H100 with 80 GB of memory. Nothing has used it for a minute." }]);
+    expect(next.gpu).toBe(false);
+  });
+  it("tells about a disk once, and again after there was room", () => {
+    const seen = nothingSeen();
+    const look = (used: number) => judge("dgx", w({ disk: true }), seen, s({ disks: [{ mount: "/data", used: used * G, total: 1000 * G }] })).notes.length;
+    expect([50, 940, 960, 970, 900, 960].map(look)).toEqual([0, 0, 1, 0, 0, 1]);
+    // One that was full from the start is no news.
+    expect(judge("dgx", w({ disk: true }), nothingSeen(), s({ disks: [{ mount: "/", used: 99, total: 100 }] })).notes).toEqual([]);
+  });
+  it("tells when a program has ended, but not when the server did not say", () => {
+    const want = w({ programs: [{ pid: 7, name: "python train.py", secs: 3600 }] });
+    const p = (pid: number, secs: number) => ({ pid, secs, percent: 1, command: "x" });
+    expect(judge("dgx", want, nothingSeen(), s({})).next.programs).toHaveLength(1);
+    expect(judge("dgx", want, nothingSeen(), s({ programs: [p(7, 7300)] })).next.programs).toEqual([{ pid: 7, name: "python train.py", secs: 7300 }]);
+    for (const programs of [[], [p(7, 60)], [p(8, 9000)]]) expect(judge("dgx", want, nothingSeen(), s({ programs })).notes).toEqual([{ title: "python train.py has ended", body: "On dgx, after 1 h 0 min." }]);
+  });
 });

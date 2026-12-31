@@ -1,8 +1,9 @@
 import { ipc } from "../lib/ipc";
-import { hostsUsing } from "../lib/hosts";
+import { openAccess } from "../lib/access";
+import { defaultProfile, hostsUsing, isFtp, speaksSsh } from "../lib/hosts";
 import { attempt, get, refresh, set, toast } from "../lib/store";
 import type { Host, Key } from "../lib/types";
-import { connectHost, openFor } from "../terminal/sessions";
+import { connectHost, openDatabase, openFiles, openStatus } from "../terminal/sessions";
 import { Cursor } from "./Cursor";
 import { ask } from "./Overlays";
 import type { MenuItem } from "./ui";
@@ -44,7 +45,7 @@ export function keyMenu(host: Host, profileId = host.defaultProfileId): MenuItem
 /** The hosts a key can be given to. */
 export function plugMenu(key: Key): MenuItem[] {
   const used = new Set(hostsUsing(key.id, get().snap!.hosts).map((x) => x.host.id));
-  const hosts = get().snap!.hosts;
+  const hosts = get().snap!.hosts.filter(speaksSsh);
   if (!hosts.length) return [{ heading: "No hosts yet" }];
   return [
     { heading: `Use ${key.name} for` },
@@ -57,7 +58,7 @@ export function deleteHost(h: Host) {
     title: `Delete ${h.name}?`,
     body: (
       <>
-        <p>This removes the host, its {h.profiles.length > 1 ? `${h.profiles.length} profiles` : "profile"}, notes and any saved password from Patchbay.</p>
+        <p>This removes the host, its {h.profiles.length > 1 ? `${h.profiles.length} profiles` : "profile"}, notes, databases and saved passwords from Patchbay.</p>
         <p>The server itself, your key files and ~/.ssh/config are not changed.</p>
       </>
     ),
@@ -80,22 +81,28 @@ export function hostMenu(h: Host): MenuItem[] {
   if (h.profiles.length > 1) {
     items.push({ heading: "Connect with profile" });
     for (const p of h.profiles) {
-      items.push({ label: p.name, note: p.id === h.defaultProfileId ? "Default" : undefined, icon: "terminal", run: () => void connectHost(h.id, { profileId: p.id }) });
+      items.push({ label: p.name, note: p.id === h.defaultProfileId ? "Default" : undefined, icon: isFtp(p) ? "folder" : "terminal", run: () => void connectHost(h.id, { profileId: p.id }) });
     }
     items.push("line");
   }
-  items.push({ label: "New session here", icon: "terminal", run: () => void connectHost(h.id, { app: "builtin", another: true }) });
-  items.push(
-    { label: "Files", icon: "folder", run: () => openFor(h.id, "files") },
-    { label: "Server status", icon: "gauge", run: () => openFor(h.id, "server") },
+  const ssh = speaksSsh(h);
+  if (isFtp(defaultProfile(h))) items.push({ label: "Files", icon: "folder", run: () => openFiles(h.id) });
+  // Only one program at a time can use a serial port.
+  else if (defaultProfile(h).protocol !== "serial") items.push({ label: "New session here", icon: "terminal", run: () => void connectHost(h.id, { app: "builtin", another: true }) });
+  if (ssh) items.push(
+    { label: "Files", icon: "folder", run: () => openFiles(h.id) },
+    { label: "Server status", icon: "gauge", run: () => openStatus(h.id) },
     { label: "Run a command\u2026", icon: "commands", run: () => set({ runSheet: { name: "", command: "", hostIds: [h.id] } }) },
     { label: "New port\u2026", icon: "ports", run: () => set({ portSheet: { hostId: h.id } }) },
     "line",
+    ...snap!.databases.filter((d) => d.hostId === h.id).map((d): MenuItem => ({ label: `Open ${d.name}`, icon: "database", run: () => openDatabase(d.id) })),
+    { label: "New database\u2026", icon: "database", run: () => set({ databaseSheet: { hostId: h.id } }) },
+    "line",
   );
-  for (const t of terminals.filter((t) => t.id !== settings.openIn)) {
+  for (const t of ssh ? terminals.filter((t) => t.id !== settings.openIn) : []) {
     items.push({ label: `Open in ${t.name}`, icon: "external", run: () => void connectHost(h.id, { app: t.id }) });
   }
-  if (others.length) {
+  if (ssh && others.length) {
     items.push({
       label: "Connect with another key\u2026",
       icon: "key",
@@ -103,7 +110,9 @@ export function hostMenu(h: Host): MenuItem[] {
     });
     items.push({ label: "Put a key on this server\u2026", icon: "upload", run: () => set({ installing: { hostId: h.id, profileId: h.defaultProfileId, keyId: "" } }) });
   }
-  items.push("line", { label: "Edit\u2026", icon: "edit", run: () => set({ sheet: { host: h } }) });
+  if (ssh) items.push({ label: "Who can get in", icon: "lock", run: () => openAccess(h) });
+  if (items.length && items.at(-1) !== "line") items.push("line");
+  items.push({ label: "Edit\u2026", icon: "edit", run: () => set({ sheet: { host: h } }) });
   items.push({
     label: "Duplicate",
     icon: "duplicate",

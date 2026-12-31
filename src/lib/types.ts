@@ -2,6 +2,27 @@
 
 export type AuthMethod = "key" | "agent" | "password";
 
+/** What the other side speaks. SSH has everything, FTP has files, and the others have a terminal. */
+export type Protocol = "ssh" | "ftp" | "telnet" | "serial";
+
+/** How FTP is encrypted: when the server is asked to, from the first byte, or not at all. */
+export type Encryption = "tls" | "fromTheStart" | "off";
+
+/** How a serial port is set. */
+export interface Line {
+  speed: number;
+  dataBits: number;
+  parity: "none" | "odd" | "even";
+  stopBits: number;
+  flow: "none" | "software" | "hardware";
+}
+
+export interface SerialPort {
+  path: string;
+  /** What the adapter calls itself, if it is a USB one. */
+  name: string | null;
+}
+
 export type Jump =
   | { kind: "host"; hostId: string; profileId: string | null }
   | { kind: "address"; hostname: string; port: number; username: string | null };
@@ -18,9 +39,19 @@ export interface Advanced {
   forwardX11: boolean;
 }
 
+/** How one user of a server becomes another: with that user's password, or with one's own. */
+export type Via = "su" | "sudo";
+export interface OtherUser {
+  name: string;
+  via: Via;
+  hasSavedPassword: boolean;
+}
+
 export interface Profile {
   id: string;
   name: string;
+  protocol: Protocol;
+  /** For a serial port, its path. */
   hostname: string;
   port: number;
   username: string;
@@ -29,7 +60,15 @@ export interface Profile {
   jumps: Jump[];
   proxyCommand: string;
   advanced: Advanced;
+  line: Line;
+  encryption: Encryption;
   hasSavedPassword: boolean;
+  /** A password for sudo that is not the one above. */
+  hasSavedSudo: boolean;
+  /** The IP address its name led to the last time. */
+  lastAddress: string | null;
+  /** Users whose files have been opened from here. */
+  users: OtherUser[];
 }
 
 export interface Host {
@@ -108,6 +147,9 @@ export interface Settings {
   offerPasswords: boolean;
   localTerminal: boolean;
   updates: "ask" | "on" | "off";
+  /** Tell when a command ends that ran for this many seconds. Zero is never. */
+  tellAfter: number;
+  tellOffered: boolean;
 }
 
 export type ForwardKind = "local" | "remote" | "dynamic";
@@ -122,6 +164,62 @@ export interface Forward {
   targetPort: number;
   fromConfig: boolean;
 }
+
+export type DbKind = "mysql" | "postgres" | "mongodb" | "cassandra" | "redis";
+/** With a password of its own, as a user of the server through sudo, or with nothing. */
+export type DbSignIn = "password" | "system" | "none";
+
+/** A database that a server can open with the client installed there. */
+export interface SavedDatabase {
+  id: string;
+  hostId: string;
+  name: string;
+  kind: DbKind;
+  /** As seen from the server. */
+  host: string;
+  port: number;
+  username: string;
+  database: string;
+  authDatabase: string;
+  tls: boolean;
+  signIn: DbSignIn;
+  runAs: string;
+  container: string;
+  hasSavedPassword: boolean;
+}
+
+/** One key that opens an account on a server. */
+export interface Holder {
+  fingerprint: string;
+  algorithm: string;
+  bits: number | null;
+  comment: string;
+  /** Such as from="10.0.0.*". */
+  limits: string;
+  /** Every certificate it has signed gets in. */
+  authority: boolean;
+  lastUsed: number | null;
+  lastFrom: string | null;
+  line: string;
+}
+
+/** Who can sign in to an account with a key, as last seen on the server. */
+export interface Access {
+  hostId: string;
+  profileId: string;
+  checkedAt: number;
+  keys: Holder[];
+  used: string | null;
+  elsewhere: string[];
+  /** How far back the server's log goes, if it can be read. */
+  logSince: number | null;
+}
+
+/** Which saved password to show or copy. */
+export type SecretOf =
+  | { of: "login" | "sudo"; hostId: string; profileId: string }
+  | { of: "user"; hostId: string; profileId: string; user: string }
+  | { of: "database"; id: string };
 
 export interface SavedCommand {
   id: string;
@@ -158,7 +256,11 @@ export interface Snapshot {
   canUpdate: boolean;
   forwards: Forward[];
   commands: SavedCommand[];
+  databases: SavedDatabase[];
+  access: Access[];
   approvedPrograms: string[];
+  /** Certificates that the user has said yes to. */
+  certificates: { hostname: string; port: number; fingerprint: string }[];
   openTabs: OpenTab[];
   terminals: { id: string; name: string }[];
   sshDir: string;
@@ -201,6 +303,7 @@ export interface KnownKey {
 
 export type Question =
   | { kind: "hostKey"; host: string; port: number; algorithm: string; fingerprint: string; status: "unknown" | "otherTypes" | "changed"; known: KnownKey[] }
+  | { kind: "certificate"; host: string; port: number; fingerprint: string; known: string | null; why: string }
   | { kind: "password"; username: string; host: string; reason: string | null; canSave: boolean }
   | { kind: "passphrase"; keyName: string; path: string; reason: string | null; canSave: boolean }
   | { kind: "interactive"; username: string; host: string; name: string; instructions: string; fields: { label: string; visible: boolean }[]; reason: string | null; canSave: boolean };
@@ -222,7 +325,10 @@ export interface ConnectionInfo {
   hostKeyFingerprint: string;
   vouchedBy: string | null;
   signedInWith: string;
+  keyFingerprint: string | null;
   hops: number;
+  /** The IP address, if no other machine is in between. */
+  address: string | null;
 }
 
 export interface FileEntry {
@@ -236,6 +342,8 @@ export interface FileEntry {
   mode: string;
   /** The name is not valid text, so it cannot be used from here. */
   odd: boolean;
+  /** Begins with a dot, or Windows hides it. */
+  hidden: boolean;
 }
 
 export interface Listing {
@@ -247,11 +355,19 @@ export interface Listing {
 export interface Transfer {
   id: string;
   name: string;
+  /** It goes to a server. Otherwise it comes to this computer. */
   upload: boolean;
+  /** The names of the two places. Empty for this computer. */
+  from: string;
+  to: string;
+  /** The folder it goes into. */
+  dir: string;
   state: "counting" | "running" | "done" | "failed" | "cancelled";
   files: number;
   done: number;
   total: number;
+  /** Bytes in a second, lately. */
+  rate: number;
   note: string | null;
 }
 
@@ -267,7 +383,18 @@ export interface Stats {
   netIn: number | null;
   netOut: number | null;
   disks: { mount: string; used: number; total: number }[];
-  gpus: { index: number; name: string; percent: number | null; memoryUsed: number | null; memoryTotal: number | null; degrees: number | null }[];
+  gpus: Gpu[];
+  /** The user's own programs that have run for a while. Null if the server did not say. */
+  programs: { pid: number; secs: number; percent: number; command: string }[] | null;
+}
+
+export interface Gpu {
+  index: number;
+  name: string;
+  percent: number | null;
+  memoryUsed: number | null;
+  memoryTotal: number | null;
+  degrees: number | null;
 }
 
 export interface Container {
@@ -292,8 +419,11 @@ export type Purpose =
   | { kind: "container"; id: string; logs: boolean }
   | { kind: "run"; command: string }
   | { kind: "files" }
-  | { kind: "stats" }
+  | { kind: "filesAs"; user: string; via: Via }
+  | { kind: "stats"; every?: number }
+  | { kind: "database"; id: string }
   | { kind: "forward"; id: string }
+  | { kind: "access"; remove?: string; restore?: string }
   | { kind: "install"; keyId: string; replaces?: string };
 
 export type SessionEvent =
@@ -306,6 +436,7 @@ export type SessionEvent =
   | { type: "transfer"; transfer: Transfer }
   | { type: "forward"; status: ForwardStatus }
   | { type: "stats"; stats: Stats }
+  | { type: "access"; access: Access }
   | { type: "installed"; added: boolean; removed: number }
   | { type: "closed"; exitStatus: number | null; byUser: boolean }
   | { type: "failed"; error: AppError; wasConnected: boolean };
@@ -337,4 +468,12 @@ export interface Dropped {
   names: string[];
   key?: ImportCandidate;
   error?: AppError;
+  /** Where on the page. */
+  at?: { x: number; y: number } | null;
+}
+
+/** A version of Patchbay on GitHub that is newer than this one. */
+export interface Release {
+  version: string;
+  url: string;
 }

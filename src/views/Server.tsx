@@ -7,6 +7,7 @@ import { asError, ipc } from "../lib/ipc";
 import { type Tab, attempt, toast, useStore } from "../lib/store";
 import { memory } from "../lib/text";
 import type { AppError, Container, Stats } from "../lib/types";
+import { type Watch, isIdle, nameOf, wish } from "../lib/watch";
 import { link, openPane } from "../terminal/sessions";
 
 const NONE: Stats[] = [];
@@ -21,8 +22,11 @@ export function Server({ tab, on }: { tab: Tab; on: boolean }) {
   useEffect(() => {
     if (on) l.wake();
   }, [on, l]);
+  const watch = useStore((x) => x.watches[tab.hostId]);
   const s = readings.at(-1);
   if (!s) return <div className="server"><p className="muted">{tab.state === "connected" ? "Reading the first numbers" : ""}</p></div>;
+  const change = (c: Partial<Watch>) => wish(tab.hostId, tab.profileId, c);
+  const busyGpu = watch?.gpu || s.gpus.some((g) => !isIdle(g));
   const share = (used: number, total: number) => (total ? (100 * used) / total : 0);
   return (
     <div className={cx("server", tab.state !== "connected" && "stale")}>
@@ -40,9 +44,27 @@ export function Server({ tab, on }: { tab: Tab; on: boolean }) {
           <span>Up for {duration(s.uptimeSecs * 1000)}</span>
         </p>
       </section>
+      {!!s.programs?.length && (
+        <section>
+          <h2>Running</h2>
+          <ul className="programs">
+            {s.programs.slice(0, 6).map((p) => {
+              const on = !!watch?.programs.some((x) => x.pid === p.pid);
+              const name = nameOf(p.command);
+              const others = (watch?.programs ?? []).filter((x) => x.pid !== p.pid);
+              return (
+                <li key={p.pid}>
+                  <span className="grow"><strong title={p.command}>{name}</strong><small>For {duration(p.secs * 1000)}, {Math.round(p.percent)}% of a core</small></span>
+                  <Tell on={on} label={`Tell me when ${name} ends`} text="Tell me when it ends" onChange={(yes) => change({ programs: yes ? [...others, { pid: p.pid, name, secs: p.secs }] : others })} />
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
       {s.gpus.length > 0 && (
         <section>
-          <h2>{plural(s.gpus.length, "GPU")}</h2>
+          <h2 className="with-tell">{plural(s.gpus.length, "GPU")}{busyGpu && <Tell on={!!watch?.gpu} label="Tell me when a GPU is free" text={s.gpus.length === 1 ? "Tell me when it is free" : "Tell me when one is free"} onChange={(gpu) => change({ gpu })} />}</h2>
           <dl className="meters">
             {s.gpus.map((g) => (
               <div key={g.index} className="gpu">
@@ -55,15 +77,21 @@ export function Server({ tab, on }: { tab: Tab; on: boolean }) {
       )}
       {s.disks.length > 0 && (
         <section>
-          <h2>Disks</h2>
+          <h2 className="with-tell">Disks<Tell on={!!watch?.disk} label="Tell me when a disk is nearly full" text="Tell me when one is nearly full" onChange={(disk) => change({ disk })} /></h2>
           <dl className="meters">
             {s.disks.map((d) => <Meter key={d.mount} label={d.mount} mono note={memory(d.total)} percent={share(d.used, d.total)} value={`${memory(Math.max(0, d.total - d.used))} free`} />)}
           </dl>
         </section>
       )}
       <Containers tab={tab} />
+      {watch && <p className="muted">Patchbay keeps an eye on this while it is open, even if you close this page.</p>}
     </div>
   );
+}
+
+/** Switches one thing on that the user wants to be told about. */
+function Tell({ on, text, label, onChange }: { on: boolean; text: string; label: string; onChange: (on: boolean) => void }) {
+  return <button type="button" className={cx("tell", on && "tell-on")} aria-pressed={on} aria-label={label} onClick={() => onChange(!on)}><Icon name={on ? "check" : "bell"} size={13} />{on ? "You will be told" : text}</button>;
 }
 
 /** A processor at full speed is doing its job. A full disk is trouble. `calm` tells them apart. */

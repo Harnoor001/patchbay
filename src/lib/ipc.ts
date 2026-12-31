@@ -32,7 +32,7 @@ export interface Transport {
   openSession(req: OpenRequest, onEvent: (e: SessionEvent) => void, onData: (b: Uint8Array) => void): Promise<void>;
   testConnection(req: TestRequest, onEvent: (e: SessionEvent) => void): Promise<ConnectionInfo>;
   write(id: string, data: string): Promise<void>;
-  on(event: "changed" | "menu" | "dropped" | "dragging" | "close-requested", f: (payload: never) => void): void;
+  on(event: "changed" | "menu" | "dropped" | "dragging" | "close-requested" | "notified", f: (payload: never) => void): void;
   /** Ends the app once the user has agreed to close open sessions. */
   quit(): Promise<void>;
 }

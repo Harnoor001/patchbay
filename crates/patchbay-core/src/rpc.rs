@@ -10,13 +10,14 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::containers;
-use crate::core::{Core, unlock_error};
+use crate::core::{Core, Note, Touch, unlock_error};
 use crate::error::{AppError, Code, Result};
 use crate::files;
 use crate::keys;
 use crate::model::*;
 use crate::secrets::{Secret, passphrase_account};
-use crate::session::files::OnConflict;
+use crate::session::files::{OnConflict, full_path, join, local_name};
+use crate::session::here;
 use crate::session::prompt::Answer;
 use crate::updates;
 use crate::validate;
@@ -41,6 +42,17 @@ struct SaveHost {
     host: Host,
     #[serde(default)]
     passwords: HashMap<String, Secret>,
+    /// For sudo, where it wants another password than the one for signing in.
+    #[serde(default)]
+    sudo: HashMap<String, Secret>,
+}
+
+#[derive(Deserialize)]
+struct SaveDatabase {
+    database: SavedDatabase,
+    /// An empty one forgets what is saved.
+    #[serde(default)]
+    password: Option<Secret>,
 }
 
 #[derive(Deserialize)]
@@ -193,6 +205,26 @@ struct Paths {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct ForgetUser {
+    host_id: String,
+    profile_id: String,
+    user: String,
+}
+
+/// From one list of files into a folder of another.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Copy {
+    id: String,
+    paths: Vec<String>,
+    to: String,
+    dir: String,
+    #[serde(default)]
+    on_conflict: OnConflict,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Upload {
     id: String,
     dir: String,
@@ -239,6 +271,12 @@ struct AddAuthority {
 }
 
 #[derive(Deserialize)]
+struct OfServer {
+    hostname: String,
+    port: u16,
+}
+
+#[derive(Deserialize)]
 struct RemoveAuthority {
     patterns: String,
     fingerprint: String,
@@ -273,6 +311,12 @@ fn public_text(core: &Core, id: &str, form: &str) -> Result<String> {
 }
 
 /// Runs one named request.
+/// A file or folder here, and not a whole drive.
+fn on_this_computer(path: &str) -> Result<std::path::PathBuf> {
+    let p = here::native(full_path(path)?).ok().filter(|p| p.file_name().is_some());
+    p.ok_or_else(|| AppError::invalid("Choose a file or folder."))
+}
+
 pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
     match name {
         // ---- state ----
@@ -297,7 +341,7 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
         // ---- hosts ----
         "save_host" => {
             let r: SaveHost = args(a)?;
-            out(core.save_host(r.host, r.passwords)?)
+            out(core.save_host_with(r.host, r.passwords, r.sudo)?)
         }
         "patch_host" => {
             let r: PatchHost = args(a)?;
@@ -529,6 +573,11 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
             core.known.remove_authority(&r.patterns, &r.fingerprint)?;
             Ok(Value::Null)
         }
+        "forget_certificate" => {
+            let r: OfServer = args(a)?;
+            core.forget_certificate(&r.hostname, r.port)?;
+            Ok(Value::Null)
+        }
         "unlock_passwords" => {
             core.unlock_passwords().await?;
             Ok(Value::Null)
@@ -536,6 +585,11 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
         "enter_password" => {
             let r: EnterPassword = args(a)?;
             core.enter_password(&r.id, r.typed.map(crate::core::secret)).await?;
+            Ok(Value::Null)
+        }
+        "forget_user" => {
+            let r: ForgetUser = args(a)?;
+            core.forget_user(&r.host_id, &r.profile_id, &r.user)?;
             Ok(Value::Null)
         }
         "keep_password" => {
@@ -580,12 +634,57 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
         }
         "files_rename" => {
             let r: Rename = args(a)?;
-            core.session_files(&r.id)?.rename(&r.dir, &r.from, &r.name).await?;
+            let files = core.session_files(&r.id)?;
+            if files.side.is_here() {
+                let (from, to) = (join(full_path(&r.dir)?, &r.from), join(&r.dir, &r.name));
+                core.agree_private([from.as_str(), to.as_str()], Touch::Change).await?;
+            }
+            files.rename(&r.dir, &r.from, &r.name).await?;
             Ok(Value::Null)
         }
         "files_delete" => {
             let r: Paths = args(a)?;
-            out(core.session_files(&r.id)?.delete(&r.paths).await?)
+            let files = core.session_files(&r.id)?;
+            if files.side.is_here() {
+                for p in &r.paths {
+                    full_path(p)?;
+                }
+                core.agree_private(r.paths.iter().map(String::as_str), Touch::Change).await?;
+                let n = r.paths.len();
+                let gone = r.paths.iter().map(|p| on_this_computer(p)).collect::<Result<_>>()?;
+                core.platform.discard(gone).await?;
+                return out(n);
+            }
+            out(files.delete(&r.paths).await?)
+        }
+        "files_copy" => {
+            let r: Copy = args(a)?;
+            let (from, to) = (core.session_files(&r.id)?, core.session_files(&r.to)?);
+            if r.on_conflict == OnConflict::Ask {
+                let taken = to.conflicts(r.paths.iter().map(String::as_str), &r.dir).await?;
+                if !taken.is_empty() {
+                    return out(json!({ "conflicts": taken }));
+                }
+            }
+            if from.side.is_here() && !to.side.is_here() {
+                core.agree_private(r.paths.iter().map(String::as_str), Touch::Send(&to.side.name)).await?;
+            }
+            if to.side.is_here() {
+                // The names count as well: `.zshrc` in the home folder is as private as a folder there.
+                let there: Vec<String> = r.paths.iter().map(|p| join(&r.dir, &local_name(p.rsplit('/').next().unwrap_or_default()))).collect();
+                let who = if from.side.is_here() { "another folder" } else { &from.side.name };
+                core.agree_private(there.iter().map(String::as_str), Touch::Receive(who)).await?;
+            }
+            out(json!({ "transfer": from.copy_to(&to, r.paths, r.dir, r.on_conflict)? }))
+        }
+        "files_choose_folder" => out(core.platform.pick_folder().await.map(|p| here::shown(&p)).transpose()?),
+        "files_show" => {
+            let r: At = args(a)?;
+            if !core.session_files(&r.id)?.side.is_here() {
+                return Err(AppError::invalid("Only files on this computer can be shown there."));
+            }
+            core.platform.reveal(&on_this_computer(&r.path.unwrap_or_default())?)?;
+            Ok(Value::Null)
         }
         "files_download" => {
             let r: Paths = args(a)?;
@@ -596,7 +695,7 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
             } else {
                 core.paths.downloads.clone()
             };
-            out(files.download(r.paths, into)?)
+            out(files.download(r.paths, &into)?)
         }
         "files_upload" => {
             let r: Upload = args(a)?;
@@ -613,13 +712,14 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
             };
             let paths = core.chosen.lock().unwrap().get(&token).cloned().ok_or_else(|| AppError::invalid("Choose the files again."))?;
             if r.on_conflict == OnConflict::Ask {
-                let taken = files.conflicts(&paths, &r.dir).await?;
+                let names: Vec<String> = paths.iter().filter_map(|p| here::shown(p).ok()).collect();
+                let taken = files.conflicts(names.iter().map(String::as_str), &r.dir).await?;
                 if !taken.is_empty() {
                     return out(json!({ "token": token, "conflicts": taken }));
                 }
             }
             core.chosen.lock().unwrap().remove(&token);
-            out(json!({ "transfer": files.upload(paths, r.dir, r.on_conflict)? }))
+            out(json!({ "transfer": files.upload(&paths, r.dir, r.on_conflict)? }))
         }
         "files_cancel" => {
             let r: OfTransfer = args(a)?;
@@ -673,6 +773,21 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
                 db.forwards.retain(|f| f.id != id);
                 Ok(Value::Null)
             })
+        }
+        "save_database" => {
+            let r: SaveDatabase = args(a)?;
+            out(core.save_database(r.database, r.password)?)
+        }
+        "delete_database" => {
+            core.delete_database(&args::<Id>(a)?.id)?;
+            Ok(Value::Null)
+        }
+        // These two ask for Touch ID or the login password every time.
+        "show_password" => out(core.reveal(&args(a)?).await?.as_str()),
+        "copy_password" => {
+            let password = core.reveal(&args(a)?).await?;
+            core.platform.copy_secret(&password)?;
+            Ok(Value::Null)
         }
         "save_command" => {
             let mut c: SavedCommand = args(a)?;
@@ -751,6 +866,17 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
             // Asked again here, so the UI cannot choose what is installed.
             let found = core.newer_version().await?.ok_or_else(|| AppError::invalid("This is already the newest version."))?;
             core.platform.update(found.version).await?;
+            Ok(Value::Null)
+        }
+        "notifications" => out(core.platform.notifications().await),
+        "allow_notifications" => out(core.platform.allow_notifications().await),
+        "notify" => {
+            let n: Note = args(a)?;
+            let n = Note { title: validate::printable(&n.title, 120), body: validate::printable(&n.body, 300), about: validate::printable(&n.about, 120) };
+            out(core.platform.notify(n).await)
+        }
+        "open_notification_settings" => {
+            core.platform.open_notification_settings()?;
             Ok(Value::Null)
         }
         _ => Err(AppError::invalid("That request was not understood.")),

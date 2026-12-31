@@ -6,12 +6,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ID="${1:-$(cat .signing-identity 2>/dev/null || echo -)}"
-APP="target/release/bundle/macos/Patchbay.app"
+# Spotlight skips folders with this ending, so it lists only the copy in Applications.
+APP="target/app.noindex/Patchbay.app"
 OUT="target/release/bundle/dmg"
 
 if [ -z "${SKIP_BUILD:-}" ]; then
   node scripts/licences.mjs
   npx tauri build --bundles app --config '{"bundle":{"resources":{"licences.txt":"licences.txt"}}}'
+  rm -rf "$APP" && mkdir -p "$(dirname "$APP")"
+  mv target/release/bundle/macos/Patchbay.app "$APP"
 fi
 xattr -cr "$APP"
 # macOS may ask for permission to use the certificate. "Always Allow" stops it asking again.

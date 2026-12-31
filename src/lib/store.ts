@@ -2,19 +2,26 @@ import { create } from "zustand";
 import { asError, ipc } from "./ipc";
 import type { Layout } from "./layout";
 import { tilde } from "./platform";
-import type { AppError, ConfigStatus, ConnectionInfo, ForwardStatus, Host, ImportCandidate, Probe, Question, Settings, Snapshot, Stage, Stats, Transfer, Workspace } from "./types";
+import type { Watch } from "./watch";
+import type { AppError, ConfigStatus, ConnectionInfo, ForwardStatus, Host, ImportCandidate, Probe, Question, Release, Settings, Snapshot, Stage, Stats, Transfer, Via, Workspace } from "./types";
 
-export type View = "hosts" | "keys" | "sessions" | "ports" | "commands" | "settings";
+export type View = "hosts" | "files" | "keys" | "access" | "sessions" | "ports" | "commands" | "settings";
 
-/** What a pane shows. The first three are terminals. */
-export type PaneKind = { kind: "shell" } | { kind: "local" } | { kind: "container"; id: string; name: string; logs: boolean } | { kind: "files" } | { kind: "server" };
+/** What a pane shows. All but files and server are terminals. */
+export type PaneKind = { kind: "shell" } | { kind: "local" } | { kind: "container"; id: string; name: string; logs: boolean } | { kind: "database"; id: string; name: string } | { kind: "files"; as?: { user: string; via: Via } } | { kind: "server" };
+
+/** What to do about names that are already taken. */
+export type OnConflict = "ask" | "replace" | "keepBoth" | "skip";
+
+/** The two sides of the Files page. Each is a pane whose `group` is its side. */
+export type SideName = "left" | "right";
 
 /** One pane, and its connection. Panes that share a tab have the same `group`. */
 export interface Tab {
   id: string;
   group: string;
   pane: PaneKind;
-  /** Empty for a terminal on this computer. */
+  /** Empty for this computer. */
   hostId: string;
   profileId: string;
   /** Set when this connection uses a different key from the profile's own. */
@@ -38,6 +45,8 @@ export interface Tab {
   resting: boolean;
   /** Reconnecting by itself: how many tries so far, and when the next one is. Zero means now. */
   again: { tries: number; at: number } | null;
+  /** The folder a list of files shows, or is to begin with. */
+  path?: string;
   /** The cell where a program waits for the account's password, while Patchbay offers to enter it. */
   asks: { col: number; row: number; refused: boolean } | null;
 }
@@ -89,6 +98,8 @@ export interface SheetState {
   host: Host | null;
   /** Start on this profile. */
   profileId?: string;
+  /** Show the part with the passwords. */
+  passwords?: boolean;
 }
 
 interface State {
@@ -105,12 +116,22 @@ interface State {
   /** By purpose: `port:<id>`, `run:<run>:<host>` or `key:<host>`. */
   tasks: Record<string, Task>;
   runs: Run[];
-  /** Files are being dragged over the window. */
-  dragging: boolean;
+  /** What the user wants to be told about, by host. */
+  watches: Record<string, Watch>;
+  /** Files being dragged: from one list to another, or from the Finder or File Explorer, which has no `from`. */
+  carrying: { from: string | null; names: string[]; x: number; y: number } | null;
+  /** The list they would land in, and the folder in it if they are over one. */
+  over: { tabId: string; folder: string | null } | null;
+  /** Some of what is being copied is already there. `go` carries on with the answer. */
+  clash: { names: string[]; folder: string; go: (how: OnConflict) => void } | null;
+  /** The list whose files someone wants to see as another user. */
+  switching: string | null;
   sheet: SheetState | null;
   palette: boolean;
   /** The theme in use, after "match system" is worked out. */
   look: "light" | "dark";
+  /** A newer version that is out, once it is known. */
+  newer: Release | null;
   /** The name that is chosen on each page. */
   chosen: Partial<Record<View, string>>;
   keyDialog: "generate" | null;
@@ -125,6 +146,8 @@ interface State {
   replacing: string | null;
   /** A port being added or changed. */
   portSheet: { id?: string; hostId?: string } | null;
+  /** A database being added or changed. */
+  databaseSheet: { id?: string; hostId?: string } | null;
   commandSheet: { id?: string; command?: string } | null;
   /** Choosing where to run a command. */
   runSheet: { name: string; command: string; hostIds?: string[] } | null;
@@ -145,10 +168,15 @@ export const useStore = create<State>(() => ({
   stats: {},
   tasks: {},
   runs: [],
-  dragging: false,
+  watches: {},
+  carrying: null,
+  over: null,
+  clash: null,
+  switching: null,
   sheet: null,
   palette: false,
   look: "light",
+  newer: null,
   chosen: {},
   keyDialog: null,
   naming: null,
@@ -157,6 +185,7 @@ export const useStore = create<State>(() => ({
   installing: null,
   replacing: null,
   portSheet: null,
+  databaseSheet: null,
   commandSheet: null,
   runSheet: null,
   toasts: [],
@@ -172,7 +201,10 @@ let nextToast = 1;
 export function toast(message: string, extra: Partial<Omit<Toast, "id" | "message">> = {}) {
   const t: Toast = { id: nextToast++, tone: "plain", message, ...extra };
   set((s) => ({ toasts: [...s.toasts.slice(-2), t] }));
-  setTimeout(() => dismissToast(t.id), t.tone === "error" || t.action ? 9000 : 4000);
+  const leave = () => setTimeout(() => dismissToast(t.id), t.tone === "error" || t.action ? 9000 : 4000);
+  // Nobody reads it while they are in another app, so it waits for them.
+  if (document.hasFocus()) leave();
+  else addEventListener("focus", leave, { once: true });
 }
 
 export const dismissToast = (id: number) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
@@ -260,6 +292,9 @@ export function go(view: View) {
 
 /** Opens a page on one of its names. */
 export const choose = (view: View, id: string) => set((s) => ({ view, palette: false, chosen: { ...s.chosen, [view]: id } }));
+
+/** Connections that quitting would end. The files of this computer are not one. */
+export const openSessions = (tabs: Tab[]) => tabs.filter((t) => t.state !== "ended" && (t.hostId || t.pane.kind === "local")).length;
 
 /** Which hosts have an open connection, for status everywhere in the app. */
 export function liveHosts(tabs: Tab[]): Record<string, "connected" | "connecting"> {

@@ -1,22 +1,27 @@
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../components/Icon";
 import { ask } from "../components/Overlays";
-import { Button, Dialog, IconButton, Menu, type MenuAt, MenuButton, type MenuItem, cx } from "../components/ui";
-import { list as sentence, plural, stamp } from "../lib/format";
+import { Button, IconButton, Menu, type MenuAt, MenuButton, type MenuItem, cx } from "../components/ui";
+import { across, baseName, carry, copyAcross, inPlace, isBusy, lookAgain, placeName, upload, within } from "../lib/copies";
+import { duration, list as sentence, plural, stamp } from "../lib/format";
+import { isSsh } from "../lib/hosts";
 import { asError, ipc } from "../lib/ipc";
 import { panes } from "../lib/layout";
-import { REVEAL, isMac } from "../lib/platform";
+import { BIN, COMPUTER, REVEAL, isMac, isWindows, keyHint, pathHere } from "../lib/platform";
 import { type Tab, attempt, get, set, toast, useStore } from "../lib/store";
 import { quote, size } from "../lib/text";
 import type { AppError, FileEntry, Listing, Transfer } from "../lib/types";
-import { isTerminal, link, session, showTab } from "../terminal/sessions";
+import { isTerminal, link, openFiles, profileOf, seeAs, session, showTab, sideOf } from "../terminal/sessions";
 
 type Sort = "name" | "size" | "modified";
-const join = (dir: string, name: string) => (dir.endsWith("/") ? dir + name : `${dir}/${name}`);
 const parent = (p: string) => p.replace(/\/[^/]*$/, "") || "/";
+/** How long a dragged file rests on a folder before the folder opens. */
+const REST = 900;
 const NONE: Transfer[] = [];
 
-/** The files of a server, through the connection its terminal is using. */
+const note = (id: string, change: Partial<Tab>) => set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, ...change } : t)) }));
+
+/** The files of a server, or of this computer. */
 export function Files({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean }) {
   const [at, setAt] = useState<Listing | null>(null);
   const [error, setError] = useState<AppError | null>(null);
@@ -31,13 +36,18 @@ export function Files({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean 
   const [naming, setNaming] = useState<string | null>(null);
   const [typing, setTyping] = useState(false);
   const [menu, setMenu] = useState<MenuAt | null>(null);
-  const [clash, setClash] = useState<{ token: string; conflicts: string[] } | null>(null);
   const transfers = useStore((s) => s.transfers[tab.id] ?? NONE);
-  const dragging = useStore((s) => s.dragging) && on && tab.state === "connected";
+  const other = useStore((s) => across(tab, s));
+  const over = useStore((s) => (s.over?.tabId === tab.id ? s.over : null));
+  const snap = useStore((s) => s.snap);
   const box = useRef<HTMLUListElement>(null);
   const l = useMemo(() => link(tab.id), [tab.id]);
   const connected = tab.state === "connected";
   const path = at?.path;
+  const here = !tab.hostId;
+  const side = sideOf(tab);
+  /** Where a click on "Copy" would put things. */
+  const target = other?.state === "connected" && other.path ? { tab: other, name: inPlace(placeName(other, snap)), dir: other.path } : null;
 
   useEffect(() => {
     if (on) l.wake();
@@ -55,6 +65,7 @@ export function Files({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean 
           }
           return next;
         });
+        note(tab.id, { path: next.path });
         setError(null);
         setNaming(null);
         // After leaving a folder, that folder is the one selected, so going back in is one key.
@@ -66,38 +77,54 @@ export function Files({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean 
       }
       setLoading(false);
     },
-    [l],
+    [l, tab.id],
   );
 
   // On connecting, and after a dropped connection, look where the user was.
   const where = useRef<string>(undefined);
-  where.current = path;
+  where.current = path ?? tab.path;
   useEffect(() => {
     if (connected) void load(where.current);
   }, [connected, load]);
 
-  // New files should be there without asking.
-  const arrived = transfers.filter((t) => t.upload && t.state !== "running" && t.state !== "counting").length;
+  // New files should be there without asking, whichever list started the copy.
+  const arrived = useStore((s) => {
+    const place = here ? "" : placeName(tab, s.snap);
+    return Object.values(s.transfers).flat().filter((t) => !isBusy(t) && t.to === place && !!path && (t.dir === path || t.dir.startsWith(within(path, "")))).length;
+  });
   useEffect(() => {
     if (arrived && where.current) void load(where.current);
   }, [arrived, load]);
 
-  const upload = useCallback(
-    async (a: { token?: string; folders?: boolean; onConflict?: "replace" | "keepBoth" }) => {
-      const r = await attempt(ipc.call<null | { token: string; conflicts: string[] } | { transfer: string }>("files_upload", { id: l.live, dir: where.current, onConflict: "ask", ...a }));
-      if (r.ok && r.value && "conflicts" in r.value) setClash(r.value);
-    },
-    [l],
-  );
-
+  // Other programs change this computer's folders all the time.
   useEffect(() => {
-    const drop = (e: Event) => {
-      const d = (e as CustomEvent<{ tabId: string; token: string }>).detail;
-      if (d.tabId === tab.id) void upload({ token: d.token });
-    };
-    addEventListener("patchbay:upload", drop);
-    return () => removeEventListener("patchbay:upload", drop);
-  }, [tab.id, upload]);
+    if (!here || !on || !connected) return;
+    const look = () => where.current && void load(where.current);
+    addEventListener("focus", look);
+    return () => removeEventListener("focus", look);
+  }, [here, on, connected, load]);
+
+  // While something is dragged over this list: folders open after a moment, and the edges scroll.
+  const into = over?.folder;
+  useEffect(() => {
+    if (into == null || !path) return;
+    const t = setTimeout(() => void load(within(path, into)).then(() => requestAnimationFrame(lookAgain)), REST);
+    return () => clearTimeout(t);
+  }, [into, path, load]);
+  const hovering = !!over;
+  useEffect(() => {
+    if (!hovering) return;
+    const t = setInterval(() => {
+      const r = box.current?.getBoundingClientRect();
+      const y = get().carrying?.y;
+      if (!r || y === undefined) return;
+      const by = y < r.top + 34 ? -9 : y > r.bottom - 34 ? 9 : 0;
+      if (!by) return;
+      box.current!.scrollTop += by;
+      lookAgain();
+    }, 16);
+    return () => clearInterval(t);
+  }, [hovering]);
 
   useEffect(() => {
     if (!on || !mine) return;
@@ -114,17 +141,19 @@ export function Files({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean 
       modified: (a: FileEntry, b: FileEntry) => (a.modified ?? 0) - (b.modified ?? 0),
     }[sort.by];
     return (at?.entries ?? [])
-      .filter((e) => (hidden || !e.name.startsWith(".")) && e.name.toLowerCase().includes(words))
+      .filter((e) => (hidden || !e.hidden) && e.name.toLowerCase().includes(words))
       .sort((a, b) => Number(b.kind === "folder") - Number(a.kind === "folder") || (sort.down ? -1 : 1) * by(a, b) || a.name.localeCompare(b.name));
   }, [at, hidden, filter, sort]);
-  const concealed = (at?.entries.length ?? 0) - (at?.entries.filter((e) => !e.name.startsWith(".")).length ?? 0);
+  const concealed = at?.entries.filter((e) => e.hidden).length ?? 0;
 
   const terminal = useStore((s) => {
     const g = s.groups.find((x) => x.id === tab.group);
     return g && panes(g.layout).map((id) => s.tabs.find((t) => t.id === id)).find((t) => t && isTerminal(t) && t.hostId === tab.hostId && t.state === "connected");
   });
 
-  const paths = () => shown.filter((e) => picked.has(e.name) && !e.odd).map((e) => join(path!, e.name));
+  /** A path as the user knows it. */
+  const known = (p: string) => (here ? pathHere(p) : p);
+  const paths = () => shown.filter((e) => picked.has(e.name) && !e.odd).map((e) => within(path!, e.name));
   const pick = (name: string, how: { add?: boolean; range?: boolean } = {}) => {
     const names = shown.map((e) => e.name);
     if (how.range && anchor && names.includes(anchor)) {
@@ -143,9 +172,14 @@ export function Files({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean 
   };
   const open = (e: FileEntry) => {
     if (e.odd) return toast("The name of this one is not valid text, so it cannot be opened from here.", { tone: "error" });
-    if (e.kind === "folder") return void load(join(path!, e.name));
-    void attempt(ipc.call("files_edit", { id: l.live, path: join(path!, e.name) })).then((r) => r.ok && toast(`Opened ${e.name}. Each time you save it, it goes back to the server.`));
+    const full = within(path!, e.name);
+    if (e.kind === "folder") return void load(full);
+    // Text opens in an editor. Whatever else is on this computer is one more click away.
+    if (here) return void ipc.call("files_edit", { id: l.live, path: full }).catch(() => reveal(full));
+    void attempt(ipc.call("files_edit", { id: l.live, path: full })).then((r) => r.ok && toast(`Opened ${e.name}. Each time you save it, it goes back to the server.`));
   };
+  const reveal = (p: string) => void attempt(ipc.call("files_show", { id: l.live, path: p }));
+  const send = (p = paths(), dir = target?.dir) => target && dir && void copyAcross(tab, p, target.tab, dir);
   const up = () => path && path !== "/" && void load(parent(path), path.split("/").at(-1));
   const download = async (choose: boolean) => {
     const p = paths();
@@ -155,9 +189,17 @@ export function Files({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean 
     const p = paths();
     const names = p.map((x) => x.split("/").at(-1)!);
     if (!p.length) return;
+    if (here) {
+      // They can be brought back, so there is nothing to ask.
+      return void attempt(ipc.call("files_delete", { id: l.live, paths: p })).then((r) => {
+        if (!r.ok) return;
+        toast(names.length === 1 ? `Moved ${names[0]} to the ${BIN}.` : `Moved ${names.length} items to the ${BIN}.`);
+        void load(path);
+      });
+    }
     ask({
       title: names.length === 1 ? `Delete ${names[0]}?` : `Delete ${names.length} items?`,
-      body: <p>{names.length > 1 && names.length < 6 && `${sentence(names)}. `}They are deleted from the server at once. There is no Bin to bring them back from.</p>,
+      body: <p>{names.length > 1 && names.length < 6 && `${sentence(names)}. `}They are deleted from the server at once. There is no {BIN} to bring them back from.</p>,
       action: "Delete",
       danger: true,
       run: async () => {
@@ -179,21 +221,29 @@ export function Files({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean 
     if (!picked.size) return newItems;
     return [
       ...(one ? [{ label: one.kind === "folder" ? "Open" : "Edit", icon: one.kind === "folder" ? "folder" : "edit", disabled: one.odd || one.kind === "other", run: () => open(one) } as MenuItem] : []),
-      { label: "Download", icon: "download", run: () => void download(false) },
-      { label: "Download to\u2026", run: () => void download(true) },
+      ...(target ? [{ label: `Copy to ${target.name}`, icon: "copy", note: side ? keyHint(side === "left" ? "copy-right" : "copy-left") : undefined, run: () => send() } as MenuItem] : []),
+      ...(here
+        ? [{ label: REVEAL, icon: "external", disabled: picked.size !== 1, run: () => reveal(paths()[0]) } as MenuItem]
+        : [{ label: "Download", icon: "download", run: () => void download(false) }, { label: "Download to\u2026", run: () => void download(true) }] as MenuItem[]),
       "line",
       ...(one ? [{ label: "Rename\u2026", disabled: one.odd, run: () => setNaming(one.name) } as MenuItem] : []),
-      { label: picked.size > 1 ? "Copy paths" : "Copy path", icon: "copy", run: () => void attempt(ipc.call("copy_text", { text: paths().join("\n") })) },
-      ...(terminal && one?.kind === "folder" ? [{ label: "Go there in the terminal", icon: "terminal", run: () => { showTab(terminal.id); session(terminal.id).insert(`cd ${quote(join(path!, one.name))}`); } } as MenuItem] : []),
+      { label: picked.size > 1 ? "Copy paths" : "Copy path", run: () => void attempt(ipc.call("copy_text", { text: paths().map(known).join("\n") })) },
+      ...(terminal && one?.kind === "folder" ? [{ label: "Go there in the terminal", icon: "terminal", run: () => { showTab(terminal.id); session(terminal.id).insert(`cd ${quote(within(path!, one.name))}`); } } as MenuItem] : []),
       "line",
-      { label: "Delete\u2026", icon: "trash", danger: true, run: remove },
+      { label: here ? `Move to the ${BIN}` : "Delete\u2026", icon: "trash", danger: !here, run: remove },
     ];
   };
+  const home = path && here ? get().snap?.sshDir.replace(/[\\/]\.ssh$/, "") : undefined;
   const newItems: MenuItem[] = [
-    { label: "Upload files\u2026", icon: "upload", run: () => void upload({}) },
-    { label: "Upload folders\u2026", icon: "folder", run: () => void upload({ folders: true }) },
-    "line",
     { label: "New folder", icon: "folderPlus", run: () => setNaming("") },
+    ...(here
+      ? ["line", { heading: "Go to" }, ...["Desktop", "Documents", "Downloads"].map((f): MenuItem => ({ label: f, icon: "folder", run: () => void load(isWindows ? f : `${home}/${f}`) })),
+          { label: "Another folder\u2026", run: () => void attempt(ipc.call<string | null>("files_choose_folder")).then((r) => void (r.ok && r.value && load(r.value))) }] as MenuItem[]
+      : ["line", { label: "Upload files\u2026", icon: "upload", run: () => void upload(tab, path!) }, { label: "Upload folders\u2026", icon: "folder", run: () => void upload(tab, path!, { folders: true }) }, "line",
+          ...(side ? [] : [{ label: `Show beside this ${COMPUTER}`, icon: "laptop", run: () => openFiles(tab.hostId, { profileId: tab.profileId, path }) }]),
+          ...(tab.pane.kind === "files" && tab.pane.as ? [{ label: "See as yourself again", icon: "hosts", run: () => seeAs(tab.id, null) }] : []),
+          // Becoming another user takes a shell.
+          ...(isSsh(profileOf(tab)) ? [{ label: "See as another user\u2026", icon: "key", run: () => set({ switching: tab.id }) }] : [])] as MenuItem[]),
   ];
 
   const keys = (e: KeyboardEvent) => {
@@ -211,6 +261,7 @@ export function Files({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean 
     const held = isMac ? e.metaKey : e.ctrlKey;
     if (e.key === "ArrowUp" && (isMac ? e.metaKey : e.altKey)) up();
     else if (e.key === "ArrowDown" && isMac && e.metaKey) one && open(one);
+    else if (held && side && e.key === (side === "left" ? "ArrowRight" : "ArrowLeft")) send();
     else if (e.key === "ArrowDown") go(i + 1);
     else if (e.key === "ArrowUp") go(i < 0 ? names.length - 1 : i - 1);
     else if (e.key === "Home") go(0);
@@ -239,15 +290,15 @@ export function Files({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean 
     </button>
   );
   return (
-    <div className="files">
+    <div className={cx("files", over && over.folder === null && "files-over")} data-list={tab.id}>
       <div className="files-bar">
         <IconButton icon="up" label="Up one folder" disabled={!connected || !path || path === "/"} onClick={up} />
         {typing ? (
           <input
             className="input mono"
             autoFocus
-            aria-label="Folder on the server"
-            defaultValue={path}
+            aria-label={here ? `Folder on this ${COMPUTER}` : "Folder on the server"}
+            defaultValue={path === "/" ? path : known(path ?? "")}
             spellCheck={false}
             onFocus={(e) => e.target.select()}
             onBlur={() => setTyping(false)}
@@ -261,18 +312,26 @@ export function Files({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean 
           />
         ) : (
           <nav className="crumbs" aria-label="Folder">
-            <button type="button" onClick={() => void load("/")} disabled={!connected}>/</button>
-            {crumbs.map((c, i) => (
-              <button key={i} type="button" disabled={!connected} title={i === crumbs.length - 1 ? "Type a path" : undefined} onClick={() => (i === crumbs.length - 1 ? setTyping(true) : void load(`/${crumbs.slice(0, i + 1).join("/")}`))}>
-                {c}
-              </button>
-            ))}
+            {path && <button type="button" className={cx(here && isWindows && "crumb-pc")} disabled={!connected} title={path === "/" ? "Type a path" : undefined} onClick={() => (path === "/" ? setTyping(true) : void load("/"))}>{here && isWindows ? "This PC" : "/"}</button>}
+            {crumbs.map((c, i) => {
+              // In a deep folder, the ones above the last three share one step.
+              const above = crumbs.length - 4;
+              if (i < above) return null;
+              const last = i === crumbs.length - 1;
+              const to = `/${crumbs.slice(0, i + 1).join("/")}`;
+              const folded = above > 0 && i === above;
+              return (
+                <button key={to} type="button" disabled={!connected} title={last ? "Type a path" : folded ? known(to) : undefined} aria-label={folded ? `Up to ${c}` : undefined} onClick={() => (last ? setTyping(true) : void load(to))}>
+                  {folded ? "\u2026" : c}
+                </button>
+              );
+            })}
           </nav>
         )}
         <IconButton icon="home" label="Home folder" disabled={!connected} onClick={() => void load()} />
         <IconButton icon={hidden ? "eye" : "eyeOff"} label={hidden ? "Hide hidden files" : `Show ${plural(concealed, "hidden file")}`} aria-pressed={hidden} disabled={!connected} onClick={() => setHidden(!hidden)} />
         <IconButton icon="reload" label="Look again" disabled={!connected || loading} onClick={() => void load(path)} />
-        <MenuButton className="icon-btn" label="Upload or make a folder" right disabled={!connected} items={() => newItems}><Icon name="plus" /></MenuButton>
+        <MenuButton className="icon-btn" label={here ? "New folder, or go somewhere" : "Upload, make a folder, and more"} right disabled={!connected} items={() => newItems}><Icon name="plus" /></MenuButton>
       </div>
       {filter !== null && (
         <div className="files-filter">
@@ -305,7 +364,7 @@ export function Files({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean 
         className="files-list"
         role="listbox"
         aria-multiselectable
-        aria-label={path ? `Files in ${path}` : "Files"}
+        aria-label={path ? `Files in ${known(path)}` : "Files"}
         aria-activedescendant={cursor ? `${tab.id}-${cursor}` : undefined}
         aria-busy={loading}
         tabIndex={0}
@@ -324,7 +383,21 @@ export function Files({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean 
             id={`${tab.id}-${e.name}`}
             role="option"
             aria-selected={picked.has(e.name)}
-            className={cx("file", `file-${e.kind}`, picked.has(e.name) && "on", cursor === e.name && "at")}
+            className={cx("file", `file-${e.kind}`, picked.has(e.name) && "on", cursor === e.name && "at", over?.folder === e.name && "file-over")}
+            data-folder={e.kind === "folder" && !e.odd ? e.name : undefined}
+            onPointerDown={(ev) =>
+              naming === null && connected &&
+              carry(ev, tab, () => {
+                if (picked.has(e.name)) return shown.filter((x) => picked.has(x.name) && !x.odd).map((x) => x.name);
+                if (e.odd) return [];
+                pick(e.name);
+                return [e.name];
+              }, (to, folder) => {
+                const names = picked.has(e.name) ? shown.filter((x) => picked.has(x.name) && !x.odd).map((x) => x.name) : [e.name];
+                const dir = get().tabs.find((t) => t.id === to.id)?.path;
+                if (dir) void copyAcross(tab, names.map((n) => within(path!, n)), to, folder === null ? dir : within(dir, folder));
+              })
+            }
             title={`${e.mode}${e.link ? ", a link" : ""}`}
             onClick={(ev) => pick(e.name, { add: ev.metaKey || ev.ctrlKey, range: ev.shiftKey })}
             onDoubleClick={() => open(e)}
@@ -337,39 +410,20 @@ export function Files({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean 
           </li>
         ))}
         {at && !shown.length && naming !== "" && (
-          <li className="files-none">{filter ? "Nothing here matches." : at.entries.length ? "Only hidden files here." : "This folder is empty. Drop files here to upload them."}</li>
+          <li className="files-none">{filter ? "Nothing here matches." : at.entries.length ? "Only hidden files here." : "This folder is empty. Drop files here to copy them into it."}</li>
         )}
         {at?.cut && <li className="files-none">There are more files than can be shown. Use the terminal to see the rest.</li>}
       </ul>
       {picked.size > 0 && (
         <div className="files-picked">
           <span className="grow">{plural(picked.size, "item")} selected</span>
-          <Button small icon="download" onClick={() => void download(false)}>Download</Button>
+          {target && <Button small tone={mine || !side ? "primary" : "plain"} title={`${target.tab.hostId ? target.dir : pathHere(target.dir)} on ${target.name}`} onClick={() => send()}><span>Copy to {target.name}</span></Button>}
+          {!here && !target && <Button small icon="download" onClick={() => void download(false)}>Download</Button>}
           <MenuButton className="icon-btn" label="More for the selected items" right items={items} />
         </div>
       )}
-      {transfers.length > 0 && <Transfers tab={tab} list={transfers} />}
-      {dragging && <div className="files-drop"><p>Drop to upload to <strong>{crumbs.at(-1) ?? "/"}</strong></p></div>}
+      {!side && transfers.length > 0 && <Transfers tabs={[tab]} />}
       {menu && <Menu at={menu} label="Files" items={items()} onClose={() => setMenu(null)} />}
-      {clash && (
-        <Dialog
-          title={clash.conflicts.length === 1 ? `${clash.conflicts[0]} is already there` : `${clash.conflicts.length} of these are already there`}
-          onClose={() => setClash(null)}
-          footer={
-            <>
-              <Button onClick={() => setClash(null)}>Cancel</Button>
-              <span className="grow" />
-              <Button tone="danger" onClick={() => { setClash(null); void upload({ token: clash.token, onConflict: "replace" }); }}>Replace</Button>
-              <Button tone="primary" onClick={() => { setClash(null); void upload({ token: clash.token, onConflict: "keepBoth" }); }}>Keep both</Button>
-            </>
-          }
-        >
-          <div className="prose">
-            {clash.conflicts.length > 1 && <p>{sentence(clash.conflicts.slice(0, 6))}{clash.conflicts.length > 6 && ` and ${clash.conflicts.length - 6} more`}.</p>}
-            <p>{clash.conflicts.length > 1 ? "Keep both adds a number to the new names." : "Keep both adds a number to the new name."} Replacing cannot be undone. In a folder, only files with the same name are replaced.</p>
-          </div>
-        </Dialog>
-      )}
     </div>
   );
 }
@@ -390,7 +444,7 @@ function NameInput({ value, label, onDone }: { value: string; label: string; onD
       value={name}
       spellCheck={false}
       onChange={(e) => setName(e.target.value)}
-      // Select the name without its extension, as the Finder does.
+      // Select the name without its extension, as the Finder and File Explorer do.
       onFocus={(e) => e.target.setSelectionRange(0, value.lastIndexOf(".") > 0 ? value.lastIndexOf(".") : value.length)}
       onClick={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
@@ -404,37 +458,52 @@ function NameInput({ value, label, onDone }: { value: string; label: string; onD
   );
 }
 
-function Transfers({ tab, list }: { tab: Tab; list: Transfer[] }) {
-  const busy = (t: Transfer) => t.state === "running" || t.state === "counting";
-  const keep = (f: (t: Transfer) => boolean) => set((s) => ({ transfers: { ...s.transfers, [tab.id]: (s.transfers[tab.id] ?? []).filter(f) } }));
-  const id = () => link(tab.id).live;
+/** How a copy is doing, in a few words. */
+function progress(t: Transfer): string {
+  if (t.state === "counting") return "Looking through the files";
+  if (t.state === "cancelled") return "Stopped";
+  if (t.state === "failed") return t.note ?? "It did not work";
+  if (t.state === "done") return [t.note ?? `In ${baseName(t.dir)} on ${inPlace(t.to)}`, t.note ? "" : size(t.total)].filter(Boolean).join(", ");
+  const left = t.rate > 0 ? ((t.total - t.done) / t.rate) * 1000 : 0;
+  return [`${size(t.done)} of ${size(t.total)}`, t.files > 1 && plural(t.files, "file"), t.rate > 0 && `${size(t.rate)} a second`, left > 2000 && `${duration(left)} left`].filter(Boolean).join(", ");
+}
+
+/** How long a finished copy stays on the Files page, where its files are in plain sight. */
+const STAYS = 10_000;
+
+/** What is being copied, and what has been. */
+export function Transfers({ tabs, brief }: { tabs: Tab[]; brief?: boolean }) {
+  const all = useStore((s) => s.transfers);
+  const list = tabs.flatMap((tab) => (all[tab.id] ?? NONE).map((t) => ({ tab, t })));
+  const done = brief ? list.filter(({ t }) => t.state === "done").map(({ t }) => t.id).join(" ") : "";
+  useEffect(() => {
+    if (!done) return;
+    const old = new Set(done.split(" "));
+    const t = setTimeout(() => set((s) => ({ transfers: Object.fromEntries(Object.entries(s.transfers).map(([k, v]) => [k, v.filter((x) => !old.has(x.id))])) })), STAYS);
+    return () => clearTimeout(t);
+  }, [done]);
+  if (!list.length) return null;
+  const keep = (f: (t: Transfer) => boolean) => set((s) => ({ transfers: { ...s.transfers, ...Object.fromEntries(tabs.map((x) => [x.id, (s.transfers[x.id] ?? []).filter(f)])) } }));
   return (
-    <section className="transfers" aria-label="Copies">
+    <section className={cx("transfers", brief && "transfers-brief")} aria-label="Copies">
       <ul>
-        {list.map((t) => (
+        {list.map(({ tab, t }) => (
           <li key={t.id} className={cx(t.state === "failed" && "bad")}>
-            <Icon name={t.upload ? "upload" : "download"} size={14} />
             <span className="grow">
               <strong>{t.name}</strong>
-              <small role={busy(t) ? undefined : "status"}>
-                {t.state === "counting" && "Looking through the files"}
-                {t.state === "running" && `${size(t.done)} of ${size(t.total)}${t.files > 1 ? `, ${plural(t.files, "file")}` : ""}`}
-                {t.state === "done" && [t.note ?? (t.upload ? "Uploaded" : "In your Downloads folder"), t.note ? "" : size(t.total)].filter(Boolean).join(", ")}
-                {t.state === "failed" && t.note}
-                {t.state === "cancelled" && "Stopped"}
-              </small>
+              <small role={isBusy(t) ? undefined : "status"}>{progress(t)}</small>
             </span>
-            {t.state === "done" && !t.upload && <Button small tone="ghost" onClick={() => void attempt(ipc.call("files_reveal", { id: id(), transfer: t.id }))}>{REVEAL}</Button>}
-            {busy(t) ? (
-              <IconButton icon="close" size={13} label={`Stop copying ${t.name}`} onClick={() => void attempt(ipc.call("files_cancel", { id: id(), transfer: t.id }))} />
+            {t.state === "done" && !t.upload && <Button small tone="ghost" onClick={() => void attempt(ipc.call("files_reveal", { id: link(tab.id).live, transfer: t.id }))}>{REVEAL}</Button>}
+            {isBusy(t) ? (
+              <Button small onClick={() => void attempt(ipc.call("files_cancel", { id: link(tab.id).live, transfer: t.id }))}>Stop<span className="unseen"> copying {t.name}</span></Button>
             ) : (
               <IconButton icon="close" size={13} label={`Clear ${t.name}`} onClick={() => keep((x) => x.id !== t.id)} />
             )}
-            {busy(t) && <progress max={t.total || 1} value={t.state === "counting" ? undefined : t.done} aria-label={`Copying ${t.name}`} />}
+            {isBusy(t) && <progress max={t.total || 1} value={t.state === "counting" ? undefined : t.done} aria-label={`Copying ${t.name}`} />}
           </li>
         ))}
       </ul>
-      {list.filter((t) => !busy(t)).length > 1 && <button type="button" className="link" onClick={() => keep(busy)}>Clear finished</button>}
+      {!brief && list.filter(({ t }) => !isBusy(t)).length > 1 && <button type="button" className="link" onClick={() => keep(isBusy)}>Clear finished</button>}
     </section>
   );
 }
@@ -446,5 +515,5 @@ export function dropTarget(): Tab | undefined {
   const mine = tabs.find((t) => t.id === activeTab);
   const g = groups.find((x) => x.id === mine?.group);
   const here = g ? panes(g.layout).map((id) => tabs.find((t) => t.id === id)!) : [];
-  return [mine, ...here].find((t) => t?.pane.kind === "files" && t.state === "connected");
+  return [mine, ...here].find((t) => t?.pane.kind === "files" && t.state === "connected" && t.hostId);
 }

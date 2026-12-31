@@ -123,11 +123,24 @@ export async function app(browser, base, name, { home = scratch(), theme = "ligh
       await sleep(260);
       await page.screenshot({ path: join(shots, `${n}.png`) });
     },
+    /** The same picture in the other theme. */
+    dark: async (n) => {
+      await page.emulateMedia({ colorScheme: "dark" });
+      await a.shot(n);
+      await page.emulateMedia({ colorScheme: "light" });
+    },
     screen: (n) => page.evaluate((n) => window.terminalText(n), n),
     /** Asks the engine directly, for things a headless browser cannot do. */
     engine: (name, args = {}) => page.evaluate(([n, a]) => window.engine(n, a), [name, args]),
     /** Files let go over the window. */
     drop: (...paths) => a.engine("test_drop", { paths }),
+    /** The same, over one element of the page. */
+    dropOn: async (el, ...paths) => {
+      const b = await el.boundingBox();
+      const at = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+      await page.evaluate((p) => window.emit("dragging", p), at);
+      await a.engine("test_drop", { paths, at });
+    },
     type: async (t) => {
       await page.keyboard.type(t);
       await page.keyboard.press("Enter");

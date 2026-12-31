@@ -5,9 +5,10 @@ import { ask } from "../components/Overlays";
 import { Acts, Address, Editable, Fact, Facts, Page } from "../components/Page";
 import { plugMenu } from "../components/hostMenu";
 import { Button, Check, CopyButton, Dialog, Field, MenuButton, SecretInput, Segmented, cx } from "../components/ui";
+import { seenOn } from "../lib/access";
 import { CORD_NAMES } from "../lib/cords";
 import { date, list } from "../lib/format";
-import { address, byUse, hostsUsing } from "../lib/hosts";
+import { address, byUse, hostsUsing, speaksSsh } from "../lib/hosts";
 import { asError, ipc } from "../lib/ipc";
 import { advice } from "../lib/keyAdvice";
 import { REVEAL, VAULT, baseName } from "../lib/platform";
@@ -123,6 +124,7 @@ function Detail({ k, onRename }: { k: Key; onRename: () => void }) {
   const [form, setForm] = useState<"line" | "block">("line");
   const [unlock, setUnlock] = useState<"agent" | "public" | null>(null);
   const used = hostsUsing(k.id, snap.hosts);
+  const also = k.fingerprint ? seenOn(k.fingerprint, snap.hosts, snap.access).filter((h) => !used.some((u) => u.host.id === h.id)) : [];
   const old = advice(k);
 
   useEffect(() => {
@@ -164,13 +166,13 @@ function Detail({ k, onRename }: { k: Key; onRename: () => void }) {
     <>
       <Acts>
         {pub && <CopyButton tone="primary" icon={null} copy={async () => (await attempt(ipc.call("copy_public_key", { id: k.id, form }))).ok}>Copy public key</CopyButton>}
-        {(k.hasPrivate || k.inAgent) && snap.hosts.length > 0 && (
+        {(k.hasPrivate || k.inAgent) && snap.hosts.some(speaksSsh) && (
           <MenuButton
             className="btn btn-plain"
             label="Put on a server"
             items={() => [
               { heading: `Put ${k.name} on` },
-              ...[...snap.hosts].sort(byUse).map((h) => ({ label: h.name, icon: "hosts" as const, run: () => set({ installing: { hostId: h.id, profileId: h.defaultProfileId, keyId: k.id } }) })),
+              ...snap.hosts.filter(speaksSsh).sort(byUse).map((h) => ({ label: h.name, icon: "hosts" as const, run: () => set({ installing: { hostId: h.id, profileId: h.defaultProfileId, keyId: k.id } }) })),
             ]}
           >
             Put on a server
@@ -211,6 +213,7 @@ function Detail({ k, onRename }: { k: Key; onRename: () => void }) {
         <Fact name="File"><code>{tidy(k.privatePath ?? k.publicPath)}</code></Fact>
         <Fact name="Fingerprint"><code>{k.fingerprint ?? "Hidden until the key is unlocked"}</code></Fact>
         <Fact name={k.origin === "imported" ? "Imported" : "Created"}>{date(k.origin === "imported" ? k.addedAt : k.createdAt)}</Fact>
+        {also.length > 0 && <Fact name="Also on"><span>{list(also.map((h) => h.name))}</span><small>Found there, though no host here uses it for that.</small></Fact>}
         {k.certificate && (
           <Fact name="Certificate">
             {k.certificate.name || "Unnamed"}, for {list(k.certificate.users) || "nobody"}.{" "}
@@ -239,7 +242,7 @@ function Detail({ k, onRename }: { k: Key; onRename: () => void }) {
           ))}
         </ul>
         {!used.length && <p className="muted">No host yet.</p>}
-        {snap.hosts.length > 0 && <div className="row"><MenuButton className="link" label={`Use ${k.name} for a host`} items={() => plugMenu(k)}>Use it for a host</MenuButton></div>}
+        {snap.hosts.some(speaksSsh) && <div className="row"><MenuButton className="link" label={`Use ${k.name} for a host`} items={() => plugMenu(k)}>Use it for a host</MenuButton></div>}
       </section>
 
       <section className="half">

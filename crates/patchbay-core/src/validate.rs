@@ -2,7 +2,7 @@
 //! early so the user gets a clear message instead of a protocol error.
 
 use crate::error::{AppError, Result};
-use crate::model::{Advanced, AuthMethod, Forward, ForwardKind, Host, Jump, Profile, Protocol, SavedCommand};
+use crate::model::{Advanced, AuthMethod, Encryption, Forward, ForwardKind, Host, Jump, Profile, Protocol, SavedCommand};
 
 fn has_control(s: &str) -> bool {
     s.chars().any(|c| c.is_control())
@@ -44,7 +44,7 @@ pub fn username(raw: &str) -> Result<String> {
         return Err(AppError::invalid("Enter the username to sign in with."));
     }
     if s.len() > 128 || has_control(s) || s.chars().any(char::is_whitespace) || s.starts_with('-') {
-        return Err(AppError::invalid("That username has characters SSH cannot use."));
+        return Err(AppError::invalid("That username has characters that cannot be used."));
     }
     Ok(s.to_string())
 }
@@ -151,6 +151,9 @@ fn plain(p: &mut Profile) -> Result<()> {
     p.advanced.startup_command.clear();
     (p.advanced.tmux, p.advanced.forward_agent, p.advanced.forward_x11) = (false, false, false);
     p.username = if p.username.trim().is_empty() { String::new() } else { username(&p.username)? };
+    if p.protocol != Protocol::Ftp {
+        p.encryption = Encryption::default();
+    }
     if p.protocol == Protocol::Serial {
         p.jumps.clear();
         p.port = 0;
@@ -169,6 +172,7 @@ fn plain(p: &mut Profile) -> Result<()> {
 pub fn profile(p: &mut Profile) -> Result<()> {
     p.name = label(&p.name, "profile", 60)?;
     if p.protocol == Protocol::Ssh {
+        p.encryption = Encryption::default();
         p.hostname = hostname(&p.hostname)?;
         p.username = username(&p.username)?;
         port(p.port)?;

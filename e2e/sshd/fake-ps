@@ -1,0 +1,4 @@
+#!/bin/sh
+# The real one, until a file in the home folder says which programs are running.
+[ -e "$HOME/programs" ] || exec /usr/bin/ps "$@"
+cat "$HOME/programs"

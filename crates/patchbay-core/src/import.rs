@@ -173,7 +173,11 @@ fn new_host(e: &ConfigEntry) -> Host {
         proxy_command: String::new(),
         advanced: Advanced::default(),
         line: Line::default(),
+        encryption: Default::default(),
         has_saved_password: false,
+        has_saved_sudo: false,
+        last_address: None,
+        users: vec![],
     };
     Host {
         id: new_id(),

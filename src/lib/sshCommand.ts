@@ -1,9 +1,13 @@
-// Lets people paste what they already have: `user@host:22`, `ssh://…` or a whole ssh command.
+// Lets people paste what they already have: `user@host:22`, `ssh://…`, `ftp://…` or a whole ssh command.
 
 export interface Parsed {
+  protocol?: "ssh" | "ftp" | "telnet";
+  encryption?: "fromTheStart";
   hostname?: string;
   username?: string;
   port?: number;
+  /** Some links have it in them. */
+  password?: string;
   identityFile?: string;
   jumps?: { hostname: string; port: number; username: string | null }[];
 }
@@ -39,9 +43,52 @@ export function parseDestination(s: string): { hostname: string; port: number; u
 // Options of ssh(1) that take a value, so it is not mistaken for the destination.
 const TAKES_VALUE = new Set([..."BbcDEeFIiJLlmOoPpQRSWw"]);
 
+/** telnet://switch:2323, or telnet -l ada switch 2323 */
+function parseTelnet(t: string): Parsed | null {
+  const url = t.startsWith("telnet://");
+  const w = url ? [] : words(t).slice(1);
+  const at = w.indexOf("-l");
+  const user = at < 0 ? undefined : w.splice(at, 2)[1];
+  const [where = "", port] = url ? [t.slice(9).replace(/\/$/, "")] : w.filter((x) => !x.startsWith("-"));
+  const d = parseDestination(port ? `${where}:${port}` : where);
+  if (!d) return null;
+  return { protocol: "telnet", hostname: d.hostname, port: port || /:\d+$/.test(where) ? d.port : 23, username: user ?? d.username ?? undefined };
+}
+
+const plain = (s: string) => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+};
+
+/** ftp://ada:secret@files.example.edu:2121/pub, as browsers and other programs write it. */
+function parseLink(t: string): Parsed | null {
+  const [, kind, rest] = t.match(/^(s?ftps?):\/\/([^/?#]*)/i) ?? [];
+  if (!rest || /^sftps$/i.test(kind)) return null;
+  const at = rest.lastIndexOf("@");
+  const [user = "", ...secret] = at < 0 ? [] : rest.slice(0, at).split(":");
+  const where = rest.slice(at + 1);
+  const d = parseDestination(where);
+  if (!d) return null;
+  const k = kind.toLowerCase();
+  const usual = k === "sftp" ? 22 : k === "ftps" ? 990 : 21;
+  return {
+    protocol: k === "sftp" ? "ssh" : "ftp",
+    ...(k === "ftps" && { encryption: "fromTheStart" as const }),
+    hostname: d.hostname,
+    port: /:\d+$/.test(where) ? d.port : usual,
+    username: plain(user) || undefined,
+    ...(secret.length && { password: plain(secret.join(":")) }),
+  };
+}
+
 /** Returns null unless the text says more than a plain hostname would. */
 export function parsePasted(text: string): Parsed | null {
   const t = text.trim();
+  if (/^telnet(:\/\/|\s)/.test(t)) return parseTelnet(t);
+  if (/^s?ftps?:\/\//i.test(t)) return parseLink(t);
   if (!t.startsWith("ssh ")) {
     if (!t.includes("@") && !t.startsWith("ssh://") && !/^[^:]+:\d+$/.test(t)) return null;
     const d = parseDestination(t);

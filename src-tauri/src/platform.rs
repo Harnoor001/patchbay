@@ -4,13 +4,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 #[cfg(not(windows))]
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 #[cfg(not(windows))]
 use patchbay_core::core::Core;
-use patchbay_core::core::{Later, Platform, TerminalApp};
-#[cfg(not(windows))]
-use patchbay_core::error::Code;
-use patchbay_core::error::{AppError, Result};
+use patchbay_core::core::{Later, Note, Platform, TerminalApp};
+use patchbay_core::error::{AppError, Code, Result};
 #[cfg(windows)]
 use patchbay_core::external::windows::{self, Shell};
 use patchbay_core::updates;
@@ -19,6 +18,7 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, FilePath};
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::oneshot;
+use zeroize::Zeroizing;
 
 use crate::failed;
 #[cfg(windows)]
@@ -108,8 +108,8 @@ fn answer<T: Default + Send + 'static>(start: impl FnOnce(oneshot::Sender<T>)) -
 
 /// Runs a dialog that blocks until it is answered, on a thread of its own.
 #[cfg(windows)]
-fn aside(ask: impl FnOnce() -> bool + Send + 'static) -> Later<bool> {
-    answer(|tx| drop(std::thread::spawn(move || tx.send(ask()))))
+fn aside<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static, otherwise: T) -> Later<T> {
+    Box::pin(async move { tauri::async_runtime::spawn_blocking(work).await.unwrap_or(otherwise) })
 }
 
 fn local(f: Option<FilePath>) -> Option<PathBuf> {
@@ -137,7 +137,30 @@ impl Platform for Desktop {
     }
 
     fn pick_folder(&self) -> Later<Option<PathBuf>> {
-        answer(|tx| self.dialog("Choose where to save").pick_folder(move |f| drop(tx.send(local(f)))))
+        answer(|tx| self.dialog("Choose a folder").pick_folder(move |f| drop(tx.send(local(f)))))
+    }
+
+    fn discard(&self, paths: Vec<PathBuf>) -> Later<Result<()>> {
+        #[cfg(windows)]
+        {
+            let window = self.window();
+            let done = aside(move || win::recycle(window, &paths), win::Recycled::No);
+            Box::pin(async move {
+                match done.await {
+                    win::Recycled::Yes => Ok(()),
+                    win::Recycled::Cancelled => Err(AppError::cancelled()),
+                    win::Recycled::No => Err(AppError::new(Code::Io, "Not everything could be moved to the Recycle Bin.").hint("A file may be open in another program.")),
+                }
+            })
+        }
+        #[cfg(not(windows))]
+        Box::pin(async move {
+            let left = tokio::task::spawn_blocking(move || paths.into_iter().find(|p| !trash(p))).await.ok().flatten();
+            match left {
+                None => Ok(()),
+                Some(p) => Err(AppError::new(Code::Io, format!("\u{201c}{}\u{201d} could not be moved to the Bin.", p.file_name().unwrap_or_default().to_string_lossy()))),
+            }
+        })
     }
 
     fn pick_backup(&self) -> Later<Option<PathBuf>> {
@@ -159,7 +182,7 @@ impl Platform for Desktop {
         #[cfg(windows)]
         {
             let (window, title, message, yes) = (self.window(), title.to_owned(), message.to_owned(), yes.to_owned());
-            aside(move || win::confirm(window, &title, &message, &yes))
+            aside(move || win::confirm(window, &title, &message, &yes), false)
         }
         #[cfg(not(any(target_os = "macos", windows)))]
         {
@@ -183,7 +206,7 @@ impl Platform for Desktop {
         #[cfg(windows)]
         {
             let (window, reason) = (self.window(), format!("Patchbay wants to {reason}."));
-            aside(move || win::prove_owner(window, &reason))
+            aside(move || win::prove_owner(window, &reason), false)
         }
         #[cfg(not(any(target_os = "macos", windows)))]
         {
@@ -203,6 +226,33 @@ impl Platform for Desktop {
 
     fn copy_text(&self, text: &str) -> Result<()> {
         self.0.clipboard().write_text(text).map_err(|_| failed("Copying"))
+    }
+
+    fn copy_secret(&self, text: &str) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            let (app, text) = (self.0.clone(), Zeroizing::new(text.to_owned()));
+            let on_main = move || {
+                let copy = mac::copy_secret(&text);
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    let _ = app.run_on_main_thread(move || mac::forget_copy(copy));
+                });
+            };
+            self.0.run_on_main_thread(on_main).map_err(|_| failed("Copying"))
+        }
+        #[cfg(windows)]
+        {
+            let text = Zeroizing::new(text.to_owned());
+            let copy = win::copy_secret(self.window(), &text).ok_or_else(|| failed("Copying"))?;
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                win::forget_copy(copy);
+            });
+            Ok(())
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        self.copy_text(text)
     }
 
     fn read_text(&self) -> Result<String> {
@@ -278,6 +328,60 @@ impl Platform for Desktop {
         })
     }
 
+    fn notifications(&self) -> Later<&'static str> {
+        #[cfg(target_os = "macos")]
+        if mac::has_notifications() {
+            let state = answer(mac::notifications);
+            return Box::pin(async move { state.await.unwrap_or("none") });
+        }
+        #[cfg(windows)]
+        return aside(win::notifications, "none");
+        #[cfg(not(windows))]
+        Box::pin(async { "none" })
+    }
+
+    fn allow_notifications(&self) -> Later<bool> {
+        #[cfg(target_os = "macos")]
+        if mac::has_notifications() {
+            return answer(mac::allow_notifications);
+        }
+        // Windows does not ask. They are on until the user switches them off.
+        #[cfg(windows)]
+        return aside(|| win::notifications() == "on", false);
+        #[cfg(not(windows))]
+        Box::pin(async { false })
+    }
+
+    fn notify(&self, note: Note) -> Later<bool> {
+        #[cfg(target_os = "macos")]
+        if mac::has_notifications() {
+            // If nobody has asked the user yet, this does, and the note follows once they agree.
+            let allowed = self.allow_notifications();
+            return Box::pin(async move { allowed.await && answer(move |tx| mac::notify(&note, tx)).await });
+        }
+        #[cfg(windows)]
+        {
+            let (app, about) = (self.0.clone(), note.about.clone());
+            aside(move || win::notify(&note, move || clicked(&app, about.clone())), false)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = note;
+            Box::pin(async { false })
+        }
+    }
+
+    #[cfg(windows)]
+    fn open_notification_settings(&self) -> Result<()> {
+        self.0.opener().open_url("ms-settings:notifications", None::<&str>).map_err(|_| failed("Opening the Settings of Windows"))
+    }
+
+    #[cfg(not(windows))]
+    fn open_notification_settings(&self) -> Result<()> {
+        let page = "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=app.patchbay.desktop";
+        if open(Command::new("/usr/bin/open").arg(page)) { Ok(()) } else { Err(failed("Opening System Settings")) }
+    }
+
     fn terminals(&self) -> Vec<TerminalApp> {
         #[cfg(target_os = "macos")]
         return TERMINALS.iter().filter(|(id, _)| mac::installed(id)).map(|(id, name)| TerminalApp { id: (*id).into(), name: (*name).into() }).collect();
@@ -312,18 +416,42 @@ impl Platform for Desktop {
     }
 }
 
+/// Brings the window to the front, and the page to what a notification was about.
+#[cfg(any(target_os = "macos", windows))]
+fn clicked(app: &AppHandle, about: String) {
+    crate::show(app);
+    let _ = app.emit("notified", about);
+}
+
+/// On a Mac the clicks on all notifications come to one place. On Windows each one brings its own.
+pub fn listen_for_clicks(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    if mac::has_notifications() {
+        let app = app.clone();
+        mac::when_clicked(Box::new(move |about| clicked(&app, about)));
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
     use std::cell::{Cell, RefCell};
+    use std::ptr::NonNull;
     use std::sync::Mutex;
 
-    use block2::RcBlock;
+    use block2::{DynBlock, RcBlock};
     use objc2::rc::Retained;
-    use objc2::runtime::{AnyObject, Bool};
-    use objc2::{AnyThread, MainThreadMarker};
-    use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSModalResponse, NSSharingServicePicker, NSView, NSWindow, NSWorkspace};
-    use objc2_foundation::{NSArray, NSError, NSFileManager, NSPoint, NSRect, NSRectEdge, NSSize, NSString, NSURL};
+    use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject};
+    use objc2::{AnyThread, DefinedClass, MainThreadMarker, define_class, msg_send};
+    use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSModalResponse, NSPasteboard, NSPasteboardTypeString, NSSharingServicePicker, NSView, NSWindow, NSWorkspace};
+    use objc2_foundation::{NSArray, NSBundle, NSError, NSFileManager, NSPoint, NSRect, NSRectEdge, NSSize, NSString, NSURL};
     use objc2_local_authentication::{LAContext, LAPolicy};
+    use objc2_user_notifications::{
+        UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification, UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse, UNNotificationSettings,
+        UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+    };
+    use patchbay_core::core::Note;
     use tauri::WebviewWindow;
     use tokio::sync::oneshot::Sender;
 
@@ -334,6 +462,27 @@ mod mac {
 
     pub fn installed(bundle_id: &str) -> bool {
         NSWorkspace::sharedWorkspace().URLForApplicationWithBundleIdentifier(&NSString::from_str(bundle_id)).is_some()
+    }
+
+    /// Copies a password. The two marks ask clipboard histories to leave it out (nspasteboard.org).
+    /// Returns the number of this copy.
+    pub fn copy_secret(text: &str) -> isize {
+        let board = NSPasteboard::generalPasteboard();
+        board.clearContents();
+        // SAFETY: a constant that AppKit exports.
+        board.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
+        for mark in ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType"] {
+            board.setString_forType(&NSString::from_str(""), &NSString::from_str(mark));
+        }
+        board.changeCount()
+    }
+
+    /// Empties the clipboard, unless something else has been copied since.
+    pub fn forget_copy(copy: isize) {
+        let board = NSPasteboard::generalPasteboard();
+        if board.changeCount() == copy {
+            board.clearContents();
+        }
     }
 
     /// A sheet on the window. Return does nothing, because it may be on its way to a terminal.
@@ -376,6 +525,94 @@ mod mac {
             });
             context.evaluatePolicy_localizedReason_reply(OWNER, &NSString::from_str(reason), &done);
         }
+    }
+
+    // ---- notifications ----
+
+    type Clicked = Box<dyn Fn(String) + Send + Sync>;
+
+    define_class!(
+        // SAFETY: NSObject asks nothing of its subclasses, and this one does not implement Drop.
+        #[unsafe(super(NSObject))]
+        #[name = "PatchbayNotified"]
+        #[ivars = Clicked]
+        struct Notified;
+
+        unsafe impl NSObjectProtocol for Notified {}
+
+        unsafe impl UNUserNotificationCenterDelegate for Notified {
+            /// The page only sends one while it is not in front, but the user may just have come back.
+            #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
+            fn will_present(&self, _: &UNUserNotificationCenter, _: &UNNotification, done: &DynBlock<dyn Fn(UNNotificationPresentationOptions)>) {
+                done.call((UNNotificationPresentationOptions::Banner | UNNotificationPresentationOptions::List | UNNotificationPresentationOptions::Sound,));
+            }
+
+            #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
+            fn clicked(&self, _: &UNUserNotificationCenter, response: &UNNotificationResponse, done: &DynBlock<dyn Fn()>) {
+                let id = response.notification().request().identifier().to_string();
+                (self.ivars())(id.split('\n').next().unwrap_or_default().into());
+                done.call(());
+            }
+        }
+    );
+
+    /// macOS has them only for apps in a bundle, and ends any other program that asks.
+    pub fn has_notifications() -> bool {
+        NSBundle::mainBundle().bundleIdentifier().is_some()
+    }
+
+    pub fn when_clicked(clicked: Clicked) {
+        let this = Notified::alloc().set_ivars(clicked);
+        // SAFETY: the plain initialiser of NSObject.
+        let this: Retained<Notified> = unsafe { msg_send![super(this), init] };
+        UNUserNotificationCenter::currentNotificationCenter().setDelegate(Some(ProtocolObject::from_ref(&*this)));
+        // The centre does not keep it, and it is needed for as long as the app runs.
+        std::mem::forget(this);
+    }
+
+    pub fn notifications(tx: Sender<Option<&'static str>>) {
+        let tx = Mutex::new(Some(tx));
+        let done = RcBlock::new(move |s: NonNull<UNNotificationSettings>| {
+            // SAFETY: the system passes a live object.
+            let state = match unsafe { s.as_ref() }.authorizationStatus() {
+                UNAuthorizationStatus::NotDetermined => "ask",
+                UNAuthorizationStatus::Denied => "off",
+                _ => "on",
+            };
+            if let Some(tx) = tx.lock().ok().and_then(|mut t| t.take()) {
+                let _ = tx.send(Some(state));
+            }
+        });
+        UNUserNotificationCenter::currentNotificationCenter().getNotificationSettingsWithCompletionHandler(&done);
+    }
+
+    /// Shows the question of the system the first time, and later only repeats the answer.
+    pub fn allow_notifications(tx: Sender<bool>) {
+        let tx = Mutex::new(Some(tx));
+        let done = RcBlock::new(move |ok: Bool, _: *mut NSError| {
+            if let Some(tx) = tx.lock().ok().and_then(|mut t| t.take()) {
+                let _ = tx.send(ok.as_bool());
+            }
+        });
+        let what = UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound;
+        UNUserNotificationCenter::currentNotificationCenter().requestAuthorizationWithOptions_completionHandler(what, &done);
+    }
+
+    pub fn notify(note: &Note, tx: Sender<bool>) {
+        let content = UNMutableNotificationContent::new();
+        content.setTitle(&NSString::from_str(&note.title));
+        content.setBody(&NSString::from_str(&note.body));
+        content.setSound(Some(&UNNotificationSound::defaultSound()));
+        // A later note about the same thing takes the place of this one.
+        let id = NSString::from_str(&format!("{}\n{}", note.about, note.title));
+        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &content, None);
+        let tx = Mutex::new(Some(tx));
+        let done = RcBlock::new(move |e: *mut NSError| {
+            if let Some(tx) = tx.lock().ok().and_then(|mut t| t.take()) {
+                let _ = tx.send(e.is_null());
+            }
+        });
+        UNUserNotificationCenter::currentNotificationCenter().addNotificationRequest_withCompletionHandler(&request, Some(&done));
     }
 
     pub fn trash(path: &std::path::Path) -> bool {

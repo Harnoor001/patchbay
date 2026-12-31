@@ -1,29 +1,36 @@
 import { Component, type ReactNode, useEffect, useLayoutEffect } from "react";
+import { DatabaseSheet } from "./components/Databases";
 import { HostSheet } from "./components/HostSheet";
 import { Cursor } from "./components/Cursor";
 import { KeyDialogs } from "./components/KeyDialogs";
 import { ask, Overlays } from "./components/Overlays";
 import { Palette } from "./components/Palette";
 import { CORDS } from "./lib/cords";
-import { plural } from "./lib/format";
+import { listAt, upload, within } from "./lib/copies";
+import { list, plural } from "./lib/format";
 import { ipc } from "./lib/ipc";
 import { commandFor } from "./lib/platform";
-import { type View, get, go, saveSettings, set, toast, toastError, useStore } from "./lib/store";
+import { type View, choose, get, go, openSessions, saveSettings, set, toast, toastError, useStore } from "./lib/store";
 import { nextSize } from "./lib/sizes";
 import { openPorts } from "./lib/tasks";
 import type { Dropped } from "./lib/types";
-import { activeGroup, isTerminal, link, openLocal, showTab, splitPane, stepPane, stepTab, togglePane, typeInAll } from "./terminal/sessions";
+import { reasons } from "./lib/watch";
+import { activeGroup, isTerminal, link, openAbout, openLocal, showTab, splitPane, stepPane, stepTab, togglePane, typeInAll } from "./terminal/sessions";
 import { CommandSheet, Commands, RunSheet } from "./views/Commands";
 import { dropTarget } from "./views/Files";
+import { CopyOverlays, FilesPage } from "./views/FilesPage";
 import { Hosts } from "./views/Hosts";
 import { Keys, offerImport } from "./views/Keys";
+import { Access } from "./views/Access";
 import { PortSheet, Ports } from "./views/Ports";
 import { Sessions, Tabs, requestClose } from "./views/Sessions";
 import { Settings } from "./views/Settings";
 
 const VIEWS: { id: View; label: string }[] = [
   { id: "hosts", label: "Hosts" },
+  { id: "files", label: "Files" },
   { id: "keys", label: "Keys" },
+  { id: "access", label: "Access" },
   { id: "ports", label: "Ports" },
   { id: "commands", label: "Commands" },
   { id: "settings", label: "Settings" },
@@ -48,7 +55,9 @@ const COMMANDS: Record<string, () => void> = {
   palette: () => set((s) => ({ palette: !s.palette })),
   settings: () => go("settings"),
   hosts: () => go("hosts"),
+  copy: () => go("files"),
   keys: () => go("keys"),
+  access: () => go("access"),
   sessions: showSessions,
   ports: () => go("ports"),
   commands: () => go("commands"),
@@ -81,7 +90,7 @@ const COMMANDS: Record<string, () => void> = {
     if (activeTab) link(activeTab).disconnect();
   },
   find: () => {
-    if (get().view === "sessions") dispatchEvent(new Event("patchbay:find"));
+    if (get().view === "sessions" || get().view === "files") dispatchEvent(new Event("patchbay:find"));
   },
   "enter-password": () => dispatchEvent(new Event("patchbay:password")),
   "zoom-in": () => zoom(1),
@@ -102,7 +111,7 @@ function run(id: string) {
 
 function shortcut(e: KeyboardEvent) {
   const id = commandFor(e);
-  if (!id || (id === "find" && get().view !== "sessions")) return;
+  if (!id || (id === "find" && get().view !== "sessions" && get().view !== "files")) return;
   if (id === "enter-password" && !(get().view === "sessions" && get().tabs.find((t) => t.id === get().activeTab)?.asks)) return;
   if (!id.startsWith("tab-")) {
     e.preventDefault();
@@ -139,6 +148,7 @@ function useTheme() {
 export function App() {
   const snap = useStore((s) => s.snap);
   const fatal = useStore((s) => s.fatal);
+  const newer = useStore((s) => s.newer);
   const view = useStore((s) => s.view);
   useTheme();
   const tasks = useStore((s) => s.tasks);
@@ -150,28 +160,40 @@ export function App() {
     const quiet = (e: MouseEvent) => !(e.target as HTMLElement).closest("input, textarea") && e.preventDefault();
     addEventListener("contextmenu", quiet);
     ipc.on("menu", ((id: string) => run(id)) as never);
-    ipc.on("dragging", ((dragging: boolean) => set({ dragging })) as never);
+    // Files from the Finder or File Explorer. In a tab they go to its list of files wherever they are let go.
+    const landing = (at?: { x: number; y: number } | null) => {
+      const fallback = dropTarget();
+      return (at && listAt(at.x, at.y, null)) || (fallback ? { tabId: fallback.id, folder: null } : null);
+    };
+    ipc.on("dragging", ((at: { x: number; y: number } | null) => set(at ? { carrying: { from: null, names: [], ...at }, over: landing(at) } : { carrying: null, over: null })) as never);
     ipc.on("dropped", ((d: Dropped) => {
-      set({ dragging: false });
-      const files = dropTarget();
-      if (files) dispatchEvent(new CustomEvent("patchbay:upload", { detail: { tabId: files.id, token: d.token } }));
+      const over = landing(d.at);
+      set({ carrying: null, over: null });
+      const to = get().tabs.find((t) => t.id === over?.tabId);
+      if (to?.path) void upload(to, over!.folder === null ? to.path : within(to.path, over!.folder), { token: d.token });
+      else if (get().view === "files") toast("Let go over the files of a server to copy them there.");
       else if (d.key) offerImport(d.key);
       else if (d.error) toastError(d.error);
     }) as never);
+    const about = (e: Event) => openAbout((e as CustomEvent<string>).detail);
+    addEventListener("patchbay:about", about);
+    ipc.on("notified", ((id: string) => openAbout(id)) as never);
     ipc.on("close-requested", (() => {
-      const n = get().tabs.filter((t) => t.state !== "ended").length;
+      const n = openSessions(get().tabs);
       const p = openPorts(get().tasks);
-      if (!(n + p) || !get().snap?.settings.confirmClose) return void ipc.quit();
+      const watched = Object.entries(get().watches).map(([id, w]) => `${list(reasons(w))} on ${get().snap?.hosts.find((h) => h.id === id)?.name}`);
+      if (!(n + p + watched.length) || !get().snap?.settings.confirmClose) return void ipc.quit();
       ask({
-        title: `Quit with ${[n && plural(n, "open session"), p && plural(p, "open port")].filter(Boolean).join(" and ")}?`,
-        body: <p>{n > 0 && <>Programs running in {n === 1 ? "it" : "them"} will stop, unless they run inside tmux or screen. </>}{p > 0 && <>What uses the open {p === 1 ? "port" : "ports"} loses its connection.</>}</p>,
-        action: "Disconnect and quit",
+        title: n + p ? `Quit with ${[n && plural(n, "open session"), p && plural(p, "open port")].filter(Boolean).join(" and ")}?` : "Quit and stop watching?",
+        body: <p>{watched.length > 0 && <>You will not be told about {list(watched)}. </>}{n > 0 && <>Programs running in {n === 1 ? "it" : "them"} will stop, unless they run inside tmux or screen. </>}{p > 0 && <>What uses the open {p === 1 ? "port" : "ports"} loses its connection.</>}</p>,
+        action: n + p ? "Disconnect and quit" : "Quit",
         run: () => ipc.quit(),
       });
     }) as never);
     return () => {
       removeEventListener("keydown", shortcut);
       removeEventListener("contextmenu", quiet);
+      removeEventListener("patchbay:about", about);
     };
   }, []);
 
@@ -188,7 +210,7 @@ export function App() {
 
   const asks = (kind: string) => Object.entries(tasks).some(([k, t]) => k.startsWith(kind) && t.prompts.length > 0);
   /** Something on another page is open, or waits for an answer there. */
-  const mark = (v: View) => (v === "ports" && (asks("port:") ? "busy" : ports ? "live" : null)) || (v === "commands" && view !== v && asks("run:") ? "busy" : null);
+  const mark = (v: View) => (v === "hosts" && asks("watch:") ? "busy" : null) || (v === "ports" && (asks("port:") ? "busy" : ports ? "live" : null)) || (v === "access" && view !== v && asks("access:") ? "busy" : null) || (v === "commands" && view !== v && asks("run:") ? "busy" : null);
   return (
     <div className="app">
       <header className="bar" data-tauri-drag-region="deep">
@@ -201,23 +223,28 @@ export function App() {
               </button>
             );
           })}
+          {newer && <button type="button" className="newer" onClick={() => choose("settings", "updates")}>Update to {newer.version}</button>}
         </nav>
         <Tabs />
       </header>
       <main>
         {view === "hosts" && <Hosts />}
         {view === "keys" && <Keys />}
+        {view === "access" && <Access />}
         {view === "ports" && <Ports />}
         {view === "commands" && <Commands />}
         {view === "settings" && <Settings />}
+        <FilesPage visible={view === "files"} />
         <Sessions visible={view === "sessions"} />
       </main>
       <HostSheet />
       <PortSheet />
+      <DatabaseSheet />
       <CommandSheet />
       <RunSheet />
       <KeyDialogs />
       <Palette />
+      <CopyOverlays />
       <Overlays />
     </div>
   );

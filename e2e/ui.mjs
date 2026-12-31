@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync, copyFileSync, chmodSync, statSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { CONFIG, PASSPHRASE, PASSWORD, app, apps, build, cleanup, launch, ok, root, same, scratch, serve, shots, sleep, until } from "./harness.mjs";
 
@@ -11,6 +12,13 @@ const base = `http://127.0.0.1:${server.address().port}`;
 const browser = await launch();
 const results = [];
 
+/** The first thing a server says on a port of this computer. */
+const greeting = (port) =>
+  new Promise((done) => {
+    const c = connect(port, "127.0.0.1");
+    const end = (said) => (c.destroy(), done(said));
+    c.setTimeout(1500, () => end("")).on("error", () => end("")).once("data", (d) => end(d.toString("latin1")));
+  });
 const trust = (a) => a.button("Trust and connect").click();
 /** Chooses a host, and presses the button that says Connect, or Show when it is connected. */
 const openHost = async (a, name) => {
@@ -402,9 +410,9 @@ const scenarios = {
       const d = page.getByRole("dialog");
       await d.getByLabel("Name", { exact: true }).fill("Personal VPS");
       await d.getByLabel("Address").fill("ssh tester@127.0.0.1 -p 2202");
-      await d.getByLabel("Port").focus();
+      await d.getByLabel("Port", { exact: true }).focus();
       same(await d.getByLabel("Address").inputValue(), "127.0.0.1", "address from the command");
-      same(await d.getByLabel("Port").inputValue(), "2202", "port from the command");
+      same(await d.getByLabel("Port", { exact: true }).inputValue(), "2202", "port from the command");
       same(await d.getByLabel("Username").inputValue(), "tester", "username from the command");
       await d.getByText("Password", { exact: true }).first().click();
       await d.locator(".secret input").fill("not it");
@@ -441,7 +449,7 @@ const scenarios = {
       await a.button("New host").click();
       const d = page.getByRole("dialog");
       await d.getByLabel("Address").fill("127.0.0.1");
-      await d.getByLabel("Port").fill("2");
+      await d.getByLabel("Port", { exact: true }).fill("2");
       await d.getByLabel("Username").fill("tester");
       await d.getByRole("button", { name: "Test connection" }).click();
       await d.locator(".failure h3").waitFor();
@@ -528,7 +536,7 @@ const scenarios = {
       await d.getByRole("button", { name: "Add a jump host" }).click();
       await page.getByRole("menuitem", { name: /^lab/ }).click();
       await d.getByLabel("Address").fill("127.0.0.1");
-      await d.getByLabel("Port").fill("2299");
+      await d.getByLabel("Port", { exact: true }).fill("2299");
       await d.getByRole("button", { name: "Save", exact: true }).click();
       await until(() => a.db().hosts.find((h) => h.name === "DGX H100").profiles.length === 2, "two profiles saved");
       const h = a.db().hosts.find((h) => h.name === "DGX H100");
@@ -690,7 +698,7 @@ const scenarios = {
       execFileSync("rm", [join(a.home, "say-no")]);
       await a.button("Try again").click();
       await a.state("Open");
-      await until(async () => (await a.screen()).trim(), "the shell's prompt");
+      await until(async () => (await a.screen()).trim(), "the shell's prompt", 25000); // Whatever the user's own shell does first.
       await a.type("echo here-$((9*9))");
       await a.sees("here-81");
       same(await page.locator(".sessions .foot").getByRole("button", { name: "Files" }).count(), 0, "no server tools for this one");
@@ -711,6 +719,237 @@ const scenarios = {
       same(await page.locator(".tab .cursor-live").count(), 1, "connected so far");
       await tab(a, "lab").click();
       await a.state("Connected");
+    });
+    return a;
+  },
+
+  async copying(step) {
+    const a = await app(browser, base, "copying", { size: { width: 1280, height: 800 } });
+    const { page } = a;
+    const dir = `/tmp/ui-${Math.random().toString(36).slice(2, 10)}`;
+    const [left, right] = [page.locator(".side").nth(0), page.locator(".side").nth(1)];
+    const file = (side, n) => side.locator(".file", { has: page.locator(".file-name", { hasText: new RegExp(`^${n.replace(/[.()]/g, "\\$&")}`) }) });
+    const names = (side) => side.locator(".file .file-name").allInnerTexts();
+    const docker = (...c) => execFileSync("docker", ["exec", "patchbay-test-sshd", ...c], { encoding: "utf8" });
+    const copied = (n, t) => page.locator(".transfers li", { hasText: n }).getByText(t).first().waitFor({ timeout: 15000 });
+    const goTo = async (side, path) => {
+      await side.locator(".crumbs button").last().click();
+      await side.getByLabel(/^Folder on/).fill(path);
+      await page.keyboard.press("Enter");
+    };
+    /** An entry of the open menu, with or without a tick. */
+    const entry = (n) => page.getByRole("menuitem", { name: n }).or(page.getByRole("menuitemcheckbox", { name: n })).or(page.getByRole("menuitemradio", { name: n })).first();
+    const change = async (side, item) => {
+      await side.locator(".side-head button").click();
+      await entry(item).click();
+    };
+    /** Presses on one thing, moves to another in small steps, and lets go there. */
+    const drag = async (from, to, before = async () => {}) => {
+      const [f, t] = [await from.boundingBox(), await to.boundingBox()];
+      await page.mouse.move(f.x + 60, f.y + f.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(f.x + 80, f.y + f.height / 2 + 4, { steps: 3 });
+      await page.mouse.move(t.x + t.width / 2, t.y + t.height / 2, { steps: 8 });
+      await before();
+      await page.mouse.up();
+    };
+    const list = (side) => side.locator(".files-list");
+    await step("this Mac is on the left, and every host is one click away on the right", async () => {
+      docker("sh", "-c", `mkdir -p ${dir}/www/deep ${dir}/other && echo theirs > ${dir}/index.html && seq 300000 > ${dir}/big.log && chown -R tester: ${dir}`);
+      execFileSync("mkdir", ["-p", join(a.home, "Desktop"), join(a.home, "Documents/site/img"), join(a.home, "Downloads")]);
+      a.write("Documents/index.html", "mine\n");
+      a.write("Documents/notes.txt", "notes\n");
+      a.write("Documents/site/a.css", "a\n");
+      a.write("Documents/site/img/b.svg", "b\n");
+      await a.nav("Files");
+      await file(left, "Documents").waitFor();
+      ok((await left.locator(".side-head").innerText()).includes("This Mac"), "this Mac");
+      await right.getByRole("button", { name: "dgx-h100" }).waitFor();
+      same(await right.getByRole("button", { name: "This Mac" }).count(), 0, "this Mac twice");
+      await a.shot("copying-start");
+      await right.getByRole("button", { name: "dgx-h100" }).click();
+      await trust(a);
+      await list(right).waitFor();
+      same(await page.getByRole("tab").count(), 0, "session tabs");
+    });
+    await step("drag a file from this Mac to a server", async () => {
+      await file(left, "Documents").dblclick();
+      await file(left, "notes.txt").waitFor();
+      await goTo(right, dir);
+      await file(right, "www").waitFor();
+      await drag(file(left, "notes.txt"), list(right), async () => {
+        await page.getByText(`Copy to ${dir.slice(5)} on dgx-h100`).waitFor();
+        await a.shot("copying-drag");
+      });
+      await file(right, "notes.txt").waitFor();
+      await copied("notes.txt", `In ${dir.slice(5)} on dgx-h100`);
+      same(docker("cat", `${dir}/notes.txt`), "notes\n", "the file on the server");
+      ok(a.has("Documents/notes.txt"), "the original stays");
+    });
+    await step("a whole folder, let go over another folder, goes into that one", async () => {
+      await drag(file(left, "site"), file(right, "www"), () => page.getByText("Copy to www on dgx-h100").waitFor());
+      await copied("site", "In www on dgx-h100");
+      same(docker("sh", "-c", `cd ${dir}/www/site && find . -type f | sort`), "./a.css\n./img/b.svg\n", "the folder");
+    });
+    await step("drag several files from the server to this Mac", async () => {
+      await file(right, "big.log").click();
+      await file(right, "other").click({ modifiers: ["Meta"] });
+      await drag(file(right, "big.log"), list(left), () => page.getByText("2 items").first().waitFor());
+      await file(left, "big.log").waitFor();
+      await file(left, "other").waitFor();
+      ok(a.file("Documents/big.log") === Array.from({ length: 300000 }, (_, i) => i + 1).join("\n") + "\n", "the same bytes");
+    });
+    await step("Escape puts it back, and letting go elsewhere does nothing", async () => {
+      const before = await names(right);
+      const f = await file(left, "index.html").boundingBox();
+      const t = await list(right).boundingBox();
+      await page.mouse.move(f.x + 60, f.y + 10);
+      await page.mouse.down();
+      await page.mouse.move(t.x + 90, t.y + 90, { steps: 6 });
+      await page.locator(".carried").waitFor();
+      await page.keyboard.press("Escape");
+      same(await page.locator(".carried, .files-over, .file-over").count(), 0, "nothing carried");
+      await page.mouse.up();
+      await drag(file(left, "index.html"), page.locator(".bar"));
+      await sleep(300);
+      same(await names(right), before, "the server's files");
+      same(await page.getByRole("dialog").count(), 0, "questions");
+    });
+    await step("a name that is taken is asked about, with three ways on", async () => {
+      const again = async (answer) => {
+        await drag(file(left, "index.html"), list(right));
+        await page.getByRole("heading", { name: /^index.html is already in/ }).waitFor();
+        if (answer === "Skip") await a.shot("copying-clash");
+        await a.button(answer).click();
+        await page.getByRole("dialog").waitFor({ state: "detached" });
+      };
+      await again("Skip");
+      await sleep(400);
+      same(docker("cat", `${dir}/index.html`), "theirs\n", "skipped");
+      await again("Keep both");
+      await file(right, "index (2).html").waitFor();
+      same(docker("cat", `${dir}/index.html`), "theirs\n", "kept");
+      await again("Replace");
+      await until(() => docker("cat", `${dir}/index.html`) === "mine\n", "replaced");
+    });
+    await step("a folder opens when something is held over it", async () => {
+      const from = await file(left, "notes.txt").boundingBox();
+      const over = await file(right, "www").boundingBox();
+      await page.mouse.move(from.x + 60, from.y + 10);
+      await page.mouse.down();
+      await page.mouse.move(over.x + 60, over.y + 14, { steps: 6 });
+      await file(right, "deep").waitFor();
+      await page.getByText(/^Copy to (www|deep|site) on dgx-h100$/).waitFor();
+      const l = await list(right).boundingBox();
+      await page.mouse.move(l.x + l.width / 2, l.y + l.height - 60, { steps: 4 });
+      await page.getByText("Copy to www on dgx-h100").waitFor();
+      await page.mouse.up();
+      await file(right, "notes.txt").waitFor();
+      same(docker("cat", `${dir}/www/notes.txt`), "notes\n", "in the folder that opened");
+    });
+    await step("buttons and keys do the same", async () => {
+      await file(left, "index.html").click();
+      await a.button("Copy to dgx-h100", left).click();
+      await file(right, "index.html").waitFor();
+      await file(right, "a.css").waitFor({ state: "detached" });
+      await file(right, "site").dblclick();
+      await file(right, "a.css").click();
+      await list(right).focus();
+      await page.keyboard.press("Meta+ArrowLeft");
+      await file(left, "a.css").waitFor();
+    });
+    await step("from one server straight to another", async () => {
+      await change(left, "lab");
+      await trust(a);
+      await list(left).waitFor();
+      await goTo(left, `${dir}/other`);
+      await left.getByText("This folder is empty").waitFor();
+      await goTo(right, dir);
+      await drag(file(right, "big.log"), list(left), () => page.getByText("Copy to other on lab").waitFor());
+      await file(left, "big.log").waitFor();
+      await copied("big.log", "In other on lab");
+      same(docker("sh", "-c", `cmp ${dir}/big.log ${dir}/other/big.log && echo same`), "same\n", "the copy");
+      await a.shot("copying-servers");
+    });
+    await step("the files of another user, with that user's password", async () => {
+      docker("sh", "-c", "mkdir -p /root/secret-plans && echo root > /root/only-root.txt");
+      await change(right, /^As another user/);
+      const d = page.getByRole("dialog");
+      await d.getByLabel("User on dgx-h100").waitFor();
+      same(await d.getByLabel("User on dgx-h100").inputValue(), "root", "suggested");
+      await a.shot("copying-as");
+      await a.button("Open files", d).click();
+      await page.locator(".prompt-card input, .cover input[type=password]").first().fill("over the top");
+      await page.keyboard.press("Enter");
+      await file(right, "only-root.txt").waitFor();
+      ok((await right.locator(".side-head").innerText()).includes("as root"), "says as whom");
+      await drag(file(right, "only-root.txt"), list(left));
+      await file(left, "only-root.txt").waitFor();
+      await a.shot("copying-root");
+    });
+    await step("the way back to oneself is in the same menu, and the other user is remembered", async () => {
+      await change(right, "tester");
+      await until(async () => !(await right.locator(".side-head").innerText()).includes("as root"), "oneself again");
+      await list(right).waitFor();
+      await right.locator(".side-head button").click();
+      await entry("as root").waitFor();
+      await page.keyboard.press("Escape");
+    });
+    await step("sudo works with one's own password, and a wrong one says so", async () => {
+      await change(right, /^As another user/);
+      const d = page.getByRole("dialog");
+      await d.getByRole("radio", { name: /may use sudo/ }).check();
+      await a.button("Open files", d).click();
+      const field = page.locator(".cover input[type=password]").first();
+      await field.fill("not it");
+      await page.keyboard.press("Enter");
+      await page.locator(".cover").getByText(/wrong|not accepted|try again/i).first().waitFor();
+      await field.fill(PASSWORD);
+      await page.keyboard.press("Enter");
+      await file(right, "only-root.txt").waitFor();
+    });
+    await step("a server without SFTP shows its files too", async () => {
+      await change(right, /^Disconnect/);
+      await right.getByRole("button", { name: "This Mac" }).waitFor();
+      await a.engine("save_host", { host: { id: "", name: "old-box", description: "", notes: "", tags: [], workspaceId: null, pinned: false, profiles: [{ id: "p", name: "Direct", hostname: "127.0.0.1", port: 2211, username: "tester", auth: "key", keyId: (await a.engine("snapshot")).keys.find((k) => k.fileName === "id_ed25519").id, jumps: [], hasSavedPassword: false, users: [], advanced: { connectTimeoutSecs: 15, keepaliveSecs: 30, term: "xterm-256color", startupCommand: "", env: [] } }], defaultProfileId: "p", createdAt: 0, updatedAt: 0, lastConnectedAt: null, lastResult: null, configOrigin: null }, passwords: {} });
+      await page.evaluate(() => dispatchEvent(new Event("focus")));
+      await right.getByRole("button", { name: "old-box" }).click();
+      await trust(a);
+      await list(right).waitFor();
+      await goTo(right, dir);
+      await file(right, "index.html").waitFor();
+      await drag(file(right, "index.html"), list(left));
+      await file(left, "index.html").waitFor();
+    });
+    await step("deleting on this Mac goes to the Bin, and files from the Finder land where they are let go", async () => {
+      await change(left, "This Mac");
+      await file(left, "Documents").dblclick();
+      await file(left, "notes.txt").click();
+      await list(left).focus();
+      await page.keyboard.press("Meta+Backspace");
+      await page.getByText("Moved notes.txt to the Bin.").waitFor();
+      await file(left, "notes.txt").waitFor({ state: "detached" });
+      ok(a.has("Bin/notes.txt"), "in the Bin");
+      a.write("finder.txt", "finder\n");
+      await a.dropOn(file(right, "www"), join(a.home, "finder.txt"));
+      await copied("finder.txt", "In www on old-box");
+      same(docker("cat", `${dir}/www/finder.txt`), "finder\n", "in the folder under the pointer");
+    });
+    await step("private keys cannot be dragged to a server", async () => {
+      await goTo(left, join(a.home, ".ssh"));
+      const gone = a.button("Show", left);
+      if (await gone.count()) await gone.click();
+      await file(left, "id_ed25519").first().waitFor();
+      await drag(file(left, "id_ed25519").first(), list(right));
+      await page.getByText(/never sends private keys/).first().waitFor();
+      same(docker("sh", "-c", `find ${dir} -name 'id_*' | wc -l`).trim(), "0", "keys on the server");
+    });
+    await step("Files in the panel of a host opens it beside this Mac", async () => {
+      await a.nav("Hosts");
+      await a.name("vault").click();
+      await a.button("Files", page.locator(".panel")).click();
+      ok((await right.locator(".side-head").innerText()).includes("vault"), "on the right");
+      docker("sh", "-c", `rm -rf ${dir} /root/secret-plans /root/only-root.txt`);
     });
     return a;
   },
@@ -765,7 +1004,7 @@ const scenarios = {
       await file("big.log").waitFor();
     });
     await step("make a folder, rename, and go there in the terminal", async () => {
-      await a.button("Upload or make a folder", files).click();
+      await a.button("Upload, make a folder, and more", files).click();
       await page.getByRole("menuitem", { name: "New folder" }).click();
       await page.getByLabel("New folder name").fill("it's new");
       await page.keyboard.press("Enter");
@@ -785,11 +1024,11 @@ const scenarios = {
       a.write("fresh.txt", "fresh\n");
       a.write("pick-files", ["report.txt", "fresh.txt"].map((f) => join(a.home, f)).join("\n"));
       const upload = async () => {
-        await a.button("Upload or make a folder", files).click();
+        await a.button("Upload, make a folder, and more", files).click();
         await page.getByRole("menuitem", { name: /^Upload files/ }).click();
       };
       await upload();
-      await page.getByRole("heading", { name: "report.txt is already there" }).waitFor();
+      await page.getByRole("heading", { name: `report.txt is already in ${dir.slice(5)}` }).waitFor();
       await a.shot("files-conflict");
       await a.button("Keep both").click();
       await file("report (2).txt").waitFor();
@@ -799,18 +1038,19 @@ const scenarios = {
       a.write("pick-files", join(a.home, "report.txt"));
       await upload();
       await a.button("Replace").click();
-      await until(async () => (await page.getByText("Uploaded").count()) > 0, "uploaded");
+      await copied("report.txt", `In ${dir.slice(5)} on dgx-h100, 5 bytes`);
       await inTerminal("cat report.txt; echo read-$((2+2))");
       await a.sees("mine\nread-4");
     });
     await step("files dropped on the window are uploaded to the folder on screen, and keys are refused", async () => {
       a.write("dropped.txt", "dropped\n");
-      await page.evaluate(() => window.emit("dragging", true));
-      await page.getByText("Drop to upload to").waitFor();
+      const b = await page.locator(".files-list").boundingBox();
+      await page.evaluate((at) => window.emit("dragging", at), { x: b.x + 90, y: b.y + b.height - 30 });
+      await page.getByText(`Copy to ${dir.slice(5)} on dgx-h100`).waitFor();
       await a.shot("files-drop");
       await a.drop(join(a.home, "dropped.txt"));
       await file("dropped.txt").waitFor();
-      same(await page.locator(".files-drop").count(), 0, "the target is gone");
+      same(await page.locator(".carried, .files-over").count(), 0, "the target is gone");
       await a.drop(join(a.home, ".ssh/id_ed25519"));
       await page.getByText("Patchbay never sends private keys anywhere").waitFor();
       same(await page.locator(".file", { hasText: "id_ed25519" }).count(), 0, "keys on the server");
@@ -819,7 +1059,7 @@ const scenarios = {
     await step("download, then show it in the Finder", async () => {
       await file("big.log").click();
       await a.button("Download", files).click();
-      await copied("big.log", "In your Downloads folder");
+      await copied("big.log", "In Downloads on this Mac");
       const want = Array.from({ length: 200000 }, (_, i) => i + 1).join("\n") + "\n";
       ok(a.file("Downloads/big.log") === want, "the same bytes");
       await a.button("Show in Finder", files).click();
@@ -1184,6 +1424,39 @@ const scenarios = {
       await files.waitFor({ state: "detached" });
       await term.click();
     });
+    await step("the files of this PC are copied with Ctrl and an arrow, and deleted into the Recycle Bin", async () => {
+      const [left, right] = [page.locator(".side").nth(0), page.locator(".side").nth(1)];
+      const file = (side, n) => side.locator(".file").filter({ has: page.getByText(n, { exact: true }) });
+      const words = async () => ok(!/Keychain|Finder|\bMac\b|the Bin\b|[\u2318\u21e7\u2325]/.test(await page.locator("body").innerText()), "no Mac words");
+      const n = `pc-${Math.random().toString(36).slice(2, 8)}.txt`;
+      a.write(n, "from this PC\n");
+      await a.nav("Files");
+      await file(left, n).waitFor();
+      ok((await left.locator(".side-head").innerText()).includes("This PC"), "this PC");
+      ok((await left.locator(".crumbs").innerText()).startsWith("This PC"), "the way up ends at this PC");
+      await words();
+      await right.getByRole("button", { name: "dgx-h100" }).click();
+      await right.locator(".files-list").waitFor();
+      await file(left, n).click();
+      await page.keyboard.press("Control+ArrowRight");
+      await file(right, n).waitFor();
+      await file(left, n).click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Show in File Explorer" }).waitFor();
+      await page.getByRole("menuitem", { name: /^Copy to dgx-h100.*Ctrl\+\u2192/ }).waitFor();
+      await a.shot("windows-copying");
+      await page.getByRole("menuitem", { name: "Move to the Recycle Bin" }).click();
+      await page.getByText(`Moved ${n} to the Recycle Bin.`).waitFor();
+      await words();
+      await file(right, n).click();
+      await page.keyboard.press("Delete");
+      await page.getByText("There is no Recycle Bin to bring").waitFor();
+      await a.button("Delete", page.getByRole("dialog")).click();
+      await file(right, n).waitFor({ state: "detached" });
+      await a.nav("Access");
+      await words();
+      await page.getByRole("tab", { name: /dgx-h100/ }).click();
+      await term.click();
+    });
     await step("find, zoom, tabs and close", async () => {
       await page.keyboard.press("Control+Shift+F");
       await page.getByLabel("Find in terminal").fill("pick-me");
@@ -1339,6 +1612,650 @@ const scenarios = {
     return a;
   },
 
+  async databases(step) {
+    const a = await app(browser, base, "databases", { home: scratch({ config: `Host store\n  HostName localhost\n  Port 2401\n  User tester\n  IdentityFile ~/.ssh/id_ed25519\n` }) });
+    const { page } = a;
+    const panel = page.locator(".panel");
+    const sheet = page.getByRole("dialog");
+    const terminal = (text) => until(async () => (await page.evaluate(() => window.terminalText())).includes(text), `"${text}" in the terminal`);
+    await a.nav("Hosts");
+    await step("a password for sudo is kept apart, and the IP address is known after a visit", async () => {
+      await panel.getByRole("button", { name: "Not saved" }).first().click();
+      await sheet.getByLabel("Password for sudo").fill(PASSWORD);
+      await a.button("Save", sheet).click();
+      await sheet.waitFor({ state: "detached" });
+      await panel.getByText("Sudo", { exact: true }).waitFor();
+      const p = a.db().hosts[0].profiles[0];
+      same([p.hasSavedPassword, p.hasSavedSudo], [false, true], "which are saved");
+      await openHost(a, "store");
+      await trust(a);
+      await a.state("Connected");
+      await a.type("sudo -k; sudo id -un");
+      await a.button(/^Enter saved password/).click();
+      await terminal("root");
+      await a.nav("Hosts");
+      await panel.getByText("127.0.0.1", { exact: true }).or(panel.getByText("::1", { exact: true })).waitFor();
+    });
+    await step("a database opens and signs in with one click", async () => {
+      await a.button("Add a database", panel).click();
+      await sheet.getByLabel("Username", { exact: true }).fill("app");
+      await sheet.getByLabel("Password", { exact: true }).fill("my secret");
+      await sheet.getByLabel("Database", { exact: true }).fill("shop");
+      await sheet.getByText("Connects to store, runs mysql there and enters the password for you.").waitFor();
+      await a.shot("database-new");
+      await a.dark("database-new-dark");
+      await a.button("Save and open", sheet).click();
+      await terminal("mysql>");
+      await page.keyboard.type("show tables;\n");
+      await terminal("mysql_things");
+      await tab(a, "shop").waitFor();
+      await a.shot("database-open");
+      ok(!(await page.evaluate(() => window.terminalText())).includes("my secret"), "the password is on the screen");
+      await a.nav("Hosts");
+      await a.button("Open shop", panel).click();
+      same(await page.getByRole("tab", { name: /shop/ }).count(), 1, "tabs for the same database");
+      await a.nav("Hosts");
+      await a.shot("database-details");
+      await a.dark("database-details-dark");
+    });
+    await step("a system user opens it through sudo, without a password of its own", async () => {
+      await a.button("Add another", panel).click();
+      await sheet.getByText("PostgreSQL").click();
+      await sheet.getByText("As a system user").click();
+      same(await sheet.getByLabel("User of the server").inputValue(), "postgres", "the usual user");
+      await sheet.getByLabel("Name", { exact: true }).fill("Orders");
+      await a.button("Save and open", sheet).click();
+      await terminal("postgres=#");
+    });
+    await step("a wrong password is said plainly and asked for again", async () => {
+      await a.nav("Hosts");
+      await a.button("Add another", panel).click();
+      await sheet.getByText("MongoDB").click();
+      await sheet.getByLabel("Username", { exact: true }).fill("app");
+      await sheet.getByLabel("Password", { exact: true }).fill("from last year");
+      await sheet.getByLabel("Database", { exact: true }).fill("shop");
+      await sheet.getByLabel("Name", { exact: true }).fill("Events");
+      await a.button("Save and open", sheet).click();
+      await page.getByText("MongoDB did not accept the password for app.").waitFor({ timeout: 15000 });
+      await a.shot("database-refused");
+      await page.locator(".ended").getByRole("button", { name: /Reconnect/ }).click();
+      await page.getByLabel(/^Password/).fill("mongo secret");
+      await page.keyboard.press("Enter");
+      await terminal("shop>");
+    });
+    await step("passwords are shown and copied only after the owner says so, each time", async () => {
+      await a.nav("Hosts");
+      const asked = (what) => {
+        same(a.file("asked").trim(), `Touch ID\nshow the password of ${what}`, "what the system asked");
+        execFileSync("rm", [join(a.home, "asked")]);
+      };
+      a.write("say-no", "");
+      await a.button("Show the sudo password of store", panel).click();
+      await page.getByText("You were not recognised, so the password stayed hidden.").waitFor();
+      same(await panel.getByText(PASSWORD).count(), 0, "shown anyway");
+      execFileSync("rm", [join(a.home, "say-no")]);
+      asked("sudo on store");
+      await a.button("Show the sudo password of store", panel).click();
+      await panel.getByText(PASSWORD).waitFor();
+      asked("sudo on store");
+      await a.button("Hide the sudo password of store", panel).click();
+      await panel.getByText(PASSWORD).waitFor({ state: "detached" });
+      await a.button("Options for shop", panel).click();
+      await page.getByRole("menuitem", { name: "Copy password" }).click();
+      await until(() => a.has("clipboard") && a.file("clipboard").includes("my secret"), "the copy");
+      asked("shop on store");
+      await a.engine("copy_text", { text: "something else" });
+      execFileSync("sh", ["-c", `echo cleared > "${join(a.home, "clipboard")}"`]);
+    });
+    await step("its port opens on this Mac without getting in the way of a local one", async () => {
+      await a.button("Options for shop", panel).click();
+      await page.getByRole("menuitem", { name: /Use it from this Mac/ }).click();
+      await page.getByText("localhost:13306 on this Mac leads to port 3306 on store.").waitFor();
+      await until(async () => (await greeting(13306)).includes("8.0"), "MySQL to answer on this Mac");
+      await a.button("Close port").click();
+    });
+    await step("deleting one forgets its password and nothing else", async () => {
+      await a.nav("Hosts");
+      await a.button("Options for Orders", panel).click();
+      await page.getByRole("menuitem", { name: /^Delete/ }).click();
+      await a.button("Delete entry", sheet).click();
+      await until(() => a.db().databases.length === 2, "two left");
+      // Shortcuts wait until a question is out of the way.
+      await page.locator("dialog[open]").waitFor({ state: "detached" });
+      await page.keyboard.press("Meta+k");
+      await page.getByRole("combobox").or(page.locator("dialog[open] input")).first().fill("events");
+      await page.getByText("Events, MongoDB on store").waitFor();
+      await page.keyboard.press("Escape");
+    });
+    return a;
+  },
+
+  async access(step) {
+    const entry = (name, port, user) => `Host ${name}\n  HostName 127.0.0.1\n  Port ${port}\n  User ${user}\n  IdentityFile ~/.ssh/id_ed25519\n`;
+    const a = await app(browser, base, "access", { home: scratch({ config: entry("box", 2201, "keeper") + entry("store", 2401, "tester") + entry("gone", 1, "nobody") }) });
+    const { page } = a;
+    const panel = page.locator(".panel");
+    const dialog = page.getByRole("dialog");
+    const inside = (container, user, command) => execFileSync("docker", ["exec", "-u", user, container, "sh", "-c", command], { encoding: "utf8" });
+    const file = (user) => `/home/${user}/.ssh/authorized_keys`;
+    // Somebody who has left, with a key on both servers.
+    execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "sam@old-laptop", "-f", join(a.home, "sam")]);
+    const line = `from="10.9.*",no-pty ${a.file("sam.pub").trim()}`;
+    const [box, store] = [["patchbay-test-sshd", "keeper"], ["patchbay-test-databases", "tester"]];
+    for (const [c, user] of [box, store]) inside(c, user, `sed -i '/old-laptop/d' ${file(user)}; echo '${line}' >> ${file(user)}`);
+    const there = ([c, user]) => inside(c, user, `grep -c old-laptop ${file(user)} || true`).trim();
+    await step("a server lists every key that opens it, and says which are yours", async () => {
+      await a.nav("Access");
+      await a.name("box").click();
+      await a.button("Check who can get in", panel).click();
+      await trust(a);
+      await panel.getByText(/^7 keys open keeper on box\. 6 are yours\.$/).waitFor();
+      const row = (name) => panel.getByRole("listitem").filter({ hasText: name });
+      await row("sam@old-laptop").getByText('from="10.9.*",no-pty').waitFor();
+      await row("team_rsa").getByText("Last used 3 Dec 2026 from 10.0.0.4").or(row("team_rsa").getByText("Last used 3 December 2026 from 10.0.0.4")).waitFor();
+      same(await row("id_ed25519").getByRole("button").count(), 0, "ways to lock oneself out");
+      await a.shot("access-light");
+    });
+    await step("a name finds every server where that person can get in", async () => {
+      await a.button("Check all").click();
+      await a.button("store needs you").click();
+      await trust(a);
+      await until(() => a.db().access.length === 2, "both are known");
+      await a.name("gone").click();
+      await panel.getByRole("alert").waitFor();
+      await page.getByPlaceholder("Type to find a server or a key").fill("sam@");
+      same(await page.getByRole("option").count(), 2, "servers with that key");
+      await a.name("box").click();
+      await a.dark("access-found-dark");
+    });
+    await step("one key is taken off all servers at once, and can be put back", async () => {
+      await a.name("box").click();
+      await a.button("Remove sam@old-laptop", panel).click();
+      await dialog.getByText("Whoever has this key can no longer sign in as keeper.").waitFor();
+      await dialog.getByText("Also remove it from store").click();
+      await a.shot("access-remove");
+      await a.button("Remove key", dialog).click();
+      await page.getByText("Removed sam@old-laptop from 2 servers.").waitFor();
+      same([there(box), there(store)], ["0", "0"], "lines left");
+      await a.button("Undo").click();
+      await until(() => there(box) === "1" && there(store) === "1", "both are back");
+      ok(inside(...box, `cat ${file("keeper")}`).includes(line), "with its limits");
+      await until(async () => (await panel.getByText("sam@old-laptop").count()) === 1, "and shown again");
+      await a.button("Remove sam@old-laptop", panel).click();
+      await a.button("Remove key", dialog).click();
+      await page.getByText("Removed sam@old-laptop from box.").waitFor();
+      same([there(box), there(store)], ["0", "1"], "only from this one");
+    });
+    await step("the page is there from a host's menu too, and forgets a host that is deleted", async () => {
+      await a.nav("Hosts");
+      await fromMenu(a, "store", "Who can get in");
+      await panel.getByText(/keys open tester on store/).waitFor();
+      await editHost(a, "gone").then(() => page.keyboard.press("Escape"));
+      await a.nav("Hosts");
+      await fromMenu(a, "box", /^Delete/);
+      await a.button("Delete host", dialog).click();
+      await until(() => a.db().access.length === 1, "its list is gone");
+      for (const [c, user] of [box, store]) inside(c, user, `sed -i '/old-laptop/d' ${file(user)}`);
+    });
+    return a;
+  },
+
+  async plain(step) {
+    const a = await app(browser, base, "plain", { home: scratch({ config: "Host lab\n  HostName 127.0.0.1\n  Port 2201\n  User tester\n  IdentityFile ~/.ssh/id_ed25519\n" }) });
+    const { page } = a;
+    const panel = page.locator(".panel");
+    const dialog = page.getByRole("dialog");
+    const foot = page.locator(".sessions .foot");
+    const terminal = (text) => until(async () => (await page.evaluate(() => window.terminalText())).includes(text), `"${text}" in the terminal`);
+    const kind = (name) => dialog.getByText(name, { exact: true }).click();
+    // The far end of a serial cable, with a switch on it that has never been told a password by anyone else.
+    const far = spawn("python3", ["-I", "-u", "-c", `
+import os, pty, tty
+m, s = pty.openpty()
+tty.setraw(s)
+print(os.ttyname(s), flush=True)
+line, asked = b"", False
+while True:
+    for c in os.read(m, 1024):
+        if c != 13:
+            line += bytes([c])
+            if not asked: os.write(m, bytes([c]))
+            continue
+        os.write(m, b"\\r\\n")
+        if asked: os.write(m, b"switch#" if line == b"enable me" else b"% Bad secrets\\r\\nswitch>")
+        else: os.write(m, b"Password: " if line == b"enable" else b"switch>")
+        asked, line = not asked and line == b"enable", b""
+`]);
+    let port = "";
+    far.stdout.on("data", (d) => (port += d));
+    await step("Telnet is one choice in the form, says that nothing is encrypted, and hides what needs SSH", async () => {
+      await until(() => port.includes("\n"), "the far end of the cable");
+      port = port.trim();
+      await a.nav("Hosts");
+      await a.button("New host").click();
+      await kind("Telnet");
+      await dialog.getByText("Nothing is encrypted with Telnet.").waitFor();
+      same(await dialog.getByLabel("Port", { exact: true }).inputValue(), "23", "the usual port");
+      for (const gone of ["Sign in with", "Key", "Password for sudo"]) same(await dialog.getByLabel(gone, { exact: true }).count(), 0, gone);
+      same(await dialog.getByText("Keep programs running when I disconnect").count(), 0, "tmux");
+      await dialog.getByLabel("Address", { exact: true }).fill("telnet 127.0.0.1 2301");
+      await dialog.getByLabel("Address", { exact: true }).blur();
+      same([await dialog.getByLabel("Address", { exact: true }).inputValue(), await dialog.getByLabel("Port", { exact: true }).inputValue()], ["127.0.0.1", "2301"], "from the command");
+      await dialog.getByLabel("Name", { exact: true }).fill("old switch");
+      await a.button("Test connection").click();
+      await dialog.getByText("It answers.").waitFor();
+      await a.shot("plain-telnet");
+      await a.button("Save and connect").click();
+      await a.state("Connected");
+      await terminal("login: ");
+      const p = a.db().hosts.find((h) => h.name === "old switch").profiles[0];
+      same([p.protocol, p.port, p.auth, p.keyId], ["telnet", 2301, "password", null], "what is saved");
+    });
+    await step("the saved password goes in with one click there too", async () => {
+      await a.type("tester");
+      await terminal("Password:");
+      await a.button(/^Save password/).click();
+      await page.locator(".offer-form input").fill(PASSWORD);
+      await a.button("Enter and save").click();
+      await terminal("$ ");
+      await a.type("echo over-$((6*7))");
+      await a.sees("over-42");
+      await until(() => a.db().hosts.find((h) => h.name === "old switch").profiles[0].hasSavedPassword, "saved");
+      await foot.getByText("Not encrypted").waitFor();
+      for (const gone of ["Files", "Status"]) same(await foot.getByRole("button", { name: gone }).count(), 0, gone);
+      await a.shot("plain-telnet-session");
+      await page.keyboard.press("Meta+Shift+f");
+      await page.getByText("Files and status need SSH. This connection uses Telnet.").waitFor();
+    });
+    await step("a host with Telnet offers only what works there", async () => {
+      await a.nav("Hosts");
+      await panel.getByText("Nothing is encrypted").waitFor();
+      for (const gone of ["Files", "Status"]) same(await panel.getByRole("button", { name: gone, exact: true }).count(), 0, gone);
+      same([await panel.getByText("Sudo").count(), await panel.getByText("Add a database").count()], [0, 0], "sudo and databases");
+      await a.name("old switch").click({ button: "right" });
+      const items = await page.getByRole("menuitem").allTextContents();
+      ok(!items.some((t) => /Files|status|Run a command|New port|database|Open in|another key|Put a key|get in/i.test(t)), `not in the menu: ${items}`);
+      ok(items.some((t) => /Edit/.test(t)) && items.some((t) => /New session/.test(t)), "still in the menu");
+      await page.keyboard.press("Escape");
+      await a.nav("Access");
+      same(await page.locator(".name").count(), 1, "servers whose keys can be read");
+      await a.nav("Commands");
+      await a.button("Run on hosts").first().click();
+      same(await dialog.getByRole("checkbox").count(), 1, "hosts a command can run on");
+      await page.keyboard.press("Escape");
+      await a.nav("Hosts");
+      if ((await a.name("old switch").getAttribute("aria-selected")) !== "true") await a.name("old switch").click();
+      await a.dark("plain-host-dark");
+    });
+    await step("a serial port is chosen from a list, or by its path", async () => {
+      await a.nav("Hosts");
+      await a.button("New host").click();
+      await dialog.getByLabel("Address", { exact: true }).fill("kept.example.edu");
+      await kind("Serial port");
+      const list = dialog.getByLabel("Port", { exact: true });
+      await list.selectOption({ label: "Another port\u2026" });
+      await list.fill(port);
+      await kind("SSH");
+      same([await dialog.getByLabel("Address", { exact: true }).inputValue(), await list.inputValue()], ["kept.example.edu", "22"], "what was typed for SSH");
+      await kind("Serial port");
+      await list.selectOption({ label: "Another port\u2026" });
+      same(await list.inputValue(), port, "the path is still there");
+      await dialog.getByLabel("Speed", { exact: true }).fill("9600");
+      await dialog.getByLabel("Name", { exact: true }).fill("core switch");
+      await dialog.getByRole("button", { name: "Advanced" }).click();
+      await dialog.getByLabel("Parity", { exact: true }).selectOption("even");
+      await dialog.getByLabel("Data bits", { exact: true }).selectOption("7");
+      await a.shot("plain-serial");
+      await a.button("Save and connect").click();
+      await a.state("Connected");
+      const p = a.db().hosts.find((h) => h.name === "core switch").profiles[0];
+      same([p.protocol, p.hostname, p.port, p.line.speed, p.line.parity, p.line.dataBits], ["serial", port, 0, 9600, "even", 7], "what is saved");
+    });
+    await step("it is a terminal like any other, but only once", async () => {
+      await a.type("");
+      await terminal("switch>");
+      await a.type("enable");
+      await terminal("Password:");
+      await a.button(/^Save password/).click();
+      await page.getByText("Password for core switch").waitFor();
+      await page.locator(".offer-form input").fill("enable me");
+      await a.button("Enter and save").click();
+      await terminal("switch#");
+      await foot.getByText("7E1").waitFor();
+      await until(() => a.db().hosts.find((h) => h.name === "core switch").profiles[0].hasSavedPassword, "saved");
+      await foot.getByRole("button", { name: "Send a break" }).click();
+      same(await foot.getByRole("button", { name: "Split" }).count(), 0, "no second one beside it");
+      await a.shot("plain-serial-session");
+      await page.keyboard.press("Meta+d");
+      await page.getByText("A serial port can only be open once.").waitFor();
+      await a.nav("Hosts");
+      await a.name("core switch").click();
+      await panel.getByText("7 data bits, even parity, 1 stop bit").waitFor();
+      await a.button("Check reachability").click();
+      await panel.getByText("Plugged in").waitFor();
+      await a.shot("plain-serial-host");
+      await foot.getByRole("button", { name: "Disconnect" }).or(tab(a, "core switch")).first().click();
+      await foot.getByRole("button", { name: "Disconnect" }).click();
+      await a.state("Not connected");
+      far.kill();
+    });
+    await step("a cable that is gone is said in plain words", async () => {
+      await editHost(a, "core switch");
+      const list = dialog.getByLabel("Port", { exact: true });
+      await list.selectOption({ label: "Another port\u2026" });
+      await list.fill("/dev/cu.usbserial-nothing");
+      await a.button("Test connection").click();
+      await dialog.getByText("cu.usbserial-nothing is not plugged in.").waitFor();
+      await a.button("Save", dialog).click();
+      await a.button("Check reachability").click();
+      await panel.getByText("Not plugged in").waitFor();
+    });
+    far.kill();
+    return a;
+  },
+
+  async ftp(step) {
+    let a = await app(browser, base, "ftp", { size: { width: 1280, height: 800 }, home: scratch({ config: "Host lab\n  HostName 127.0.0.1\n  Port 2201\n  User tester\n  IdentityFile ~/.ssh/id_ed25519\n" }) });
+    let page, panel, dialog, left, right;
+    const bind = () => {
+      page = a.page;
+      panel = page.locator(".panel");
+      dialog = page.getByRole("dialog");
+      [left, right] = [page.locator(".side").nth(0), page.locator(".side").nth(1)];
+    };
+    bind();
+    const dir = `/home/tester/ui-${Math.random().toString(36).slice(2, 10)}`;
+    const docker = (...c) => execFileSync("docker", ["exec", "patchbay-test-sshd", ...c], { encoding: "utf8" });
+    const file = (side, n) => side.locator(".file", { has: page.locator(".file-name", { hasText: new RegExp(`^${n.replace(/[.()]/g, "\\$&")}`) }) });
+    const list = (side) => side.locator(".files-list");
+    const choose = (name) => dialog.getByText(name, { exact: true }).click();
+    const field = (n) => dialog.getByLabel(n, { exact: true });
+    const goTo = async (side, path) => {
+      await side.locator(".crumbs button").last().click();
+      await side.getByLabel(/^Folder on/).fill(path);
+      await page.keyboard.press("Enter");
+    };
+    const drag = async (from, to) => {
+      const [f, t] = [await from.boundingBox(), await to.boundingBox()];
+      await page.mouse.move(f.x + 60, f.y + f.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(f.x + 80, f.y + f.height / 2 + 4, { steps: 3 });
+      await page.mouse.move(t.x + t.width / 2, t.y + t.height / 2, { steps: 8 });
+      await page.mouse.up();
+    };
+    await step("FTP is one choice in the form, encrypted unless one says otherwise", async () => {
+      docker("sh", "-c", `mkdir -p ${dir}/www && echo theirs > ${dir}/index.html && chown -R tester: ${dir}`);
+      execFileSync("mkdir", ["-p", join(a.home, "Documents")]);
+      a.write("Documents/notes.txt", "notes\n");
+      await a.nav("Hosts");
+      await a.button("New host").click();
+      await choose("FTP");
+      for (const gone of ["Sign in with", "Key", "Password for sudo"]) same(await field(gone).count(), 0, gone);
+      same(await dialog.getByText("Keep programs running when I disconnect").count(), 0, "tmux");
+      same(await field("Port").inputValue(), "21", "the usual port");
+      await choose("TLS from the start");
+      same(await field("Port").inputValue(), "990", "its usual port");
+      await choose("None");
+      same(await field("Port").inputValue(), "21", "back again");
+      await dialog.getByText(/^Anyone on the way can read your files and your password/).waitFor();
+      await a.shot("ftp-form-open");
+      await choose("TLS");
+      same(await dialog.getByText(/^Anyone on the way/).count(), 0, "the warning");
+    });
+    await step("a pasted link fills it in, and the test shows the certificate before a password is sent", async () => {
+      await field("Address").fill("ftp://tester@127.0.0.1:2303/pub");
+      await field("Address").blur();
+      same([await field("Address").inputValue(), await field("Port").inputValue(), await field("Username").inputValue()], ["127.0.0.1", "2303", "tester"], "from the link");
+      await field("Name").fill("web space");
+      await field("Password").fill(PASSWORD);
+      await a.button("Test connection").click();
+      await dialog.getByText("The certificate of this server cannot be checked").waitFor();
+      await dialog.getByText("Your password has not been sent yet.").waitFor();
+      const real = docker("sh", "-c", "openssl s_client -connect 127.0.0.1:2303 -starttls ftp < /dev/null 2> /dev/null | openssl x509 -noout -fingerprint -sha256").trim().split("=")[1];
+      ok((await dialog.locator(".prints").innerText()).includes(real), "the fingerprint openssl shows");
+      await dialog.locator(".prints").scrollIntoViewIfNeeded();
+      await a.shot("ftp-certificate");
+      await a.button("Just this once", dialog).click();
+      await dialog.getByText("It works. Signed in with password.").waitFor();
+      await dialog.getByText("TLS 1.2").waitFor();
+      same(a.db().certificates, [], "just this once");
+      await dialog.locator(".test-ok").scrollIntoViewIfNeeded();
+      await a.shot("ftp-form");
+      await a.dark("ftp-form-dark");
+    });
+    await step("connecting opens its files beside this Mac, with no terminal", async () => {
+      await a.button("Save and connect").click();
+      await right.getByText("The certificate of this server cannot be checked").waitFor();
+      await a.shot("ftp-certificate-files");
+      await a.dark("ftp-certificate-files-dark");
+      await trust(a);
+      await list(right).waitFor();
+      ok((await right.locator(".side-head").innerText()).startsWith("web space"), "on the right");
+      ok((await left.locator(".side-head").innerText()).startsWith("This Mac"), "this Mac on the left");
+      same(await page.getByRole("tab").count(), 0, "terminals");
+      same(await right.getByText("Not encrypted").count(), 0, "a warning");
+      const h = a.db().hosts.find((x) => x.name === "web space").profiles[0];
+      same([h.protocol, h.encryption, h.port, h.auth, h.keyId, h.hasSavedPassword], ["ftp", "tls", 2303, "password", null, true], "what is saved");
+      await until(() => a.db().certificates.map((c) => c.port).join() === "2303", "trusted");
+    });
+    await step("files go there and back by dragging", async () => {
+      await goTo(right, dir);
+      await file(right, "www").waitFor();
+      await file(left, "Documents").dblclick();
+      await file(left, "notes.txt").waitFor();
+      await drag(file(left, "notes.txt"), list(right));
+      await file(right, "notes.txt").waitFor();
+      same(docker("cat", `${dir}/notes.txt`), "notes\n", "on the server");
+      await drag(file(right, "index.html"), list(left));
+      await file(left, "index.html").waitFor();
+      same(a.file("Documents/index.html"), "theirs\n", "on this Mac");
+      await a.shot("ftp-files");
+      await a.dark("ftp-files-dark");
+    });
+    await step("its menus offer only what works there", async () => {
+      await a.button("Upload, make a folder, and more", right).click();
+      const inFiles = await page.getByRole("menuitem").allTextContents();
+      ok(inFiles.some((t) => /New folder/.test(t)) && !inFiles.some((t) => /another user/.test(t)), `in the files: ${inFiles}`);
+      await page.keyboard.press("Escape");
+      await right.locator(".side-head button").click();
+      const places = await page.getByRole("menu").innerText();
+      ok(/lab/.test(places) && /web space/.test(places) && !/another user/.test(places), `places: ${places}`);
+      await page.keyboard.press("Escape");
+      await a.nav("Hosts");
+      await panel.getByText("Encrypted with TLS").waitFor();
+      for (const gone of ["Files", "Status"]) same(await panel.getByRole("button", { name: gone, exact: true }).count(), 0, gone);
+      same([await panel.getByText("Sudo").count(), await panel.getByText("Add a database").count()], [0, 0], "sudo and databases");
+      await a.shot("ftp-host");
+      await a.name("web space").click({ button: "right" });
+      const items = await page.getByRole("menuitem").allTextContents();
+      ok(!items.some((t) => /New session|status|Run a command|New port|database|Open in|another key|Put a key|get in/i.test(t)), `not in the menu: ${items}`);
+      ok(items.includes("Files") && items.some((t) => /Edit/.test(t)), "still in the menu");
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("Meta+k");
+      await page.keyboard.type("web space");
+      const found = await page.getByRole("option").allInnerTexts();
+      ok(found.some((t) => /Files on web space/.test(t)) && !found.some((t) => /Status of web space|get in to web space/.test(t)), `found: ${found}`);
+      await page.keyboard.press("Escape");
+      await panel.getByRole("button", { name: "Show", exact: true }).click();
+      await list(right).waitFor();
+      await file(right, "notes.txt").waitFor();
+    });
+    await step("a guest needs no password, and without encryption that is said", async () => {
+      await a.nav("Hosts");
+      await a.button("New host").click();
+      await choose("FTP");
+      await field("Address").fill("127.0.0.1");
+      await field("Port").fill("2302");
+      await field("Name").fill("open shelf");
+      same(await field("Password").count(), 0, "a password for a guest");
+      await a.button("Test connection").click();
+      await dialog.getByText(/does not offer encryption/).waitFor();
+      await dialog.locator(".failure").scrollIntoViewIfNeeded();
+      await a.shot("ftp-no-encryption");
+      await choose("None");
+      same(await field("Port").inputValue(), "2302", "a port of one's own stays");
+      await a.button("Test connection").click();
+      await dialog.getByText("It works. Signed in as a guest.").waitFor();
+      await a.button("Save and connect").click();
+      await right.getByRole("heading").getByText("open shelf").waitFor();
+      await list(right).waitFor();
+      await right.getByText("Not encrypted").waitFor();
+      await a.shot("ftp-guest");
+      await a.nav("Hosts");
+      await a.name("open shelf").click();
+      await panel.getByText("Nothing is encrypted").waitFor();
+      await panel.getByText("Not needed, signs in as a guest").waitFor();
+    });
+    await step("a certificate can be forgotten, and is asked about again", async () => {
+      await settings(a, "Authorities");
+      await page.getByText("127.0.0.1, port 2303").waitFor();
+      await a.shot("ftp-trusted");
+      await a.button("Ask again about 127.0.0.1, port 2303").click();
+      await until(() => a.db().certificates.length === 0, "forgotten");
+      await until(async () => !(await page.getByText("127.0.0.1, port 2303").count()), "gone from the list");
+      await openHost(a, "web space");
+      await trust(a);
+      await list(right).waitFor();
+      await until(() => a.db().certificates.length === 1, "trusted again");
+    });
+    await step("another certificate than before is a warning that has to be read", async () => {
+      a.stop();
+      const d = a.db();
+      const real = d.certificates[0].fingerprint;
+      d.certificates[0].fingerprint = real.split(":").reverse().join(":");
+      a.write("data/patchbay.json", JSON.stringify(d));
+      a = await app(browser, base, "ftp", { size: { width: 1280, height: 800 }, home: a.home });
+      bind();
+      await openHost(a, "web space");
+      await right.getByText("This server is not the one you trusted before").waitFor();
+      const prints = await right.locator(".prints").innerText();
+      ok(prints.includes(real) && prints.includes(d.certificates[0].fingerprint), "both are shown");
+      await a.shot("ftp-changed");
+      await a.dark("ftp-changed-dark");
+      const go = a.button("Replace the certificate and connect");
+      ok(await go.isDisabled(), "it takes a tick");
+      await right.getByText("I have confirmed the new certificate").click();
+      await go.click();
+      await right.getByText(/^Password for tester on/).or(list(right)).first().waitFor();
+      await until(() => a.db().certificates[0].fingerprint === real, "replaced");
+      docker("rm", "-rf", dir);
+    });
+    return a;
+  },
+
+  async telling(step) {
+    const entry = (name, user) => `Host ${name}\n  HostName 127.0.0.1\n  Port 2201\n  User ${user}\n  IdentityFile ~/.ssh/id_ed25519\n`;
+    const a = await app(browser, base, "telling", { home: scratch({ config: entry("lab", "tester") + entry("dgx", "pilot") }) });
+    const { page } = a;
+    const panel = page.locator(".panel");
+    const inside = (command) => execFileSync("docker", ["exec", "-u", "pilot", "patchbay-test-sshd", "sh", "-c", `export HOME=/home/pilot; cd; ${command}`]);
+    const told = () => (a.has("notified") ? a.file("notified").trim().split("\n").map((l) => JSON.parse(l)) : []);
+    const away = (yes) => page.evaluate((y) => { document.hasFocus = () => !y; if (!y) dispatchEvent(new Event("focus")); }, yes);
+    const terminal = (text) => until(async () => (await page.evaluate(() => window.terminalText())).includes(text), `"${text}" in the terminal`);
+    inside("rm -f gpu-free disk programs");
+    await a.engine("save_settings", { ...a.db().settings, tellAfter: 2 });
+    await page.evaluate(() => { window.watchEvery = 2; window.emit("changed"); });
+    await step("the first long command offers to tell, and macOS is asked only then", async () => {
+      await openHost(a, "lab");
+      await trust(a);
+      await a.state("Connected");
+      await terminal("$");
+      await a.type("sleep 3");
+      await page.getByText("Want to know when sleep 3 is done?").waitFor();
+      ok(!a.has("notifications"), "nothing was asked before");
+      await a.button("Tell me").click();
+      await until(() => a.has("notifications"), "macOS is asked");
+      await until(() => a.db().settings.tellOffered, "never offered again");
+    });
+    await step("a command that takes long is announced while the user is elsewhere, and a click leads back", async () => {
+      await sleep(1800);
+      same(told(), [], "said about a command in plain sight");
+      await a.type("sleep 3; echo all of it");
+      await sleep(400);
+      await away(true);
+      await until(() => told().length === 1, "a notification");
+      const [n] = told();
+      same([n.title, n.body], ["sleep 3 is done", "On lab, after 3 s."], "what it says");
+      await a.nav("Keys");
+      await page.evaluate((about) => window.emit("notified", about), n.about);
+      await terminal("all of it");
+      await a.type("true");
+      await sleep(700);
+      same(told().length, 1, "notes about a short command");
+    });
+    await step("with Patchbay in front it is a line in the window", async () => {
+      await away(false);
+      await a.type("sleep 3");
+      await sleep(300);
+      await a.nav("Keys");
+      await page.getByText("sleep 3 is done").waitFor();
+      same(told().length, 1, "system notifications");
+      await a.button("Show").click();
+      await terminal("sleep 3");
+    });
+    await step("a program can say something itself", async () => {
+      await away(true);
+      await a.type("printf '\\033]9;Model saved\\007'");
+      await until(() => told().length === 2, "a notification");
+      same([told()[1].title, told()[1].body], ["lab says", "Model saved"], "what it says");
+      await away(false);
+    });
+    await step("a command is announced however short it is, if asked", async () => {
+      await a.engine("save_settings", { ...a.db().settings, tellAfter: 0 });
+      await page.evaluate(() => window.emit("changed"));
+      await a.type("sleep 2");
+      await sleep(300);
+      await page.locator(".term:visible").click({ button: "right" });
+      await page.getByRole("menuitemradio", { name: "Tell me when sleep 2 is done" }).click();
+      await away(true);
+      await until(() => told().length === 3, "a notification");
+      await away(false);
+    });
+    await step("a server is watched for a free GPU, a full disk and the end of a program", async () => {
+      inside(`printf '  4242       1   7300 98.5 python train.py --lr 0.1\\n' > programs; echo 40 > disk`);
+      await a.nav("Hosts");
+      await a.name("dgx").click();
+      await a.button("Status", panel).click();
+      await page.getByText("python train.py", { exact: true }).waitFor();
+      for (const n of ["Tell me when python train.py ends", "Tell me when a GPU is free", "Tell me when a disk is nearly full"]) await a.button(n).click();
+      await a.shot("telling-status");
+      await a.dark("telling-status-dark");
+      await sleep(2500);
+      await away(true);
+      inside("rm programs; touch programs gpu-free; echo 99 > disk");
+      await until(() => told().length === 6, "three notifications", 20_000);
+      const said = told().slice(3).map((n) => `${n.title}: ${n.body}`).sort();
+      same(said, [
+        "A disk on dgx is nearly full: /data has 20 GB left of 2.0 TB.",
+        "GPU 0 on dgx is free: H100 80GB HBM3 with 80 GB of memory. Nothing has used it for a minute.",
+        "python train.py has ended: On dgx, after 2 h 2 min.",
+      ], "what they say");
+      await away(false);
+      inside("rm -f gpu-free disk programs");
+    });
+    await step("watching goes on when the page is closed, and stops when told", async () => {
+      await page.keyboard.press("Meta+w");
+      await a.nav("Hosts");
+      await panel.getByText("a full disk").waitFor();
+      await a.shot("telling-host");
+      await a.button("Stop", panel).click();
+      await until(async () => !(await panel.getByText("a full disk").count()), "it is gone");
+    });
+    await step("settings say when to tell, and what to do if macOS does not allow it", async () => {
+      await settings(a, "Notifications");
+      await panel.getByText("5 min", { exact: true }).click();
+      await until(() => a.db().settings.tellAfter === 300, "saved");
+      await a.button("Show me one").click();
+      await until(() => told().length === 7, "an example");
+      await a.shot("settings-notifications");
+      a.write("notifications", "off");
+      await page.evaluate(() => dispatchEvent(new Event("focus")));
+      await a.button("Open System Settings").click();
+      await until(() => a.has("opened-url") && a.file("opened-url").includes("notification settings"), "opened");
+    });
+    return a;
+  },
+
   async certificates(step) {
     const home = scratch({ config: CONFIG.replaceAll("2201", "2207") });
     copyFileSync(join(root, "e2e/.run/certs/lab_ecdsa-cert.pub"), join(home, ".ssh/lab_ecdsa-cert.pub"));
@@ -1384,7 +2301,7 @@ const scenarios = {
   async looks(step) {
     const a = await app(browser, base, "looks");
     const { page } = a;
-    const VIEWS = ["Hosts", "Keys", "Ports", "Commands", "Settings", "the session"];
+    const VIEWS = ["Hosts", "Keys", "Access", "Ports", "Commands", "Settings", "the session"];
     const see = (view) => (view === "the session" ? tab(a, "lab").click() : a.nav(view));
     const css = (sel, what) => page.locator(sel).first().evaluate((e, w) => getComputedStyle(e)[w], what);
     const root = () => page.evaluate(() => Math.round(Number.parseFloat(getComputedStyle(document.documentElement).fontSize) * 10) / 10);
@@ -1434,6 +2351,8 @@ const scenarios = {
       same(Number.parseFloat(await css("body", "fontSize")).toFixed(1), "15.4", "words");
       same(a.db().settings.terminal.fontSize, 13, "the terminal's size");
       await tab(a, "lab").click();
+      // The same command twice within 80 ms counts as one, because the menu bar sees the keys too.
+      await sleep(100);
       await page.keyboard.press("Meta+=");
       await until(() => a.db().settings.terminal.fontSize === 14, "the terminal grew");
       same(await root(), 17.6, "the interface did not");
@@ -1442,7 +2361,7 @@ const scenarios = {
       await page.getByText("120%", { exact: true }).waitFor();
       await page.keyboard.press("Meta+0");
       await until(async () => (await root()) === 16, "back to 100%");
-      same(a.db().settings.interfaceSize, 100, "saved size");
+      await until(() => a.db().settings.interfaceSize === 100, "saved size");
     });
     await step("nothing is cut off or pushed out at the largest size, or in the smallest window", async () => {
       const wide = [];
@@ -1521,7 +2440,30 @@ const scenarios = {
       await until(() => a.db().settings.terminal.palette === "gruvbox", "saved");
       await a.shot("settings-gruvbox");
     });
-    await step("looking for a new version happens only on request", async () => {
+    await step("it asks once whether to look every day, and a new version stays in sight at the top", async () => {
+      await a.nav("Hosts");
+      same(await page.getByText("Tell you when a new version").count(), 0, "questions before the welcome is read");
+      await a.button("Dismiss", page.locator(".notices")).click();
+      await page.getByText("Tell you when a new version of Patchbay is out?").waitFor();
+      a.write("release", "https://github.com/ips610/patchbay/releases/tag/v99.0.0");
+      await a.shot("updates-ask");
+      await a.button("Yes, tell me").click();
+      await page.getByText("Patchbay 99.0.0 is out.").waitFor();
+      await until(() => a.db().settings.updates === "on", "saved");
+      await page.reload();
+      await a.button("Update to 99.0.0").waitFor();
+      same(await page.getByText("Tell you when a new version").count(), 0, "asked again");
+      await a.shot("updates-bar");
+      await a.button("Update to 99.0.0").click();
+      await page.getByText("Version 99.0.0 is out.").waitFor();
+      await page.getByText("Look once a day and tell me").click();
+      await until(() => a.db().settings.updates === "off", "switched off");
+      execFileSync("rm", [join(a.home, "release")]);
+    });
+    await step("otherwise it looks for a new version only on request", async () => {
+      await page.reload();
+      await a.nav("Hosts");
+      same(await page.getByRole("button", { name: /^Update to/ }).count(), 0, "looked by itself");
       await settings(a, "Updates");
       await a.button("Look for a new version").click();
       await page.getByText("GitHub could not be reached.").waitFor();

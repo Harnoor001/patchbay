@@ -1,0 +1,5 @@
+#!/bin/sh
+# The real one, until a file in the home folder says how full a disk of 2 TB is, in percent.
+[ -e "$HOME/disk" ] || exec /usr/bin/df "$@"
+used=$(cat "$HOME/disk")
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sdb1 2147483648 %s %s %s%% /data\n' $((21474836 * used)) $((21474836 * (100 - used))) "$used"

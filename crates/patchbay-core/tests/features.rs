@@ -12,7 +12,7 @@ use common::*;
 use patchbay_core::agent::Agent;
 use patchbay_core::core::{OpenRequest, Purpose};
 use patchbay_core::model::*;
-use patchbay_core::secrets::{password_account, secret_for_tests as secret};
+use patchbay_core::secrets::{database_account, password_account, sudo_account, secret_for_tests as secret};
 use patchbay_core::session::Event;
 use patchbay_core::session::files::{Kind, OnConflict, State, Transfer};
 use patchbay_core::session::prompt::{Answer, Question};
@@ -78,7 +78,7 @@ async fn files_go_up_and_down_unchanged() {
     std::fs::write(here.join(".DS_Store"), "x").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink("/etc", here.join("sub/way out")).unwrap();
-    let up = files.upload(vec![here.clone()], dir.clone(), OnConflict::Ask).unwrap();
+    let up = files.upload(std::slice::from_ref(&here), dir.clone(), OnConflict::Ask).unwrap();
     let t = transfer(&s, &up).await;
     assert_eq!((t.state, t.files, t.done, t.total), (State::Done, 4, t.total, 9_000_001 + 3 + 10), "{t:?}");
     assert!(cfg!(windows) || t.note.unwrap().contains("1 link"));
@@ -91,7 +91,7 @@ async fn files_go_up_and_down_unchanged() {
     run(&l, &h, &format!("cd '{dir}/to send' && ln -s /etc loop && ln -s big.bin link.bin && mkfifo pipe")).await;
     let downloads = l.core.paths.home.join("Downloads");
     for name in ["to send", "to send (2)"] {
-        let id = files.download(vec![format!("{dir}/to send")], downloads.clone()).unwrap();
+        let id = files.download(vec![format!("{dir}/to send")], &downloads).unwrap();
         let t = transfer(&s, &id).await;
         assert_eq!((t.state, t.files), (State::Done, 5), "{t:?}");
         assert!(t.note.unwrap().contains("2 links"), "the link to a folder and the pipe");
@@ -157,7 +157,7 @@ async fn uploads_replace_only_when_told() {
     let up = async |name: &str| {
         let p = l.core.paths.home.join(name);
         std::fs::write(&p, "mine\n").unwrap();
-        transfer(&s, &files.upload(vec![p], dir.clone(), OnConflict::Replace).unwrap()).await
+        transfer(&s, &files.upload(&[p], dir.clone(), OnConflict::Replace).unwrap()).await
     };
     assert_eq!(up("a.txt").await.state, State::Done);
     assert_eq!(run(&l, &h, &format!("cat {dir}/a.txt; stat -c %a {dir}/a.txt")).await.1, "mine\n640\n", "the mode stays");
@@ -166,13 +166,13 @@ async fn uploads_replace_only_when_told() {
     assert_eq!(run(&l, &h, &format!("cat {dir}/real.cfg; readlink {dir}/link.cfg")).await.1, "mine\nreal.cfg\n");
     let t = up("folder.txt").await;
     assert_eq!(t.state, State::Failed);
-    assert!(t.note.unwrap().contains("is a folder on the server"));
+    assert!(t.note.unwrap().contains("is a folder on"));
 
     // Private keys stay here, alone or somewhere in a folder.
     let key = l.core.paths.ssh_dir.join("id_ed25519");
-    let t = transfer(&s, &files.upload(vec![key], dir.clone(), OnConflict::Ask).unwrap()).await;
+    let t = transfer(&s, &files.upload(&[key], dir.clone(), OnConflict::Ask).unwrap()).await;
     assert!(t.state == State::Failed && t.note.as_ref().unwrap().contains("never sends private keys"), "{t:?}");
-    let t = transfer(&s, &files.upload(vec![l.core.paths.ssh_dir.clone()], dir.clone(), OnConflict::Ask).unwrap()).await;
+    let t = transfer(&s, &files.upload(std::slice::from_ref(&l.core.paths.ssh_dir), dir.clone(), OnConflict::Ask).unwrap()).await;
     assert!(t.state == State::Done && t.note.as_ref().unwrap().contains("private keys were left out"), "{t:?}");
     let sent = run(&l, &h, &format!("grep -rl 'PRIVATE KEY' {dir}; ls {dir}/.ssh")).await.1;
     assert!(sent.contains("id_ed25519.pub") && !sent.lines().any(|f| f == "id_ed25519" || f.contains('/')), "{sent}");
@@ -180,13 +180,13 @@ async fn uploads_replace_only_when_told() {
     // Cancelled halfway: nothing half-made is left.
     let big = l.core.paths.home.join("huge.bin");
     std::fs::File::create(&big).unwrap().set_len(3_000_000_000).unwrap();
-    let id = files.upload(vec![big], dir.clone(), OnConflict::Ask).unwrap();
+    let id = files.upload(&[big], dir.clone(), OnConflict::Ask).unwrap();
     s.until("some of it to be sent", |e, _| e.iter().any(|e| matches!(e, Event::Transfer { transfer: t } if t.id == id && t.done > 1_000_000)).then_some(())).await;
     files.cancel(&id);
     assert_eq!(transfer(&s, &id).await.state, State::Cancelled);
     assert!(!run(&l, &h, &format!("ls -A {dir}")).await.1.contains("part"));
     // No room and no permission are said plainly.
-    let t = transfer(&s, &files.upload(vec![mine], "/root".into(), OnConflict::Ask).unwrap()).await;
+    let t = transfer(&s, &files.upload(&[mine], "/root".into(), OnConflict::Ask).unwrap()).await;
     assert!(t.state == State::Failed && t.note.as_ref().unwrap().contains("permission"), "{t:?}");
 }
 
@@ -377,7 +377,7 @@ async fn panes_commands_status_and_containers_share_one_sign_in() {
     // Everything below would ask for the password if it signed in again.
     let pane = l.purpose(&h, Purpose::Shell, silent);
     pane.connected().await;
-    let stats = l.purpose(&h, Purpose::Stats, silent);
+    let stats = l.purpose(&h, Purpose::Stats { every: None }, silent);
     let got = stats.until("two readings", |e, _| e.iter().find_map(|e| match e { Event::Stats { stats } if stats.cpu.is_some() => Some(stats.clone()), _ => None })).await;
     assert!(got.cores > 0 && got.memory_total > got.memory_used && got.memory_used > 0 && got.uptime_secs > 0, "{got:?}");
     assert_eq!((got.gpus.len(), got.gpus[0].percent, got.gpus[1].memory_used), (2, Some(87.0), Some(1024 * 1024 * 1024)));
@@ -622,14 +622,20 @@ async fn a_terminal_on_this_computer() {
     let open = || l.request(OpenRequest { purpose: Purpose::Local, cols: 91, rows: 27, ..Default::default() }, true, silent);
     assert_eq!(open().failed().await.code, Code::NotAllowed);
     l.os.yes.store(true, Ordering::Relaxed);
+    // A shell with many plugins drops what is typed before it has started.
+    let ready = async |s: &Live| {
+        s.connected().await;
+        let since = std::time::Instant::now();
+        s.until("the shell", |_, t| (t.contains("[?2004h") || (!t.is_empty() && since.elapsed() > Duration::from_secs(4))).then_some(())).await;
+    };
     let s = open();
-    s.connected().await;
+    ready(&s).await;
     s.type_in("stty size; echo \"$TERM in $PWD\"; exec sh -c 'echo local-$((9*9)); exit 6'\n").await;
     s.sees("27 91").await;
     s.sees("local-81").await;
     assert_eq!(s.closed().await, (Some(6), false));
     let s = open();
-    s.connected().await;
+    ready(&s).await;
     s.type_in("echo pid-$$-\n").await;
     let pid = s.until("pid", |_, t| t.split("pid-").skip(1).filter_map(|x| x.split_once('-')).map(|x| x.0.to_string()).find(|x| x.parse::<u32>().is_ok())).await;
     l.core.close_session(&s.id);
@@ -668,6 +674,82 @@ async fn a_terminal_on_this_computer() {
     assert!(!String::from_utf8_lossy(&left.stdout).contains(&pid), "the shell ends with its tab");
 }
 
+/// The program has to have run for a minute, so right after the server has started this takes that long.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs e2e/sshd"]
+async fn programs_that_have_run_for_a_while() {
+    let l = lab();
+    let mut p = l.profile(2201, Some("id_ed25519"));
+    p.username = "keeper".into();
+    let h = l.host(p);
+    let s = l.purpose(&h, Purpose::Stats { every: Some(1) }, trust);
+    let find = |e: &[Event]| {
+        e.iter().rev().find_map(|e| match e {
+            Event::Stats { stats } => stats.programs.clone(),
+            _ => None,
+        })
+    };
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(80);
+    let found = loop {
+        let now = s.until("a reading", |e, _| find(e)).await;
+        if !now.is_empty() || std::time::Instant::now() > end {
+            break now;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    };
+    assert_eq!(found.iter().map(|p| p.command.as_str()).collect::<Vec<_>>(), ["python train.py infinity"], "only what someone may wait for");
+    assert!(found[0].secs >= 60 && found[0].pid > 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs e2e/sshd"]
+async fn who_can_get_in() {
+    use patchbay_core::session::access::Access;
+    let l = lab();
+    let mut p = l.profile(2201, Some("id_ed25519"));
+    p.username = "keeper".into();
+    let h = l.host(p);
+    let ask = async |remove: Option<&str>, restore: Option<&str>| -> std::result::Result<Access, patchbay_core::AppError> {
+        let s = l.purpose(&h, Purpose::Access { remove: remove.map(Into::into), restore: restore.map(Into::into) }, trust);
+        s.until("an answer", |e, _| {
+            e.iter().find_map(|e| match e {
+                Event::Access { access } => Some(Ok(access.clone())),
+                Event::Failed { error, .. } => Some(Err(error.clone())),
+                _ => None,
+            })
+        })
+        .await
+    };
+    let print = |name: &str| l.core.store.read(|db| db.keys.iter().find(|k| k.name == name).unwrap().fingerprint.clone().unwrap());
+    let has = |a: &Access, f: &str| a.keys.iter().any(|k| k.fingerprint == f);
+    let before = ask(None, None).await.unwrap();
+    assert_eq!(before.used.as_ref(), Some(&print("id_ed25519")));
+    let rsa = before.keys.iter().find(|k| k.fingerprint == print("team_rsa")).unwrap();
+    assert_eq!((rsa.algorithm.as_str(), rsa.bits, rsa.comment.as_str(), rsa.last_from.as_deref()), ("RSA", Some(3072), "team rsa", Some("10.0.0.4")));
+    let lab_key = before.keys.iter().find(|k| k.fingerprint == print("lab_ecdsa")).unwrap();
+    assert!(lab_key.last_used.is_none() && before.log_since.is_some(), "another user signed in with that one");
+    // Somebody else's key, with a limit on it.
+    let id = rpc::call(&l.core, "generate_key", json!({ "fileName": "someone", "kind": "ed25519", "comment": "gone@elsewhere", "name": "someone" })).await.unwrap();
+    let line = std::fs::read_to_string(l.core.paths.ssh_dir.join("someone.pub")).unwrap_or_else(|_| panic!("{id}"));
+    let line = format!("from=\"10.9.*\",no-pty {}", line.trim());
+    let added = ask(None, Some(&line)).await.unwrap();
+    let theirs = print("someone");
+    let k = added.keys.iter().find(|k| k.fingerprint == theirs).unwrap();
+    assert_eq!((k.limits.as_str(), k.comment.as_str(), k.line.as_str()), ("from=\"10.9.*\",no-pty", "gone@elsewhere", line.as_str()));
+    // It is remembered, for when nothing is connected.
+    assert_eq!(l.core.store.read(|db| db.access.clone()), std::slice::from_ref(&added));
+    let gone = ask(Some(&theirs), None).await.unwrap();
+    assert_eq!(gone.keys, before.keys, "nothing else has changed");
+    assert_eq!(ask(Some(&theirs), None).await.unwrap_err().code, Code::NotFound);
+    // Nobody locks themselves out.
+    let e = ask(Some(&print("id_ed25519")), None).await.unwrap_err();
+    assert!(e.message.contains("so it stays"), "{e:?}");
+    assert!(ask(None, Some("rm -rf /")).await.is_err() && ask(None, Some("-----BEGIN OPENSSH PRIVATE KEY-----")).await.is_err());
+    assert!(has(&ask(None, None).await.unwrap(), &print("id_ed25519")));
+    l.core.delete_host(&h.id).unwrap();
+    assert!(l.core.store.read(|db| db.access.is_empty()));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_backup_moves_to_another_computer() {
     let a = lab();
@@ -679,13 +761,17 @@ async fn a_backup_moves_to_another_computer() {
     a.core.save_host(inner.clone(), [(inner.profiles[0].id.clone(), secret("hunter2 hunter2"))].into()).unwrap();
     rpc::call(&a.core, "save_forward", json!({ "hostId": gate.id, "listenPort": 8080, "targetPort": 80 })).await.unwrap();
     rpc::call(&a.core, "save_command", json!({ "name": "", "command": "uptime" })).await.unwrap();
+    let sudo = [(gate.profiles[0].id.clone(), secret("root of all"))].into();
+    a.core.save_host_with(gate.clone(), Default::default(), sudo).unwrap();
+    let shop = SavedDatabase { host_id: gate.id.clone(), kind: DbKind::Postgres, username: "app".into(), database: "shop".into(), ..Default::default() };
+    let shop = a.core.save_database(shop, Some(secret("pg secret"))).unwrap();
     let file: PathBuf = a.core.paths.home.join("b.patchbay");
     *a.os.save_to.lock().unwrap() = Some(file.clone());
     a.os.yes.store(true, Ordering::Relaxed);
     assert!(a.core.make_backup(secret("short"), true).await.is_err());
     a.core.make_backup(secret("a long passphrase"), true).await.unwrap().unwrap();
     let bytes = std::fs::read(&file).unwrap();
-    for word in ["hunter2", "tester", "PRIVATE", "uptime"] {
+    for word in ["hunter2", "tester", "PRIVATE", "uptime", "root of all", "pg secret"] {
         assert!(!bytes.windows(word.len()).any(|w| w == word.as_bytes()), "{word} is readable");
     }
 
@@ -693,7 +779,7 @@ async fn a_backup_moves_to_another_computer() {
     let b = lab();
     assert!(b.core.restore_backup(&file, secret("a wrong passphrase")).await.is_err());
     let done = b.core.restore_backup(&file, secret("a long passphrase")).await.unwrap();
-    assert_eq!((done.hosts, done.kept, done.commands, done.passwords), (2, 0, 1, 1), "{done:?}");
+    assert_eq!((done.hosts, done.kept, done.commands, done.passwords), (2, 0, 1, 3), "{done:?}");
     assert_eq!(done.missing_keys, Vec::<String>::new());
     let db = b.core.store.read(|db| (db.hosts.clone(), db.forwards.len(), db.keys.len()));
     assert_eq!((db.1, db.2), (1, a.core.store.read(|db| db.keys.len())), "keys are matched, not doubled");
@@ -701,13 +787,19 @@ async fn a_backup_moves_to_another_computer() {
     assert_eq!(g.profiles[0].key_id, b.key("locked_ed25519"));
     let saved = b.core.secrets.get(&password_account(&inner.id, &inner.profiles[0].id)).unwrap();
     assert_eq!(saved.unwrap().as_str(), "hunter2 hunter2");
+    let at = |account: String| b.core.secrets.get(&account).unwrap().map(|s| s.to_string());
+    assert!(g.profiles[0].has_saved_sudo && at(sudo_account(&gate.id, &g.profiles[0].id)).as_deref() == Some("root of all"));
+    assert_eq!(b.core.store.read(|db| db.databases.clone()), std::slice::from_ref(&shop));
+    assert_eq!(at(database_account(&shop.id)).as_deref(), Some("pg secret"));
     // Twice changes nothing.
     let done = b.core.restore_backup(&file, secret("a long passphrase")).await.unwrap();
     assert_eq!((done.hosts, done.kept, done.commands), (0, 2, 0));
+    assert_eq!(b.core.store.read(|db| db.databases.len()), 1);
     // Without the passwords, there are none in it.
     a.core.make_backup(secret("a long passphrase"), false).await.unwrap();
     let c = lab();
     let done = c.core.restore_backup(&file, secret("a long passphrase")).await.unwrap();
-    assert!(done.passwords == 0 && c.core.store.read(|db| !db.hosts.iter().any(|h| h.profiles[0].has_saved_password)));
+    assert!(done.passwords == 0 && c.core.store.read(|db| !db.hosts.iter().any(|h| h.profiles[0].has_saved_password || h.profiles[0].has_saved_sudo)));
+    assert!(c.core.store.read(|db| db.databases.len() == 1 && !db.databases[0].has_saved_password));
     assert!(Path::new(&file).exists());
 }
