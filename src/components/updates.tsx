@@ -46,7 +46,7 @@ export async function lookToday() {
   if (r && r.version !== known) toast(`Patchbay ${r.version} is out.`, { action: { label: "Show", run: () => choose("settings", "updates") } });
 }
 
-/** Every hour, because a Mac that slept through the day would miss a daily one. */
+/** Every hour, because a computer that slept through the day would miss a daily one. */
 export function watchForUpdates() {
   void lookToday();
   setInterval(() => void lookToday(), HOUR);

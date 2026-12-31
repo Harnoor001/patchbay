@@ -252,11 +252,12 @@ pub async fn give(conn: &Connection, line: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
-    use std::process::{Command, Stdio};
+    #[cfg(unix)]
+    use std::{io::Write, process::{Command, Stdio}};
 
     const ED: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ";
 
+    #[cfg(unix)]
     fn run(home: &std::path::Path, script: &str, input: &str) -> (Option<i32>, String) {
         let mut c = Command::new("/bin/sh").args(["-c", script]).env("HOME", home).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         c.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
@@ -311,6 +312,8 @@ mod tests {
         assert!(parse("M closed\n", "M", now).is_err());
     }
 
+    // What runs on the server is tried in this computer's own shell, which Windows does not have.
+    #[cfg(unix)]
     #[test]
     fn scripts_change_only_what_they_should() {
         for s in [LIST, TAKE, GIVE] {

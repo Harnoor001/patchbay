@@ -12,6 +12,7 @@ use patchbay_core::model::*;
 use patchbay_core::secrets::{password_account, secret_for_tests as secret, user_account};
 use patchbay_core::session::Event;
 use patchbay_core::session::files::{Kind, OnConflict, State, Transfer};
+use patchbay_core::session::here::{native, shown};
 use patchbay_core::session::prompt::{Answer, Question};
 use patchbay_core::{Code, rpc};
 use serde_json::json;
@@ -90,13 +91,13 @@ async fn from_one_server_to_another_and_back_here() {
     let docs = l.core.paths.home.join("Documents");
     std::fs::create_dir_all(docs.join("site")).unwrap();
     std::fs::write(docs.join("site/empty"), "mine").unwrap();
-    let docs = docs.canonicalize().unwrap().display().to_string();
+    let docs = shown(&docs.canonicalize().unwrap()).unwrap();
     let r = rpc::call(&l.core, "files_copy", copy(&b, &mac, &[format!("{to}/site")], &docs, "keepBoth")).await.unwrap();
     let t = transfer(&mac, r["transfer"].as_str().unwrap()).await;
     assert_eq!((t.state, t.upload, t.to.as_str(), t.dir.as_str()), (State::Done, false, "", docs.as_str()), "{t:?}");
-    assert_eq!(std::fs::read(format!("{docs}/site (2)/css/a.css")).unwrap(), b"theirs\n");
-    assert_eq!(std::fs::read(format!("{docs}/site/empty")).unwrap(), b"mine");
-    assert_eq!(l.core.session_files(&mac.id).unwrap().place(&t.id).unwrap().display().to_string(), format!("{docs}/site (2)"));
+    assert_eq!(std::fs::read(native(&format!("{docs}/site (2)/css/a.css")).unwrap()).unwrap(), b"theirs\n");
+    assert_eq!(std::fs::read(native(&format!("{docs}/site/empty")).unwrap()).unwrap(), b"mine");
+    assert_eq!(l.core.session_files(&mac.id).unwrap().place(&t.id).unwrap(), native(&format!("{docs}/site (2)")).unwrap());
 
     // Stopped halfway, and cut off halfway: neither leaves anything behind.
     run(&l, &one, &format!("truncate -s 3G {from}/huge")).await;
@@ -150,7 +151,7 @@ async fn this_computer_keeps_its_secrets() {
     let dir = scratch();
     run(&l, &h, &format!("mkdir {dir} && echo evil > {dir}/authorized_keys && echo evil > {dir}/.zshrc && echo ok > {dir}/notes.txt")).await;
     let home = l.core.paths.home.canonicalize().unwrap();
-    let at = |n: &str| home.join(n).display().to_string();
+    let at = |n: &str| shown(&home.join(n)).unwrap();
     let listing = rpc::call(&l.core, "files_list", json!({ "id": mac.id })).await.unwrap();
     assert_eq!(listing["path"], at("").trim_end_matches('/'));
     let send = async |path: String| rpc::call(&l.core, "files_copy", json!({ "id": mac.id, "to": s.id, "paths": [path], "dir": dir })).await;
@@ -169,7 +170,7 @@ async fn this_computer_keeps_its_secrets() {
     // From a private folder only after the system dialog, and even then without the keys.
     l.os.yes.store(false, Ordering::Relaxed);
     assert_eq!(send(at(".ssh")).await.unwrap_err().code, Code::Cancelled);
-    assert!(asked()[0].starts_with("Send files from ~/.ssh to box"));
+    assert!(asked()[0].starts_with(&format!("Send files from ~{}.ssh to box", std::path::MAIN_SEPARATOR)));
     l.os.yes.store(true, Ordering::Relaxed);
     let r = send(at(".ssh")).await.unwrap();
     assert!(transfer(&s, r["transfer"].as_str().unwrap()).await.note.unwrap().contains("private keys were left out"));
@@ -179,15 +180,19 @@ async fn this_computer_keeps_its_secrets() {
     // The same the other way: nothing gets into the settings of programs unseen.
     l.os.yes.store(false, Ordering::Relaxed);
     let get = async |name: &str, into: &str| rpc::call(&l.core, "files_copy", json!({ "id": s.id, "to": mac.id, "paths": [format!("{dir}/{name}")], "dir": into })).await;
-    std::fs::create_dir_all(home.join("Library/LaunchAgents")).unwrap();
-    std::fs::create_dir_all(home.join("Library/Mobile Documents")).unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(home.join(".ssh"), home.join("innocent")).unwrap();
-    for (name, into) in [("authorized_keys", ".ssh"), ("notes.txt", "Library/LaunchAgents"), (".zshrc", ""), ("authorized_keys", "innocent")] {
+    let (private, documents) = if cfg!(windows) { ("AppData/Roaming", "OneDrive/Documents") } else { ("Library/LaunchAgents", "Library/Mobile Documents") };
+    let more = if cfg!(windows) { ("notes.txt", "OneDrive/Documents/PowerShell") } else { ("authorized_keys", "innocent") };
+    for f in [private, documents, "OneDrive/Documents/PowerShell"] {
+        std::fs::create_dir_all(home.join(f)).unwrap();
+    }
+    for (name, into) in [("authorized_keys", ".ssh"), ("notes.txt", private), (".zshrc", ""), more] {
         assert_eq!(get(name, at(into).trim_end_matches('/')).await.unwrap_err().code, Code::Cancelled, "{name} into {into}");
         assert_eq!(asked().len(), 1);
     }
     assert!(!home.join(".ssh/authorized_keys").exists() && !home.join(".zshrc").exists());
-    for into in ["work", "Library/Mobile Documents"] {
+    for into in ["work", documents] {
         let r = get("notes.txt", &at(into)).await.unwrap();
         assert_eq!(transfer(&mac, r["transfer"].as_str().unwrap()).await.state, State::Done);
     }
@@ -224,6 +229,7 @@ async fn servers_without_sftp_work_too() {
         std::fs::write(mine.join("big.bin"), &big).unwrap();
         std::fs::write(mine.join("sub/empty"), "").unwrap();
         std::fs::write(mine.join("sub/it's; $(id) `x` é.sh"), "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
         std::fs::set_permissions(mine.join("sub/it's; $(id) `x` é.sh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let t = transfer(&s, &files.upload(std::slice::from_ref(&mine), dir.clone(), OnConflict::Ask).unwrap()).await;
         assert_eq!((t.state, t.files, t.done), (State::Done, 3, 5_000_013), "{user}: {t:?}");
@@ -235,7 +241,7 @@ async fn servers_without_sftp_work_too() {
         assert_eq!((get("link.bin").kind, get("link.bin").size), (Kind::File, 5_000_003), "{user}");
         let sub = files.list(Some(&format!("{dir}/for {user}/sub"))).await.unwrap();
         let script = sub.entries.iter().find(|e| e.name == "it's; $(id) `x` é.sh").unwrap();
-        assert_eq!((script.mode.as_str(), script.size, script.modified.is_some()), ("rwxr-xr-x", 10, !small), "{user}");
+        assert_eq!((script.mode.as_str() == "rwxr-xr-x", script.size, script.modified.is_some()), (cfg!(unix), 10, !small), "{user}");
 
         // Back here, to a server with SFTP, and from there again.
         let down = l.core.paths.home.join(format!("down {user}"));

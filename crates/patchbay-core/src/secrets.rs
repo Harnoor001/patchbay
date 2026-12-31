@@ -51,18 +51,30 @@ pub struct Keychain {
 
 impl Keychain {
     fn entry(&self, account: &str) -> Result<keyring::Entry> {
-        keyring::Entry::new(&self.service, account).map_err(|e| explain(&e))
+        #[cfg(not(windows))]
+        return keyring::Entry::new(&self.service, account).map_err(|e| explain(&e));
+        #[cfg(windows)]
+        {
+            if keyring::Entry::store_status().is_err() {
+                return Err(explain(&keyring::Error::NoDefaultStore));
+            }
+            // By default, a work account's saved credentials follow it to other computers.
+            let here_only = HashMap::from([("persistence", "Local")]);
+            let inner = keyring_core::Entry::new_with_modifiers(&self.service, account, &here_only).map_err(|e| explain(&e))?;
+            Ok(keyring::Entry { inner })
+        }
     }
 }
 
 fn explain(e: &keyring::Error) -> AppError {
     // The error type can carry the raw secret in one variant, so its text is never forwarded.
     let why = match e {
-        keyring::Error::NoStorageAccess(_) => "access was denied or the keychain is locked",
-        keyring::Error::NoDefaultStore => "no keychain is available on this computer",
-        _ => "the keychain refused the request",
+        keyring::Error::NoStorageAccess(_) => "access was denied, or it is locked",
+        keyring::Error::NoDefaultStore => "it is not available on this computer",
+        _ => "it refused the request",
     };
-    AppError::new(Code::SecretStore, format!("Could not use the system keychain: {why}."))
+    let store = if cfg!(windows) { "Windows Credential Manager" } else { "the system keychain" };
+    AppError::new(Code::SecretStore, format!("Could not use {store}: {why}."))
         .hint("You can still connect by typing the password each time.")
 }
 

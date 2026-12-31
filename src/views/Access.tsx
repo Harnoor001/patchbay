@@ -7,6 +7,7 @@ import { Button, Check, cx } from "../components/ui";
 import { accessKey, callIt, check, inOrder, mine, removeKey, reportOf, seenOn } from "../lib/access";
 import { ago, date, list, plural } from "../lib/format";
 import { address, byUse, defaultProfile, speaksSsh } from "../lib/hosts";
+import { COMPUTER } from "../lib/platform";
 import { type Task, choose, liveHosts, set, useStore } from "../lib/store";
 import { stop } from "../lib/tasks";
 import type { Access as Report, Holder, Host } from "../lib/types";
@@ -139,7 +140,7 @@ function Row({ k, h, r, busy, found }: { k: Holder; h: Host; r: Report; busy: bo
       title: `Remove ${name} from ${h.name}?`,
       body: (
         <>
-          <p>{k.authority ? "The certificates it has signed will no longer open" : own ? "This key will no longer open" : "Whoever has this key can no longer sign in as"} {defaultProfile(h).username}. Sessions that are already open stay open.{own && " Its files stay on your Mac."}</p>
+          <p>{k.authority ? "The certificates it has signed will no longer open" : own ? "This key will no longer open" : "Whoever has this key can no longer sign in as"} {defaultProfile(h).username}. Sessions that are already open stay open.{own && ` Its files stay on your ${COMPUTER}.`}</p>
           <p><code>{k.fingerprint}</code></p>
           {elsewhere.length > 0 && <Everywhere names={elsewhere.map((x) => x.name)} onChange={(on) => { everywhere = on; }} />}
         </>

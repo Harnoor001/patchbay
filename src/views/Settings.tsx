@@ -7,6 +7,7 @@ import { Button, Check, Dialog, Field, IconButton, SecretInput, Segmented } from
 import { duration, list, plural } from "../lib/format";
 import { SIZES, nextSize } from "../lib/sizes";
 import { asError, ipc } from "../lib/ipc";
+import { COMPUTER, SYSTEM, SYSTEM_SETTINGS, VAULT, baseName, isWindows } from "../lib/platform";
 import { attempt, choose, refresh, saveSettings, toast, useStore } from "../lib/store";
 import { type Allowed, allowed, permit } from "../lib/tell";
 import type { TerminalSettings } from "../lib/types";
@@ -15,7 +16,7 @@ import { terminalTheme } from "../terminal/sessions";
 import { Authorities } from "./Authorities";
 import { restoreKey } from "./Keys";
 
-const FONTS = ["", "SF Mono", "Menlo", "Monaco", "JetBrains Mono", "Fira Code", "MesloLGS NF"];
+const FONTS = ["", ...(isWindows ? ["Cascadia Mono", "Cascadia Code", "Consolas"] : ["SF Mono", "Menlo", "Monaco"]), "JetBrains Mono", "Fira Code", "MesloLGS NF"];
 
 /** Every settings page has a name in the list and its controls beside it. */
 export function Settings() {
@@ -71,7 +72,7 @@ function Notifications() {
   useEffect(() => {
     const look = () => void allowed().then(setState);
     look();
-    // The user may come back from System Settings.
+    // The user may come back from the settings of the system.
     addEventListener("focus", look);
     return () => removeEventListener("focus", look);
   }, []);
@@ -87,9 +88,9 @@ function Notifications() {
       {state === "ask" && <div className="row"><Button tone="primary" onClick={() => void permit().then(() => allowed().then(setState))}>Allow notifications</Button><span className="muted">macOS asks you once.</span></div>}
       {state === "off" && (
         <div className="failure">
-          <h3>macOS does not let Patchbay show notifications</h3>
+          <h3>{SYSTEM} does not let Patchbay show notifications</h3>
           <p>Until you allow them, you see everything here in the window only.</p>
-          <div className="row"><Button small tone="primary" onClick={() => void attempt(ipc.call("open_notification_settings"))}>Open System Settings</Button></div>
+          <div className="row"><Button small tone="primary" onClick={() => void attempt(ipc.call("open_notification_settings"))}>Open {SYSTEM_SETTINGS}</Button></div>
         </div>
       )}
       {state === "on" && <div className="row"><Button onClick={() => void attempt(ipc.call("notify", { title: "This is how it looks", body: "Patchbay tells you when something is done.", about: "" }))}>Show me one</Button></div>}
@@ -121,7 +122,7 @@ function TerminalPage() {
   const [custom, setCustom] = useState(!FONTS.includes(t.fontFamily));
   return (
     <>
-      <pre className="sample" style={{ background: colours.background, color: colours.foreground, fontFamily: `${t.fontFamily ? `"${t.fontFamily}", ` : ""}"Commit Mono", Menlo, monospace`, fontSize: t.fontSize, lineHeight: t.lineHeight }}>
+      <pre className="sample" style={{ background: colours.background, color: colours.foreground, fontFamily: `${t.fontFamily ? `"${t.fontFamily}", ` : ""}"Commit Mono", Menlo, "Cascadia Mono", Consolas, monospace`, fontSize: t.fontSize, lineHeight: t.lineHeight }}>
           <span style={{ color: colours.green }}>researcher@dgx</span>:<span style={{ color: colours.blue }}>~/runs</span>$ nvidia-smi -L{"\n"}
           GPU 0: <span style={{ color: colours.yellow }}>H100</span> <span style={{ color: colours.brightBlack }}># 0O 1lI |{"{}"}[]</span>{"\n"}
           <span style={{ color: colours.red }}>error</span> <span style={{ color: colours.magenta }}>warning</span> <span style={{ color: colours.cyan }}>note</span>
@@ -146,7 +147,7 @@ function TerminalPage() {
         <div className="checks">
           <Check checked={t.cursorBlink} onChange={(cursorBlink) => edit({ cursorBlink })}>Blink the cursor</Check>
           <Check checked={t.copyOnSelect} onChange={(copyOnSelect) => edit({ copyOnSelect })}>Copy text as soon as it is selected</Check>
-          <Check checked={t.optionAsMeta} onChange={(optionAsMeta) => edit({ optionAsMeta })}>Use Option as the Meta key</Check>
+          {!isWindows && <Check checked={t.optionAsMeta} onChange={(optionAsMeta) => edit({ optionAsMeta })}>Use Option as the Meta key</Check>}
           <Check checked={s.autoReconnect} onChange={(autoReconnect) => saveSettings((x) => ({ ...x, autoReconnect }))}>Reconnect by itself when the network drops</Check>
           <Check checked={s.restoreTabs} onChange={(restoreTabs) => saveSettings((x) => ({ ...x, restoreTabs }))}>Bring back my tabs when Patchbay opens</Check>
           <Check checked={s.confirmClose} onChange={(confirmClose) => saveSettings((x) => ({ ...x, confirmClose }))}>Ask before closing a connected session</Check>
@@ -172,7 +173,7 @@ function Removed() {
 const Privacy = () => (
   <ul className="plain">
           <li>Private keys stay in their files and are only read to sign in. Uploads leave them out.</li>
-          <li>Passwords and passphrases you choose to save go to Keychain, never to Patchbay&rsquo;s own files.</li>
+          <li>Passwords and passphrases you choose to save go to {VAULT}, never to Patchbay&rsquo;s own files.</li>
           <li>Trusted servers are kept in ~/.ssh/known_hosts, shared with ssh.</li>
           <li>Patchbay connects only to the servers you ask it to, and to GitHub if you let it look for new versions. It has no account, sync or analytics.</li>
         </ul>
@@ -220,19 +221,19 @@ function Protection() {
       <div className="checks">
         {canTouchId && (
           <Check checked={s.touchId} disabled={busy} onChange={(on) => void change("set_touch_id", on)}>
-            Ask for Touch ID before using a saved password or passphrase
-            <small>Once every five minutes. Without a sensor, your Mac asks for your login password.</small>
+            Ask for {isWindows ? "Windows Hello" : "Touch ID"} before using a saved password or passphrase
+            <small>{isWindows ? "Once every five minutes. That is your face, your fingerprint or your PIN." : "Once every five minutes. Without a sensor, your Mac asks for your login password."}</small>
           </Check>
         )}
         <Check checked={s.offerPasswords} onChange={(offerPasswords) => saveSettings((x) => ({ ...x, offerPasswords }))}>
           Offer the saved password when sudo asks for it
           <small>A button appears beside the prompt. Nothing is entered until you press it.</small>
         </Check>
-        <Check checked={s.localTerminal} disabled={busy} onChange={(on) => void change("set_local_terminal", on)}>Allow terminals on this Mac</Check>
+        <Check checked={s.localTerminal} disabled={busy} onChange={(on) => void change("set_local_terminal", on)}>Allow terminals on this {COMPUTER}</Check>
       </div>
       {approvedPrograms.length > 0 && (
         <>
-          <p className="muted">Proxy commands you have allowed to run on this Mac:</p>
+          <p className="muted">Proxy commands you have allowed to run on this {COMPUTER}:</p>
           <ul className="pick-list approved">
             {approvedPrograms.map((p) => (
               <li key={p} className="pick-row"><code className="grow">{p}</code><IconButton icon="close" size={14} label={`Ask again before running ${p}`} onClick={() => void attempt(ipc.call("forget_program", { text: p })).then(() => refresh())} /></li>
@@ -254,7 +255,7 @@ function Backup() {
   };
   return (
     <>
-      <p className="muted">One encrypted file with your hosts, ports, commands and settings, to keep safe or move to another Mac. Private keys are never in it.</p>
+      <p className="muted">One encrypted file with your hosts, ports, commands and settings, to keep safe or move to another computer. Private keys are never in it.</p>
       <div className="row">
         <Button icon="download" onClick={() => setOpen("make")}>Make a backup</Button>
         <Button icon="import" onClick={() => void pick()}>Restore from a backup</Button>
@@ -275,7 +276,7 @@ function MakeBackup({ onClose }: { onClose: () => void }) {
     const r = await attempt(ipc.call<string | null>("make_backup", { passphrase: pass, withPasswords: passwords }));
     setBusy(false);
     if (!r.ok || !r.value) return;
-    toast(`Saved ${r.value.split("/").at(-1)}.`);
+    toast(`Saved ${baseName(r.value)}.`);
     onClose();
   };
   return (
@@ -283,7 +284,7 @@ function MakeBackup({ onClose }: { onClose: () => void }) {
       <form className="form" onSubmit={(e) => { e.preventDefault(); if (ready) void go(); }}>
         <Field label="Passphrase" hint={`At least ${SHORTEST} characters. Without it, nobody can open the backup, and that includes you.`} wide>{(id, d) => <SecretInput id={id} describedBy={d} value={pass} onChange={setPass} autoFocus />}</Field>
         <Field label="Repeat passphrase" error={again && pass !== again ? "The two passphrases differ." : null} wide>{(id, d) => <SecretInput id={id} describedBy={d} value={again} onChange={setAgain} />}</Field>
-        <div className="field-wide"><Check checked={passwords} onChange={setPasswords}>Include the passwords I saved in Keychain</Check></div>
+        <div className="field-wide"><Check checked={passwords} onChange={setPasswords}>Include the passwords I saved in {VAULT}</Check></div>
         <button type="submit" hidden />
       </form>
     </Dialog>
@@ -312,7 +313,7 @@ function Restore({ token, name, onClose }: { token: string; name: string; onClos
       <Dialog title="Backup restored" onClose={onClose} footer={<Button tone="primary" onClick={onClose}>Done</Button>}>
         <div className="prose">
           <p>{added.length ? `Added ${list(added)}.` : "There was nothing new in it."}{done.kept > 0 && ` ${plural(done.kept, "host")} you already had ${done.kept === 1 ? "was" : "were"} left alone.`}</p>
-          {done.missingKeys.length > 0 && <p>{done.missingKeys.length === 1 ? "This key is" : "These keys are"} not on this Mac, because a backup never holds keys: <strong>{list(done.missingKeys)}</strong>. Copy the files over yourself, or choose other keys for those hosts.</p>}
+          {done.missingKeys.length > 0 && <p>{done.missingKeys.length === 1 ? "This key is" : "These keys are"} not on this {COMPUTER}, because a backup never holds keys: <strong>{list(done.missingKeys)}</strong>. Copy the files over yourself, or choose other keys for those hosts.</p>}
         </div>
       </Dialog>
     );

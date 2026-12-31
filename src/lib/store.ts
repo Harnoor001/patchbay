@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { asError, ipc } from "./ipc";
 import type { Layout } from "./layout";
+import { tilde } from "./platform";
 import type { Watch } from "./watch";
 import type { AppError, ConfigStatus, ConnectionInfo, ForwardStatus, Host, ImportCandidate, Probe, Question, Release, Settings, Snapshot, Stage, Stats, Transfer, Via, Workspace } from "./types";
 
@@ -117,7 +118,7 @@ interface State {
   runs: Run[];
   /** What the user wants to be told about, by host. */
   watches: Record<string, Watch>;
-  /** Files being dragged: from one list to another, or from the Finder, which has no `from`. */
+  /** Files being dragged: from one list to another, or from the Finder or File Explorer, which has no `from`. */
   carrying: { from: string | null; names: string[]; x: number; y: number } | null;
   /** The list they would land in, and the folder in it if they are over one. */
   over: { tabId: string; folder: string | null } | null;
@@ -308,8 +309,7 @@ export function liveHosts(tabs: Tab[]): Record<string, "connected" | "connecting
 
 /** Shortens a path in the home folder to ~, as shells do. */
 export function tidy(path: string | null | undefined): string {
-  const home = get().snap?.sshDir.replace(/\/\.ssh$/, "");
-  return home && path?.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : (path ?? "");
+  return tilde(path ?? "", get().snap?.sshDir ?? "");
 }
 
 export const uid = () => crypto.randomUUID();

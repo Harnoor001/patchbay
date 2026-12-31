@@ -342,6 +342,8 @@ export interface FileEntry {
   mode: string;
   /** The name is not valid text, so it cannot be used from here. */
   odd: boolean;
+  /** Begins with a dot, or Windows hides it. */
+  hidden: boolean;
 }
 
 export interface Listing {

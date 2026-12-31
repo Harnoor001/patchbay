@@ -1,9 +1,10 @@
 // Tells the user about something they are not looking at.
 
 import { ipc } from "./ipc";
+import { SYSTEM, SYSTEM_SETTINGS } from "./platform";
 import { attempt, get, saveSettings, toast } from "./store";
 
-/** "ask" is before macOS has asked the user, and "none" where there are no notifications. */
+/** "ask" is before macOS has asked the user, which Windows never does, and "none" where there are no notifications. */
 export type Allowed = "on" | "off" | "ask" | "none";
 
 export const allowed = () => ipc.call<Allowed>("notifications").catch((): Allowed => "none");
@@ -17,14 +18,14 @@ export async function tell(title: string, body: string, about: string) {
   if (!shown) toast(title, { hint: body, action: { label: "Show", run: () => show(about) } });
 }
 
-/** Has macOS ask, because the user has just said that they want to be told. Explains what to do if it may not. */
+/** Has the system ask, because the user has just said that they want to be told. Explains what to do if it may not. */
 export async function permit(): Promise<boolean> {
   const now = await allowed();
   if (now === "on" || now === "none") return true;
   if (now === "ask" && (await ipc.call<boolean>("allow_notifications").catch(() => false))) return true;
-  toast("macOS does not let Patchbay show notifications.", {
+  toast(`${SYSTEM} does not let Patchbay show notifications.`, {
     hint: "You will see it here in the window only.",
-    action: { label: "Open System Settings", run: () => void attempt(ipc.call("open_notification_settings")) },
+    action: { label: `Open ${SYSTEM_SETTINGS}`, run: () => void attempt(ipc.call("open_notification_settings")) },
   });
   return false;
 }

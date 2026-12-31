@@ -24,11 +24,13 @@ use super::connect::Connection;
 pub use super::disk::Kind;
 use super::disk::{Disk, Meta, Reader, Writer, oops};
 use super::ftp::Ftp;
+use super::here;
 use super::scp::{self, Commands};
 use super::shell::End;
 use super::{Event, Sink};
 use crate::error::{AppError, Code, Result};
 use crate::model::new_id;
+use crate::validate::is_device;
 
 const PART: &str = ".patchbay-part";
 const CHUNK: usize = 256 * 1024;
@@ -55,6 +57,7 @@ pub struct Entry {
     pub mode: String,
     /// The name is not valid text, so it cannot be used from here.
     pub odd: bool,
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -139,7 +142,7 @@ pub struct Files {
     home: String,
     sink: Arc<dyn Sink>,
     running: Mutex<HashMap<String, CancellationToken>>,
-    /// Where finished copies went on this computer, so they can be shown in the Finder.
+    /// Where finished copies went on this computer, so they can be shown there.
     places: Mutex<HashMap<String, PathBuf>>,
 }
 
@@ -148,7 +151,7 @@ pub struct Files {
 /// Checks a path that came from the UI.
 pub fn full_path(p: &str) -> Result<&str> {
     if !p.starts_with('/') || p.contains('\0') || p.len() > 4096 {
-        return Err(AppError::invalid("That is not a full path. It has to start with a slash."));
+        return Err(AppError::invalid(if cfg!(windows) { r"That is not a full path. On a server it starts with a slash, and on this PC with a drive, such as C:\." } else { "That is not a full path. It has to start with a slash." }));
     }
     Ok(p)
 }
@@ -156,6 +159,15 @@ pub fn full_path(p: &str) -> Result<&str> {
 fn plain_name(n: &str) -> Result<&str> {
     if n.is_empty() || n == "." || n == ".." || n.contains(['/', '\0']) || n.len() > 255 {
         return Err(AppError::invalid("That name cannot be used for a file or folder."));
+    }
+    Ok(n)
+}
+
+/// The same for a name on this computer. Windows takes some of them for something else.
+fn name_for<'a>(disk: &Disk, n: &'a str) -> Result<&'a str> {
+    let n = plain_name(n)?;
+    if cfg!(windows) && disk.is_here() && local_name(n) != n {
+        return Err(AppError::invalid("Windows does not allow that name for a file or folder."));
     }
     Ok(n)
 }
@@ -174,8 +186,12 @@ pub(super) fn folder_of(path: &str) -> &str {
 
 /// A server's file name made safe to use on this computer.
 pub fn local_name(remote: &str) -> String {
-    let s: String = remote.chars().map(|c| if c.is_control() || matches!(c, '/' | '\\' | ':') { '_' } else { c }).collect();
-    let mut s = s.trim_end().to_string();
+    let s: String = remote.chars().map(|c| if c.is_control() || matches!(c, '/' | '\\' | ':') || cfg!(windows) && r#"<>"|?*"#.contains(c) { '_' } else { c }).collect();
+    // Windows drops dots and spaces from the end, so what is written would not be found again.
+    let mut s = s.trim_end_matches(|c: char| c.is_whitespace() || cfg!(windows) && c == '.').to_string();
+    if cfg!(windows) && is_device(&s) {
+        s.insert(0, '_');
+    }
     while s.len() > 200 {
         s.pop();
     }
@@ -204,10 +220,6 @@ async fn free_name(disk: &Disk, dir: &str, name: &str) -> Result<String> {
 
 fn mode_text(mode: u32) -> String {
     (0..9).rev().map(|b| if mode >> b & 1 == 1 { ['x', 'w', 'r'][b % 3] } else { '-' }).collect()
-}
-
-fn text(p: &Path) -> Result<String> {
-    p.to_str().map(str::to_owned).ok_or_else(|| AppError::invalid("One of those names cannot be sent to a server."))
 }
 
 // ---- progress --------------------------------------------------------------------------------
@@ -358,7 +370,7 @@ impl Order {
             } else if meta.kind == Kind::File {
                 if self.from.is_here() && !self.to.is_here() {
                     // Reads small text files only, so this costs little even for a large folder.
-                    if matches!(crate::keys::inspect_private(Path::new(&from)), Ok(Some(_))) {
+                    if here::native(&from).is_ok_and(|p| matches!(crate::keys::inspect_private(&p), Ok(Some(_)))) {
                         if depth == 0 {
                             return Err(AppError::new(Code::NotAllowed, format!("\u{201c}{}\u{201d} is a private key. Patchbay never sends private keys anywhere.", base(&to))));
                         }
@@ -525,11 +537,23 @@ async fn pour(from: &mut Reader, to: &mut Writer, moved: impl Fn(u64)) -> std::i
 
 /// A file on this computer that has no name, so that it is gone as soon as it is not used.
 fn scratch() -> std::io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
     let path = std::env::temp_dir().join(format!("patchbay-{}", new_id()));
-    let f = std::fs::OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&path)?;
-    std::fs::remove_file(&path)?;
-    Ok(f)
+    let mut how = std::fs::OpenOptions::new();
+    how.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut how, 0o600);
+        let f = how.open(&path)?;
+        std::fs::remove_file(&path)?;
+        Ok(f)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_TEMPORARY, FILE_FLAG_DELETE_ON_CLOSE};
+        // Nothing else can open it, and Windows removes it with the last handle, even after a crash.
+        how.share_mode(0).attributes(FILE_ATTRIBUTE_TEMPORARY).custom_flags(FILE_FLAG_DELETE_ON_CLOSE).open(&path)
+    }
 }
 
 fn taken(name: &str) -> AppError {
@@ -649,7 +673,7 @@ async fn serve(
 /// The files of this computer, until the session is closed.
 pub async fn run_here(home: &Path, place: &Mutex<Option<Arc<Files>>>, stop: &CancellationToken, sink: &Arc<dyn Sink>, ready: impl FnOnce()) -> Result<End> {
     let home = home.canonicalize().map_err(|e| AppError::io("open your home folder", &e))?;
-    let files = Files::new(Side::here(stop.child_token()), text(&home)?, sink.clone());
+    let files = Files::new(Side::here(stop.child_token()), here::shown(&home)?, sink.clone());
     *place.lock().unwrap() = Some(files.clone());
     ready();
     stop.cancelled().await;
@@ -682,13 +706,16 @@ impl Files {
         };
         let path = match path {
             None => self.home.clone(),
+            Some(p) if disk.is_here() => disk.real(full_path(&here::typed(p))?).await.map_err(|e| explain(oops("open that folder", &e)))?,
             Some(p) => disk.real(full_path(p)?).await.map_err(|e| explain(oops("open that folder", &e)))?,
         };
         let (found, cut) = disk.inside(&path, MAX_ENTRIES).await.map_err(|e| explain(oops(&format!("open {}", if path == "/" { "/" } else { base(&path) }), &e)))?;
+        let hidden = if disk.is_here() { here::hidden(&path) } else { HashSet::new() };
         let entries = found
             .into_iter()
             .map(|(name, m)| Entry {
                 odd: name.contains('\u{fffd}') || plain_name(&name).is_err(),
+                hidden: name.starts_with('.') || hidden.contains(&name),
                 name,
                 kind: m.kind,
                 link: m.link,
@@ -710,7 +737,7 @@ impl Files {
     }
 
     pub async fn make_folder(&self, dir: &str, name: &str) -> Result<()> {
-        let path = join(full_path(dir)?, plain_name(name.trim())?);
+        let path = join(full_path(dir)?, name_for(&self.side.disk, name.trim())?);
         if self.look(&path).await?.is_some() {
             return Err(taken(name.trim()));
         }
@@ -719,11 +746,11 @@ impl Files {
 
     pub async fn rename(&self, dir: &str, from: &str, to: &str) -> Result<()> {
         let dir = full_path(dir)?;
-        let (a, b) = (join(dir, plain_name(from)?), join(dir, plain_name(to.trim())?));
+        let (a, b) = (join(dir, plain_name(from)?), join(dir, name_for(&self.side.disk, to.trim())?));
         if a == b {
             return Ok(());
         }
-        // A disk on a Mac takes `a` and `A` for the same name, and that is no reason to refuse.
+        // A disk on a Mac or on Windows takes `a` and `A` for the same name, and that is no reason to refuse.
         let letters_only = self.side.is_here() && a.to_lowercase() == b.to_lowercase();
         if !letters_only && self.look(&b).await?.is_some() {
             return Err(taken(to.trim()));
@@ -732,11 +759,11 @@ impl Files {
     }
 
     /// Deletes files and whole folders. A link is deleted, not what it leads to. On this computer
-    /// things go to the Bin instead, which is not done here.
+    /// things go to the Bin or Recycle Bin instead, which is not done here.
     pub async fn delete(&self, paths: &[String]) -> Result<usize> {
         let disk = &self.side.disk;
         if disk.is_here() {
-            return Err(AppError::invalid("Files on this computer are moved to the Bin."));
+            return Err(AppError::invalid("Files on this computer are not deleted this way."));
         }
         let mut gone = 0;
         for p in paths {
@@ -848,7 +875,7 @@ impl Files {
             });
             let note = o.copy_all(plan, &progress).await?;
             if o.to.is_here() {
-                me.places.lock().unwrap().insert(id, shown.unwrap_or(dir).into());
+                me.places.lock().unwrap().extend(here::native(&shown.unwrap_or(dir)).ok().map(|p| (id, p)));
             }
             Ok(note)
         }))
@@ -861,11 +888,11 @@ impl Files {
 
     pub fn download(self: &Arc<Self>, paths: Vec<String>, into: &Path) -> Result<String> {
         std::fs::create_dir_all(into).map_err(|e| AppError::io("use that folder", &e))?;
-        self.copy(self.side.clone(), Side::here(CancellationToken::new()), paths, text(into)?, OnConflict::KeepBoth)
+        self.copy(self.side.clone(), Side::here(CancellationToken::new()), paths, here::shown(into)?, OnConflict::KeepBoth)
     }
 
     pub fn upload(self: &Arc<Self>, paths: &[PathBuf], dir: String, how: OnConflict) -> Result<String> {
-        let paths = paths.iter().map(|p| text(p)).collect::<Result<_>>()?;
+        let paths = paths.iter().map(|p| here::shown(p)).collect::<Result<_>>()?;
         self.copy(Side::here(CancellationToken::new()), self.side.clone(), paths, dir, how)
     }
 
@@ -891,7 +918,7 @@ impl Files {
         let doing = format!("open {name}");
         let bad = |e: std::io::Error| oops(&doing, &e);
         let meta = self.look(path).await?.filter(|m| m.kind == Kind::File).ok_or_else(|| AppError::invalid("Only ordinary files can be edited."))?;
-        let instead = if self.side.is_here() { "Open it from the Finder instead." } else { "Download it instead." };
+        let instead = if self.side.is_here() { if cfg!(windows) { "Open it from File Explorer instead." } else { "Open it from the Finder instead." } } else { "Download it instead." };
         if meta.size > MAX_EDIT {
             return Err(AppError::invalid("That file is too large to edit this way.").hint(instead));
         }
@@ -906,44 +933,44 @@ impl Files {
             return Err(AppError::invalid(format!("\u{201c}{name}\u{201d} is not a text file.")).hint(instead));
         }
         if self.side.is_here() {
-            return Ok(path.into());
+            return here::native(path).map_err(bad);
         }
         let dir = dir.join(new_id());
         crate::files::create_private_dir(&dir).map_err(|e| AppError::io(&doing, &e))?;
         let local = dir.join(local_name(&name));
         crate::files::write_new(&local, &bytes, 0o600).map_err(|e| AppError::io(&doing, &e))?;
-        tokio::spawn(self.clone().watch(path.to_string(), local.clone(), Some((meta.modified, meta.size))));
+        let first = stamp(&local);
+        tokio::spawn(self.clone().watch(path.to_string(), local.clone(), first, Some((meta.modified, meta.size))));
         Ok(local)
     }
 
-    async fn watch(self: Arc<Self>, remote: String, local: PathBuf, mut theirs: Option<(Option<u32>, u64)>) {
-        let stamp = || std::fs::metadata(&local).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
-        let mut last = stamp();
+    async fn watch(self: Arc<Self>, remote: String, local: PathBuf, mut last: Stamp, mut theirs: Option<(Option<u32>, u64)>) {
         loop {
             tokio::select! {
                 () = tokio::time::sleep(Duration::from_millis(700)) => {}
                 () = self.side.stop.cancelled() => break,
             }
-            let now = stamp();
+            let now = stamp(&local);
             // Editors may write in steps or swap the file, so wait until it holds still.
             if now.is_none() || now == last {
                 continue;
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
-            if stamp() != now {
+            if stamp(&local) != now {
                 continue;
             }
             last = now;
             let their = async || self.look_again(&remote).await.map(|m| (m.modified, m.size));
             let changed = their().await != theirs;
             let order = Order::new(Side::here(CancellationToken::new()), self.side.clone(), OnConflict::Replace);
-            let (o, from, to, name) = (order.clone(), local.display().to_string(), remote.clone(), base(&remote).to_string());
+            let (o, from, to, name) = (order.clone(), here::shown(&local), remote.clone(), base(&remote).to_string());
             let (tx, rx) = tokio::sync::oneshot::channel();
             self.start(&order, name.clone(), folder_of(&remote).to_string(), move |progress, _| async move {
                 if changed {
                     return Err(AppError::new(Code::Conflict, format!("\u{201c}{name}\u{201d} changed on the server after you opened it, so your version was not saved over it.")));
                 }
                 let mut plan = Plan::default();
+                let from = from?;
                 let meta = o.from.disk.look(&from).await.ok().flatten().ok_or_else(|| AppError::not_found("edited file"))?;
                 o.plan_one(from, to, meta, &mut plan).await?;
                 // The time on the server is what tells a later change apart.
@@ -958,6 +985,14 @@ impl Files {
         }
         // The copy stays: the editor may still be open, with changes that never got out.
     }
+}
+
+/// What tells that the copy of a file was saved again.
+type Stamp = Option<(std::time::SystemTime, u64)>;
+
+fn stamp(local: &Path) -> Stamp {
+    let m = std::fs::metadata(local).ok()?;
+    Some((m.modified().ok()?, m.len()))
 }
 
 /// Clears away copies made for editing more than a week ago.
@@ -992,6 +1027,9 @@ mod tests {
             assert_eq!(Path::new("/x").join(local_name(from)).parent(), Some(Path::new("/x")));
         }
         assert!(local_name(&"é".repeat(300)).len() <= 200);
+        for (from, to) in [("a?.txt", "a_.txt"), ("ends.. ", "ends"), ("NUL.txt", "_NUL.txt"), ("com1", "_com1"), ("..", "file"), ("console", "console")] {
+            assert_eq!(local_name(from) == to, cfg!(windows) || from == to || from == "..", "{from}");
+        }
         for bad in ["", ".", "..", "a/b", "a\0"] {
             assert!(plain_name(bad).is_err());
         }
@@ -1014,7 +1052,7 @@ mod tests {
     async fn every_answer_to_a_name_that_is_taken() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path().canonicalize().unwrap();
-        let at = |n: &str| root.join(n).display().to_string();
+        let at = |n: &str| here::shown(&root.join(n)).unwrap();
         let sink = Arc::new(Quiet(Mutex::default()));
         let files = Files::new(Side::here(CancellationToken::new()), at(""), sink.clone());
         let put = |n: &str, s: &str| {

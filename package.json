@@ -10,6 +10,7 @@
     "tauri": "tauri",
     "app": "tauri dev",
     "app:build": "tauri build",
+    "release:windows": "node scripts/licences.mjs && tauri build --config src-tauri/licences.conf.json",
     "check": "tsc --noEmit",
     "test": "vitest run",
     "test:ui": "node e2e/ui.mjs",

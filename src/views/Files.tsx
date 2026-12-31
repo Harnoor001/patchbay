@@ -7,6 +7,7 @@ import { duration, list as sentence, plural, stamp } from "../lib/format";
 import { isSsh } from "../lib/hosts";
 import { asError, ipc } from "../lib/ipc";
 import { panes } from "../lib/layout";
+import { BIN, COMPUTER, REVEAL, isMac, isWindows, keyHint, pathHere } from "../lib/platform";
 import { type Tab, attempt, get, set, toast, useStore } from "../lib/store";
 import { quote, size } from "../lib/text";
 import type { AppError, FileEntry, Listing, Transfer } from "../lib/types";
@@ -20,7 +21,7 @@ const NONE: Transfer[] = [];
 
 const note = (id: string, change: Partial<Tab>) => set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, ...change } : t)) }));
 
-/** The files of a server, or of this Mac. */
+/** The files of a server, or of this computer. */
 export function Files({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean }) {
   const [at, setAt] = useState<Listing | null>(null);
   const [error, setError] = useState<AppError | null>(null);
@@ -95,7 +96,7 @@ export function Files({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean 
     if (arrived && where.current) void load(where.current);
   }, [arrived, load]);
 
-  // Other programs change this Mac's folders all the time.
+  // Other programs change this computer's folders all the time.
   useEffect(() => {
     if (!here || !on || !connected) return;
     const look = () => where.current && void load(where.current);
@@ -140,16 +141,18 @@ export function Files({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean 
       modified: (a: FileEntry, b: FileEntry) => (a.modified ?? 0) - (b.modified ?? 0),
     }[sort.by];
     return (at?.entries ?? [])
-      .filter((e) => (hidden || !e.name.startsWith(".")) && e.name.toLowerCase().includes(words))
+      .filter((e) => (hidden || !e.hidden) && e.name.toLowerCase().includes(words))
       .sort((a, b) => Number(b.kind === "folder") - Number(a.kind === "folder") || (sort.down ? -1 : 1) * by(a, b) || a.name.localeCompare(b.name));
   }, [at, hidden, filter, sort]);
-  const concealed = (at?.entries.length ?? 0) - (at?.entries.filter((e) => !e.name.startsWith(".")).length ?? 0);
+  const concealed = at?.entries.filter((e) => e.hidden).length ?? 0;
 
   const terminal = useStore((s) => {
     const g = s.groups.find((x) => x.id === tab.group);
     return g && panes(g.layout).map((id) => s.tabs.find((t) => t.id === id)).find((t) => t && isTerminal(t) && t.hostId === tab.hostId && t.state === "connected");
   });
 
+  /** A path as the user knows it. */
+  const known = (p: string) => (here ? pathHere(p) : p);
   const paths = () => shown.filter((e) => picked.has(e.name) && !e.odd).map((e) => within(path!, e.name));
   const pick = (name: string, how: { add?: boolean; range?: boolean } = {}) => {
     const names = shown.map((e) => e.name);
@@ -171,7 +174,7 @@ export function Files({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean 
     if (e.odd) return toast("The name of this one is not valid text, so it cannot be opened from here.", { tone: "error" });
     const full = within(path!, e.name);
     if (e.kind === "folder") return void load(full);
-    // Text opens in an editor. Whatever else is on this Mac is one more click away in the Finder.
+    // Text opens in an editor. Whatever else is on this computer is one more click away.
     if (here) return void ipc.call("files_edit", { id: l.live, path: full }).catch(() => reveal(full));
     void attempt(ipc.call("files_edit", { id: l.live, path: full })).then((r) => r.ok && toast(`Opened ${e.name}. Each time you save it, it goes back to the server.`));
   };
@@ -190,13 +193,13 @@ export function Files({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean 
       // They can be brought back, so there is nothing to ask.
       return void attempt(ipc.call("files_delete", { id: l.live, paths: p })).then((r) => {
         if (!r.ok) return;
-        toast(names.length === 1 ? `Moved ${names[0]} to the Bin.` : `Moved ${names.length} items to the Bin.`);
+        toast(names.length === 1 ? `Moved ${names[0]} to the ${BIN}.` : `Moved ${names.length} items to the ${BIN}.`);
         void load(path);
       });
     }
     ask({
       title: names.length === 1 ? `Delete ${names[0]}?` : `Delete ${names.length} items?`,
-      body: <p>{names.length > 1 && names.length < 6 && `${sentence(names)}. `}They are deleted from the server at once. There is no Bin to bring them back from.</p>,
+      body: <p>{names.length > 1 && names.length < 6 && `${sentence(names)}. `}They are deleted from the server at once. There is no {BIN} to bring them back from.</p>,
       action: "Delete",
       danger: true,
       run: async () => {
@@ -218,26 +221,26 @@ export function Files({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean 
     if (!picked.size) return newItems;
     return [
       ...(one ? [{ label: one.kind === "folder" ? "Open" : "Edit", icon: one.kind === "folder" ? "folder" : "edit", disabled: one.odd || one.kind === "other", run: () => open(one) } as MenuItem] : []),
-      ...(target ? [{ label: `Copy to ${target.name}`, icon: "copy", note: side ? (side === "left" ? "\u2318\u2192" : "\u2318\u2190") : undefined, run: () => send() } as MenuItem] : []),
+      ...(target ? [{ label: `Copy to ${target.name}`, icon: "copy", note: side ? keyHint(side === "left" ? "copy-right" : "copy-left") : undefined, run: () => send() } as MenuItem] : []),
       ...(here
-        ? [{ label: "Show in Finder", icon: "external", disabled: picked.size !== 1, run: () => reveal(paths()[0]) } as MenuItem]
+        ? [{ label: REVEAL, icon: "external", disabled: picked.size !== 1, run: () => reveal(paths()[0]) } as MenuItem]
         : [{ label: "Download", icon: "download", run: () => void download(false) }, { label: "Download to\u2026", run: () => void download(true) }] as MenuItem[]),
       "line",
       ...(one ? [{ label: "Rename\u2026", disabled: one.odd, run: () => setNaming(one.name) } as MenuItem] : []),
-      { label: picked.size > 1 ? "Copy paths" : "Copy path", run: () => void attempt(ipc.call("copy_text", { text: paths().join("\n") })) },
+      { label: picked.size > 1 ? "Copy paths" : "Copy path", run: () => void attempt(ipc.call("copy_text", { text: paths().map(known).join("\n") })) },
       ...(terminal && one?.kind === "folder" ? [{ label: "Go there in the terminal", icon: "terminal", run: () => { showTab(terminal.id); session(terminal.id).insert(`cd ${quote(within(path!, one.name))}`); } } as MenuItem] : []),
       "line",
-      { label: here ? "Move to the Bin" : "Delete\u2026", icon: "trash", danger: !here, run: remove },
+      { label: here ? `Move to the ${BIN}` : "Delete\u2026", icon: "trash", danger: !here, run: remove },
     ];
   };
-  const home = path && here ? get().snap?.sshDir.replace(/\/\.ssh$/, "") : undefined;
+  const home = path && here ? get().snap?.sshDir.replace(/[\\/]\.ssh$/, "") : undefined;
   const newItems: MenuItem[] = [
     { label: "New folder", icon: "folderPlus", run: () => setNaming("") },
     ...(here
-      ? ["line", { heading: "Go to" }, ...["Desktop", "Documents", "Downloads"].map((f): MenuItem => ({ label: f, icon: "folder", run: () => void load(`${home}/${f}`) })),
+      ? ["line", { heading: "Go to" }, ...["Desktop", "Documents", "Downloads"].map((f): MenuItem => ({ label: f, icon: "folder", run: () => void load(isWindows ? f : `${home}/${f}`) })),
           { label: "Another folder\u2026", run: () => void attempt(ipc.call<string | null>("files_choose_folder")).then((r) => void (r.ok && r.value && load(r.value))) }] as MenuItem[]
       : ["line", { label: "Upload files\u2026", icon: "upload", run: () => void upload(tab, path!) }, { label: "Upload folders\u2026", icon: "folder", run: () => void upload(tab, path!, { folders: true }) }, "line",
-          ...(side ? [] : [{ label: "Show beside this Mac", icon: "laptop", run: () => openFiles(tab.hostId, { profileId: tab.profileId, path }) }]),
+          ...(side ? [] : [{ label: `Show beside this ${COMPUTER}`, icon: "laptop", run: () => openFiles(tab.hostId, { profileId: tab.profileId, path }) }]),
           ...(tab.pane.kind === "files" && tab.pane.as ? [{ label: "See as yourself again", icon: "hosts", run: () => seeAs(tab.id, null) }] : []),
           // Becoming another user takes a shell.
           ...(isSsh(profileOf(tab)) ? [{ label: "See as another user\u2026", icon: "key", run: () => set({ switching: tab.id }) }] : [])] as MenuItem[]),
@@ -254,20 +257,22 @@ export function Files({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean 
       document.getElementById(`${tab.id}-${name}`)?.scrollIntoView({ block: "nearest" });
     };
     const one = shown[i];
-    if (e.key === "ArrowUp" && e.metaKey) up();
-    else if (e.key === "ArrowDown" && e.metaKey) one && open(one);
-    else if (e.metaKey && side && e.key === (side === "left" ? "ArrowRight" : "ArrowLeft")) send();
+    // As in the Finder, or in File Explorer.
+    const held = isMac ? e.metaKey : e.ctrlKey;
+    if (e.key === "ArrowUp" && (isMac ? e.metaKey : e.altKey)) up();
+    else if (e.key === "ArrowDown" && isMac && e.metaKey) one && open(one);
+    else if (held && side && e.key === (side === "left" ? "ArrowRight" : "ArrowLeft")) send();
     else if (e.key === "ArrowDown") go(i + 1);
     else if (e.key === "ArrowUp") go(i < 0 ? names.length - 1 : i - 1);
     else if (e.key === "Home") go(0);
     else if (e.key === "End") go(names.length - 1);
     else if (e.key === "Enter") one && open(one);
     else if (e.key === "F2") one && !one.odd && setNaming(one.name);
-    else if (e.key === "Backspace" && e.metaKey) remove();
+    else if (e.key === "Backspace" && isMac && e.metaKey) remove();
     else if (e.key === "Backspace") up();
     else if (e.key === "Delete") remove();
     else if (e.key === "Escape") setPicked(new Set());
-    else if (e.key === "a" && e.metaKey) setPicked(new Set(names));
+    else if (e.key === "a" && held) setPicked(new Set(names));
     else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && e.key !== " ") {
       const after = [...names.slice(i + 1), ...names.slice(0, i + 1)];
       const hit = after.find((n) => n.toLowerCase().startsWith(e.key.toLowerCase()));
@@ -292,8 +297,8 @@ export function Files({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean 
           <input
             className="input mono"
             autoFocus
-            aria-label={here ? "Folder on this Mac" : "Folder on the server"}
-            defaultValue={path}
+            aria-label={here ? `Folder on this ${COMPUTER}` : "Folder on the server"}
+            defaultValue={path === "/" ? path : known(path ?? "")}
             spellCheck={false}
             onFocus={(e) => e.target.select()}
             onBlur={() => setTyping(false)}
@@ -307,7 +312,7 @@ export function Files({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean 
           />
         ) : (
           <nav className="crumbs" aria-label="Folder">
-            {path && <button type="button" disabled={!connected} title={path === "/" ? "Type a path" : undefined} onClick={() => (path === "/" ? setTyping(true) : void load("/"))}>/</button>}
+            {path && <button type="button" className={cx(here && isWindows && "crumb-pc")} disabled={!connected} title={path === "/" ? "Type a path" : undefined} onClick={() => (path === "/" ? setTyping(true) : void load("/"))}>{here && isWindows ? "This PC" : "/"}</button>}
             {crumbs.map((c, i) => {
               // In a deep folder, the ones above the last three share one step.
               const above = crumbs.length - 4;
@@ -316,7 +321,7 @@ export function Files({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean 
               const to = `/${crumbs.slice(0, i + 1).join("/")}`;
               const folded = above > 0 && i === above;
               return (
-                <button key={to} type="button" disabled={!connected} title={last ? "Type a path" : folded ? to : undefined} aria-label={folded ? `Up to ${c}` : undefined} onClick={() => (last ? setTyping(true) : void load(to))}>
+                <button key={to} type="button" disabled={!connected} title={last ? "Type a path" : folded ? known(to) : undefined} aria-label={folded ? `Up to ${c}` : undefined} onClick={() => (last ? setTyping(true) : void load(to))}>
                   {folded ? "\u2026" : c}
                 </button>
               );
@@ -359,7 +364,7 @@ export function Files({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean 
         className="files-list"
         role="listbox"
         aria-multiselectable
-        aria-label={path ? `Files in ${path}` : "Files"}
+        aria-label={path ? `Files in ${known(path)}` : "Files"}
         aria-activedescendant={cursor ? `${tab.id}-${cursor}` : undefined}
         aria-busy={loading}
         tabIndex={0}
@@ -412,7 +417,7 @@ export function Files({ tab, on, mine }: { tab: Tab; on: boolean; mine: boolean 
       {picked.size > 0 && (
         <div className="files-picked">
           <span className="grow">{plural(picked.size, "item")} selected</span>
-          {target && <Button small tone={mine || !side ? "primary" : "plain"} title={`${target.dir} on ${target.name}`} onClick={() => send()}><span>Copy to {target.name}</span></Button>}
+          {target && <Button small tone={mine || !side ? "primary" : "plain"} title={`${target.tab.hostId ? target.dir : pathHere(target.dir)} on ${target.name}`} onClick={() => send()}><span>Copy to {target.name}</span></Button>}
           {!here && !target && <Button small icon="download" onClick={() => void download(false)}>Download</Button>}
           <MenuButton className="icon-btn" label="More for the selected items" right items={items} />
         </div>
@@ -439,7 +444,7 @@ function NameInput({ value, label, onDone }: { value: string; label: string; onD
       value={name}
       spellCheck={false}
       onChange={(e) => setName(e.target.value)}
-      // Select the name without its extension, as the Finder does.
+      // Select the name without its extension, as the Finder and File Explorer do.
       onFocus={(e) => e.target.setSelectionRange(0, value.lastIndexOf(".") > 0 ? value.lastIndexOf(".") : value.length)}
       onClick={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
@@ -488,7 +493,7 @@ export function Transfers({ tabs, brief }: { tabs: Tab[]; brief?: boolean }) {
               <strong>{t.name}</strong>
               <small role={isBusy(t) ? undefined : "status"}>{progress(t)}</small>
             </span>
-            {t.state === "done" && !t.upload && <Button small tone="ghost" onClick={() => void attempt(ipc.call("files_reveal", { id: link(tab.id).live, transfer: t.id }))}>Show in Finder</Button>}
+            {t.state === "done" && !t.upload && <Button small tone="ghost" onClick={() => void attempt(ipc.call("files_reveal", { id: link(tab.id).live, transfer: t.id }))}>{REVEAL}</Button>}
             {isBusy(t) ? (
               <Button small onClick={() => void attempt(ipc.call("files_cancel", { id: link(tab.id).live, transfer: t.id }))}>Stop<span className="unseen"> copying {t.name}</span></Button>
             ) : (

@@ -3,8 +3,9 @@
 
 mod common;
 
+#[cfg(unix)]
 use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ use patchbay_core::Code;
 use patchbay_core::core::{Purpose, TestRequest};
 use patchbay_core::model::*;
 use patchbay_core::secrets::secret_for_tests as secret;
+#[cfg(unix)]
 use patchbay_core::session::Event;
 use patchbay_core::session::prompt::{Answer, Question};
 
@@ -118,15 +120,18 @@ async fn what_needs_ssh_says_so() {
 }
 
 /// The two ends of a virtual cable. This end plays the equipment.
+#[cfg(unix)]
 fn cable() -> (std::fs::File, PathBuf, Box<dyn std::any::Any>) {
     let pair = portable_pty::native_pty_system().openpty(portable_pty::PtySize::default()).unwrap();
     let path = pair.master.tty_name().unwrap();
-    // Opened again by number, so that both halves can be read and written plainly.
-    let device = std::fs::OpenOptions::new().read(true).write(true).open(format!("/dev/fd/{}", pair.master.as_raw_fd().unwrap())).unwrap();
-    assert!(device.as_raw_fd() > 0);
+    // The same end once more, so that it can be read and written plainly.
+    // SAFETY: the number belongs to `pair`, which is still open.
+    let end = unsafe { std::os::fd::BorrowedFd::borrow_raw(pair.master.as_raw_fd().unwrap()) };
+    let device = std::fs::File::from(end.try_clone_to_owned().unwrap());
     (device, path, Box::new(pair))
 }
 
+#[cfg(unix)] // Windows has no virtual ports without a driver.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_serial_port_is_a_terminal() {
     let l = lab();
@@ -166,4 +171,31 @@ async fn a_serial_port_is_a_terminal() {
         assert_eq!(l.core.save_host(h, Default::default()).unwrap_err().code, Code::Invalid, "{bad}");
     }
     assert!(!s.rec.events.lock().unwrap().iter().any(|e| matches!(e, Event::Notice { .. })));
+}
+
+/// A backup can come from the other system, so the names of both are kept.
+#[test]
+fn serial_ports_have_the_names_of_either_system() {
+    let l = lab();
+    let save = |path: &str| {
+        let p = Profile { protocol: Protocol::Serial, hostname: path.into(), ..l.profile(22, None) };
+        let h: Host = serde_json::from_value(serde_json::json!({ "name": path, "profiles": [p] })).unwrap();
+        l.core.save_host(h, Default::default()).map(|h| h.profiles[0].hostname.clone())
+    };
+    assert_eq!(save(" com3 ").unwrap(), "COM3");
+    assert_eq!(save("COM256").unwrap(), "COM256");
+    assert_eq!(save("cu.usbserial-110").unwrap(), "/dev/cu.usbserial-110");
+    for bad in ["COM", "COM0", "COM03", "COM+3", "COM257", "COM3:", "COM3\\x", "\\\\.\\COM3", "C:\\Windows\\win.ini", "NUL", "LPT1"] {
+        assert_eq!(save(bad).unwrap_err().code, Code::Invalid, "{bad}");
+    }
+}
+
+/// What a missing port looks like is up to each system.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_serial_port_that_is_not_there_says_so() {
+    let l = lab();
+    let path = if cfg!(windows) { "COM250" } else { "/dev/cu.nothing-here" };
+    let h = l.host(Profile { protocol: Protocol::Serial, hostname: path.into(), ..l.profile(22, None) });
+    let e = l.open(&h, silent).failed().await;
+    assert!(e.code == Code::Unreachable && e.message.contains("not plugged in"), "{e:?}");
 }

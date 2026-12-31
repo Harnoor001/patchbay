@@ -25,12 +25,23 @@ pub async fn run(home: &Path, controls: &Arc<Controls>, mut input: mpsc::Receive
     };
     let pair = native_pty_system().openpty(size()).map_err(failed)?;
     // The user's own shell, started the way Terminal starts it.
+    #[cfg(not(windows))]
     let mut cmd = CommandBuilder::new_default_prog();
+    // Windows has no setting for that, so this is what Windows Terminal opens.
+    #[cfg(windows)]
+    let mut cmd = match crate::external::windows::Shell::PowerShell.program() {
+        Some(p) => {
+            let mut c = CommandBuilder::new(p);
+            c.arg("-NoLogo");
+            c
+        }
+        None => CommandBuilder::new_default_prog(),
+    };
     cmd.cwd(home);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     cmd.env("TERM_PROGRAM", "Patchbay");
-    if std::env::var_os("LANG").is_none() {
+    if cfg!(not(windows)) && std::env::var_os("LANG").is_none() {
         // Apps opened from the Dock have no language set, which breaks accented letters.
         cmd.env("LANG", "en_US.UTF-8");
     }
@@ -45,7 +56,8 @@ pub async fn run(home: &Path, controls: &Arc<Controls>, mut input: mpsc::Receive
     std::thread::spawn(move || {
         let mut buf = vec![0u8; 32 * 1024];
         while let Ok(n @ 1..) = reader.read(&mut buf) {
-            if out_tx.blocking_send(buf[..n].to_vec()).is_err() {
+            // Windows does not let go of a terminal until all it wrote has been read.
+            if out_tx.blocking_send(buf[..n].to_vec()).is_err() && cfg!(not(windows)) {
                 break;
             }
         }
@@ -68,7 +80,7 @@ pub async fn run(home: &Path, controls: &Arc<Controls>, mut input: mpsc::Receive
     });
 
     let master = pair.master;
-    let typing = async move {
+    let mut typing = Box::pin(async move {
         while let Some(i) = input.recv().await {
             match i {
                 Input::Data(b) | Input::Secret(b) => {
@@ -83,7 +95,7 @@ pub async fn run(home: &Path, controls: &Arc<Controls>, mut input: mpsc::Receive
             }
         }
         std::future::pending::<()>().await
-    };
+    });
     let showing = async {
         let mut status = None;
         loop {
@@ -115,12 +127,15 @@ pub async fn run(home: &Path, controls: &Arc<Controls>, mut input: mpsc::Receive
     };
     let end = tokio::select! {
         status = showing => End::Exited(status),
-        () = typing => unreachable!("typing never finishes"),
+        () = &mut typing => unreachable!("typing never finishes"),
         () = controls.cancel.cancelled() => End::ByUser,
     };
     if !gone.load(Ordering::Acquire) {
         // A hangup, as when a terminal window is closed.
         let _ = killer.kill();
     }
+    // In this order, so that nothing waits for output to be read while the terminal closes.
+    drop(out_rx);
+    drop(typing);
     Ok(end)
 }

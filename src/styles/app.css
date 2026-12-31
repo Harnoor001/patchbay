@@ -19,7 +19,7 @@
   --shadow: 0 1px 3px oklch(0 0 0 / 0.08), 0 16px 48px -8px oklch(0 0 0 / 0.22);
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --sans: "Mona Sans Variable", system-ui, sans-serif;
-  --mono: "Commit Mono", Menlo, monospace;
+  --mono: "Commit Mono", Menlo, Consolas, monospace;
   color-scheme: light;
 }
 :root[data-theme="dark"] {
@@ -90,6 +90,8 @@ kbd { font: inherit; color: var(--quiet); }
 /* ---- frame ---- */
 .app { display: grid; grid-template-rows: 52PX minmax(0, 1fr); height: 100%; }
 .bar { display: flex; align-items: center; gap: 26px; padding: 0 20px 0 88PX; min-width: 0; container: bar / inline-size; }
+/* Windows has its buttons in a title bar of their own. */
+[data-os="windows"] .bar { padding-left: 20px; }
 .bar nav { display: flex; flex: none; }
 .bar nav button { height: 32px; padding: 0 10px; border-radius: 6px; font-weight: 500; color: var(--quiet); white-space: nowrap; }
 .bar nav button:first-child { margin-left: -4px; }
@@ -375,7 +377,7 @@ input[type="search"]::-webkit-search-decoration, input[type="search"]::-webkit-s
 .files-bar .input { flex: 1; height: 28px; margin: 0 4px; }
 .crumbs { display: flex; flex: 1; min-width: 0; margin: 0 4px; overflow: hidden; justify-content: flex-start; font-weight: 560; }
 .crumbs button { height: 26px; padding: 0 5px; border-radius: 5px; color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 22px; }
-.crumbs button + button:not(:nth-child(2))::before { content: "/"; content: "/" / ""; margin-right: 6px; margin-left: -4px; color: var(--line-strong); }
+.crumbs button + button:not(:nth-child(2))::before, .crumbs .crumb-pc + button::before { content: "/"; content: "/" / ""; margin-right: 6px; margin-left: -4px; color: var(--line-strong); }
 .crumbs button:hover { background: var(--lift); color: var(--ink); }
 .crumbs button:last-child { color: var(--ink); font-weight: 560; flex-shrink: 0; max-width: 60%; }
 .files-filter { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 8px 0 14px; border-top: 1px solid var(--line); color: var(--quiet); flex: none; }

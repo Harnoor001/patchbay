@@ -94,6 +94,18 @@ fn swap_home(k: &mut KeyRecord, f: impl Fn(&str) -> String) {
     }
 }
 
+/// A path as the backup has it: the home folder is `~`, and slashes lean one way, so that it means
+/// the same on a Mac and on Windows.
+fn from_home(path: &str, home: &str) -> String {
+    let rest = path.strip_prefix(home).filter(|r| r.starts_with(std::path::is_separator));
+    rest.map_or_else(|| path.to_string(), |r| format!("~{}", r.replace(std::path::MAIN_SEPARATOR, "/")))
+}
+
+/// The same path on this computer.
+fn to_home(path: &str, home: &str) -> String {
+    path.strip_prefix("~/").map_or_else(|| path.to_string(), |r| Path::new(home).join(r.replace('/', std::path::MAIN_SEPARATOR_STR)).display().to_string())
+}
+
 impl Core {
     pub async fn make_backup(&self, passphrase: Secret, with_passwords: bool) -> Result<Option<PathBuf>> {
         if passphrase.chars().count() < MIN_PASSPHRASE {
@@ -102,7 +114,7 @@ impl Core {
         if with_passwords {
             self.prove_owner().await?;
         }
-        let home = format!("{}/", self.paths.home.display());
+        let home = self.paths.home.display().to_string();
         let mut c = self.store.read(|db| Contents {
             hosts: db.hosts.clone(),
             keys: db.keys.clone(),
@@ -125,7 +137,7 @@ impl Core {
             }
         }
         for k in &mut c.keys {
-            swap_home(k, |p| p.strip_prefix(&home).map_or_else(|| p.to_string(), |rest| format!("~/{rest}")));
+            swap_home(k, |p| from_home(p, &home));
         }
         let Some(path) = self.platform.save_file("Save backup", "Patchbay backup.patchbay").await else { return Ok(None) };
         if matches!(keys::inspect_private(&path), Ok(Some(_))) {
@@ -171,7 +183,7 @@ impl Core {
                 }
             }
             for mut k in c.keys.drain(..) {
-                swap_home(&mut k, |p| p.strip_prefix("~/").map_or_else(|| p.to_string(), |rest| format!("{home}/{rest}")));
+                swap_home(&mut k, |p| to_home(p, &home));
                 let same = |x: &&mut KeyRecord| x.id == k.id || (k.fingerprint.is_some() && x.fingerprint == k.fingerprint);
                 let saved = c.secrets.remove(&passphrase_account(&k.id));
                 let id = match db.keys.iter_mut().find(same) {
@@ -287,6 +299,14 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paths_mean_the_same_on_another_computer() {
+        let (home, key, other) = if cfg!(windows) { (r"C:\Users\me", r"C:\Users\me\.ssh\work\id", r"C:\Users\mel\id") } else { ("/Users/me", "/Users/me/.ssh/work/id", "/Users/mel/id") };
+        assert_eq!(from_home(key, home), "~/.ssh/work/id");
+        assert_eq!(to_home("~/.ssh/work/id", home), key);
+        assert_eq!((from_home(other, home), to_home(other, home)), (other.to_string(), other.to_string()));
+    }
 
     #[test]
     fn locking() {

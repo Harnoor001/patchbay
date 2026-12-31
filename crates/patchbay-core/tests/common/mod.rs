@@ -108,7 +108,7 @@ pub fn lab_with(agent: Agent) -> Lab {
     }
     let os = Arc::new(Fake::default());
     // With a space in it, as where the app keeps its data.
-    let paths = Paths { home: d.path().into(), ssh_dir: ssh, data_dir: d.path().join("Application Support"), system_known_hosts: vec![] };
+    let paths = Paths { home: d.path().into(), ssh_dir: ssh, data_dir: d.path().join("Application Support"), downloads: d.path().join("Downloads"), system_known_hosts: vec![] };
     let core = Core::new(paths, Arc::new(MemoryStore::default()), agent, os.clone()).unwrap();
     core.rescan_keys().unwrap();
     Lab { core, os, _dir: d }

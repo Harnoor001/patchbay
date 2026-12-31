@@ -7,6 +7,7 @@ import { across, baseName, inPlace, placeName } from "../lib/copies";
 import { list as sentence, plural } from "../lib/format";
 import { byUse, defaultProfile, hasFiles, isOpen, isSsh, rank } from "../lib/hosts";
 import { ipc } from "../lib/ipc";
+import { HERE, VAULT } from "../lib/platform";
 import { type SideName, attempt, get, refresh, set, useStore } from "../lib/store";
 import type { Snapshot, Via } from "../lib/types";
 import { isCopying, onSide, seeAs, setSide } from "../terminal/sessions";
@@ -33,7 +34,7 @@ export function FilesPage({ visible }: { visible: boolean }) {
   const [mine, setMine] = useState<SideName>("left");
   const [begun, setBegun] = useState(false);
 
-  // The first time, one side is this Mac. After that the page is as it was left.
+  // The first time, one side is this computer. After that the page is as it was left.
   useEffect(() => {
     if (!visible || begun) return;
     setBegun(true);
@@ -113,7 +114,7 @@ function placeItems(side: SideName, snap: Snapshot): MenuItem[] {
   return [
     ...users,
     { heading: "Show here" },
-    { label: "This Mac", icon: "laptop", checked: !!tab && !tab.hostId, run: () => (tab && !tab.hostId ? undefined : change(side, {})) },
+    { label: HERE, icon: "laptop", checked: !!tab && !tab.hostId, run: () => (tab && !tab.hostId ? undefined : change(side, {})) },
     ...[...snap.hosts].sort(byUse).flatMap((h) => h.profiles.filter(hasFiles).map((p): MenuItem => ({
       label: h.profiles.length > 1 ? `${h.name}, ${p.name}` : h.name,
       mark: <Cursor cord={p.auth === "key" ? snap.keys.find((k) => k.id === p.keyId)?.cord : null} />,
@@ -123,14 +124,14 @@ function placeItems(side: SideName, snap: Snapshot): MenuItem[] {
   ];
 }
 
-/** What an empty side can show: this Mac and every host, by name. */
+/** What an empty side can show: this computer and every host, by name. */
 function Places({ side }: { side: SideName }) {
   const snap = useStore((s) => s.snap)!;
   const there = useStore((s) => onSide(side === "left" ? "right" : "left", s.tabs));
   const [text, setText] = useState("");
   const all = useMemo(() => {
     const hosts = snap.hosts.filter((h) => hasFiles(defaultProfile(h))).sort(byUse).map((h) => ({ id: h.id, name: h.name, cord: cordOf(snap, h.id) as number | null | undefined }));
-    return [...(there && !there.hostId ? [] : [{ id: "", name: "This Mac", cord: null }]), ...hosts];
+    return [...(there && !there.hostId ? [] : [{ id: "", name: HERE, cord: null }]), ...hosts];
   }, [snap, there]);
   const shown = text.trim() ? all.filter((p) => rank(p.name, text.trim()) > 0) : all;
   const open = (id: string) => setSide(side, id ? { hostId: id, profileId: snap.hosts.find((h) => h.id === id)!.defaultProfileId } : {});
@@ -244,7 +245,7 @@ function AsUser({ id }: { id: string }) {
         <div className="choices" role="radiogroup" aria-label="How to become that user">
           <label>
             <input type="radio" name="via" checked={via === "su"} onChange={() => setVia("su")} />
-            <span><strong>I know the password of {name || "that user"}</strong><small>Uses su. The password can be saved in your Keychain.</small></span>
+            <span><strong>I know the password of {name || "that user"}</strong><small>Uses su. The password can be saved in {VAULT === "Keychain" ? "your Keychain" : VAULT}.</small></span>
           </label>
           <label>
             <input type="radio" name="via" checked={via === "sudo"} onChange={() => setVia("sudo")} />

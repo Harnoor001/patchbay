@@ -1,0 +1,35 @@
+name: Windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      # Files and their access lists, keys, ~/.ssh/config, storage.
+      - run: cargo test -p patchbay-core
+      - name: Credential Manager
+        run: cargo test -p patchbay-core --test keychain -- --ignored
+      - name: Build the installer
+        run: npm run release:windows
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Patchbay for Windows
+          path: target/release/bundle/nsis/*.exe
+          if-no-files-found: error

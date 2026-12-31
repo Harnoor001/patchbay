@@ -64,6 +64,14 @@ pub fn label(raw: &str, what: &str, max: usize) -> Result<String> {
     Ok(s.to_string())
 }
 
+/// Names Windows keeps for devices, whatever their extension. Writing to `nul` loses the key.
+pub fn is_device(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let stem = lower.split('.').next().unwrap_or(&lower).trim_end();
+    matches!(stem, "con" | "prn" | "aux" | "nul")
+        || stem.strip_prefix("com").or(stem.strip_prefix("lpt")).is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
+}
+
 /// A bare file name for a new key: no folders, no hidden files, nothing that reads as an option.
 pub fn key_file_name(raw: &str) -> Result<String> {
     let s = raw.trim();
@@ -75,7 +83,12 @@ pub fn key_file_name(raw: &str) -> Result<String> {
         return Err(AppError::invalid("Use letters, digits, dots, hyphens and underscores for the file name."));
     }
     let reserved = ["config", "known_hosts", "known_hosts.old", "authorized_keys", "environment", "rc"];
-    if s.ends_with(".pub") || reserved.contains(&s) {
+    // Windows and macOS see "Config" and "config" as the same file.
+    let lower = s.to_ascii_lowercase();
+    if cfg!(windows) && (s.ends_with('.') || is_device(&lower)) {
+        return Err(AppError::invalid("Windows does not allow that file name.").hint("Pick a different name."));
+    }
+    if lower.ends_with(".pub") || reserved.contains(&lower.as_str()) {
         return Err(AppError::invalid("That file name has another meaning in the .ssh folder.")
             .hint("Pick a different name. The .pub file is created for you."));
     }
@@ -107,16 +120,25 @@ fn advanced(a: &mut Advanced) -> Result<()> {
     Ok(())
 }
 
-/// A serial port, and no other kind of file.
+/// A serial port, and no other kind of file. The names of both systems are fine on either, because
+/// a backup may come from the other one.
 fn serial_port(raw: &str) -> Result<String> {
     let s = raw.trim();
+    let com = s.to_ascii_uppercase();
+    if com.strip_prefix("COM").and_then(|n| n.parse::<u16>().ok().filter(|v| v.to_string() == n)).is_some_and(|n| (1..=256).contains(&n)) {
+        return Ok(com);
+    }
     let name = s.strip_prefix("/dev/").unwrap_or(s);
     let ok = (name.starts_with("cu.") || name.starts_with("tty") || name.starts_with("pts/"))
         && name.len() <= 120
         && !name.contains("..")
         && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/'));
     if !ok {
-        return Err(AppError::invalid("Choose a serial port.").hint("On a Mac its name starts with /dev/cu, for example /dev/cu.usbserial-110."));
+        return Err(AppError::invalid("Choose a serial port.").hint(if cfg!(windows) {
+            "Its name is COM and a number, for example COM3. Device Manager lists them under Ports."
+        } else {
+            "On a Mac its name starts with /dev/cu, for example /dev/cu.usbserial-110."
+        }));
     }
     Ok(format!("/dev/{name}"))
 }
@@ -269,9 +291,13 @@ mod tests {
         for ok in ["id_ed25519", "lab-dgx", "a.b"] {
             assert!(key_file_name(ok).is_ok(), "{ok}");
         }
-        for bad in ["", "../x", "a/b", ".hidden", "-f", "config", "x.pub", "known_hosts", "a b"] {
+        for bad in ["", "../x", "a/b", ".hidden", "-f", "config", "Config", "x.pub", "x.PUB", "known_hosts", "a b"] {
             assert!(key_file_name(bad).is_err(), "{bad}");
         }
+        for device in ["nul", "CON", "com1", "Lpt9.key", "aux.txt", "dot."] {
+            assert_eq!(key_file_name(device).is_err(), cfg!(windows), "{device}");
+        }
+        assert!(key_file_name("com10").is_ok() && key_file_name("console").is_ok());
     }
 
     #[test]

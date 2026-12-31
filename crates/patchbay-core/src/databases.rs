@@ -114,7 +114,7 @@ pub fn check(d: &mut SavedDatabase) -> Result<()> {
     }
     // Some clients take a whole address here, and people paste those with the password in them.
     if d.database.contains("://") || (d.kind == DbKind::Postgres && d.database.contains('=')) || (d.kind == DbKind::Mongodb && d.database.contains(['/', ':'])) {
-        return Err(AppError::invalid("Enter only the name of the database.").hint("The address, username and password have their own fields. The password is kept in the Keychain."));
+        return Err(AppError::invalid("Enter only the name of the database.").hint(format!("The address, username and password have their own fields. The password is kept in {}.", if cfg!(windows) { "Windows Credential Manager" } else { "the Keychain" })));
     }
     // Only MongoDB, Redis and PostgreSQL manage without a name.
     if d.sign_in == DbSignIn::Password && d.username.is_empty() && matches!(d.kind, DbKind::Mysql | DbKind::Cassandra | DbKind::Mongodb) {
@@ -215,7 +215,7 @@ pub fn missing(d: &SavedDatabase, server: &str, status: Option<u32>) -> Option<A
     match status? {
         NO_CLIENT if d.container.is_empty() => Some(
             AppError::new(Code::NotFound, format!("{client} is not installed on {server}."))
-                .hint("Install it there, give the name of the container the database runs in, or open its port on this Mac."),
+                .hint("Install it there, give the name of the container the database runs in, or open its port on this computer."),
         ),
         NO_CLIENT => Some(AppError::new(Code::NotFound, format!("There is no {client} in the container \u{201c}{}\u{201d}.", d.container))),
         NO_DOCKER => Some(AppError::new(Code::NotFound, format!("Neither Docker nor Podman was found on {server}."))),

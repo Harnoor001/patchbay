@@ -14,6 +14,7 @@ pub mod disk;
 pub mod files;
 pub mod forward;
 pub mod ftp;
+pub mod here;
 pub mod install;
 pub mod listing;
 pub mod local;

@@ -17,6 +17,7 @@ use crate::keys;
 use crate::model::*;
 use crate::secrets::{Secret, passphrase_account};
 use crate::session::files::{OnConflict, full_path, join, local_name};
+use crate::session::here;
 use crate::session::prompt::Answer;
 use crate::updates;
 use crate::validate;
@@ -310,6 +311,12 @@ fn public_text(core: &Core, id: &str, form: &str) -> Result<String> {
 }
 
 /// Runs one named request.
+/// A file or folder here, and not a whole drive.
+fn on_this_computer(path: &str) -> Result<std::path::PathBuf> {
+    let p = here::native(full_path(path)?).ok().filter(|p| p.file_name().is_some());
+    p.ok_or_else(|| AppError::invalid("Choose a file or folder."))
+}
+
 pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
     match name {
         // ---- state ----
@@ -644,7 +651,8 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
                 }
                 core.agree_private(r.paths.iter().map(String::as_str), Touch::Change).await?;
                 let n = r.paths.len();
-                core.platform.discard(r.paths.into_iter().map(Into::into).collect()).await?;
+                let gone = r.paths.iter().map(|p| on_this_computer(p)).collect::<Result<_>>()?;
+                core.platform.discard(gone).await?;
                 return out(n);
             }
             out(files.delete(&r.paths).await?)
@@ -669,13 +677,13 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
             }
             out(json!({ "transfer": from.copy_to(&to, r.paths, r.dir, r.on_conflict)? }))
         }
-        "files_choose_folder" => out(core.platform.pick_folder().await.map(|p| p.display().to_string())),
+        "files_choose_folder" => out(core.platform.pick_folder().await.map(|p| here::shown(&p)).transpose()?),
         "files_show" => {
             let r: At = args(a)?;
             if !core.session_files(&r.id)?.side.is_here() {
-                return Err(AppError::invalid("Only files on this computer can be shown in the Finder."));
+                return Err(AppError::invalid("Only files on this computer can be shown there."));
             }
-            core.platform.reveal(Path::new(full_path(&r.path.unwrap_or_default())?))?;
+            core.platform.reveal(&on_this_computer(&r.path.unwrap_or_default())?)?;
             Ok(Value::Null)
         }
         "files_download" => {
@@ -685,7 +693,7 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
                 let Some(d) = core.platform.pick_folder().await else { return Ok(Value::Null) };
                 d
             } else {
-                core.paths.home.join("Downloads")
+                core.paths.downloads.clone()
             };
             out(files.download(r.paths, &into)?)
         }
@@ -704,8 +712,8 @@ pub async fn call(core: &Arc<Core>, name: &str, a: Value) -> Result<Value> {
             };
             let paths = core.chosen.lock().unwrap().get(&token).cloned().ok_or_else(|| AppError::invalid("Choose the files again."))?;
             if r.on_conflict == OnConflict::Ask {
-                let names: Vec<&str> = paths.iter().filter_map(|p| p.to_str()).collect();
-                let taken = files.conflicts(names, &r.dir).await?;
+                let names: Vec<String> = paths.iter().filter_map(|p| here::shown(p).ok()).collect();
+                let taken = files.conflicts(names.iter().map(String::as_str), &r.dir).await?;
                 if !taken.is_empty() {
                     return out(json!({ "token": token, "conflicts": taken }));
                 }
@@ -924,7 +932,7 @@ impl Core {
         let (private, public) = (text(private), text(public));
         let id = self.store.write(|db| {
             let existing = db.keys.iter_mut().find(|k| {
-                (private.is_some() && k.private_path == private) || (public.is_some() && k.public_path == public)
+                keys::same_file(&k.private_path, &private) || keys::same_file(&k.public_path, &public)
             });
             let description = validate::printable(description.trim(), 300);
             if let Some(k) = existing {

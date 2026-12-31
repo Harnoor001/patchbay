@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { KINDS, about, newDatabase, portHere, whereabouts } from "../lib/databases";
 import { speaksSsh } from "../lib/hosts";
 import { asError, ipc } from "../lib/ipc";
+import { COMPUTER, VAULT } from "../lib/platform";
 import { attempt, choose, get, refresh, set, toast, useStore } from "../lib/store";
 import { switchPort } from "../lib/tasks";
 import type { AppError, DbKind, DbSignIn, Forward, Host, SavedDatabase, SecretOf } from "../lib/types";
@@ -17,7 +18,7 @@ export async function copySecret(what: SecretOf) {
   if ((await attempt(ipc.call("copy_password", { ...what }))).ok) toast("Copied. It leaves the clipboard in a minute.");
 }
 
-/** A saved password. It is only here once the owner of the Mac has proved who they are. */
+/** A saved password. It is only here once the owner of the computer has proved who they are. */
 export function Secret({ what, name, children }: { what: SecretOf; name: string; children?: ReactNode }) {
   const [text, setText] = useState<string | null>(null);
   const key = JSON.stringify(what);
@@ -42,7 +43,7 @@ export function Secret({ what, name, children }: { what: SecretOf; name: string;
   );
 }
 
-/** Opens the database's port on this Mac, for apps such as TablePlus or a notebook. */
+/** Opens the database's port on this computer, for apps such as TablePlus or a notebook. */
 async function openPortOf(d: SavedDatabase) {
   const { snap } = get();
   if (!snap) return;
@@ -64,7 +65,7 @@ export function databaseMenu(d: SavedDatabase): MenuItem[] {
   return [
     { label: "Open", icon: "terminal", run: () => openDatabase(d.id, { another: true }) },
     // Inside a container the port may not be reachable from the server at all.
-    ...(d.container ? [] : [{ label: "Use it from this Mac", icon: "ports" as const, note: "Opens a port", run: () => void openPortOf(d) }]),
+    ...(d.container ? [] : [{ label: `Use it from this ${COMPUTER}`, icon: "ports" as const, note: "Opens a port", run: () => void openPortOf(d) }]),
     ...(d.hasSavedPassword ? [{ label: "Copy password", icon: "copy" as const, run: () => void copySecret({ of: "database", id: d.id }) }] : []),
     "line",
     { label: "Edit\u2026", icon: "edit", run: () => set({ databaseSheet: { id: d.id } }) },
@@ -190,7 +191,7 @@ function Form({ id, hostId }: { id?: string; hostId?: string }) {
         {d.signIn === "password" && (
           <>
             <Field label="Username" wide>{(i) => <input id={i} className="input mono" value={d.username} maxLength={128} placeholder={k.needsName ? "app" : "Optional"} {...plain} onChange={(e) => edit({ username: e.target.value })} />}</Field>
-            <Field label="Password" hint={password ? "Will be saved in Keychain." : d.hasSavedPassword ? "Saved in Keychain. Type a new one to replace it." : "Kept in Keychain. Leave empty to be asked each time."} wide>
+            <Field label="Password" hint={password ? `Will be saved in ${VAULT}.` : d.hasSavedPassword ? `Saved in ${VAULT}. Type a new one to replace it.` : `Kept in ${VAULT}. Leave empty to be asked each time.`} wide>
               {(i, x) => (
                 <div className="row nowrap">
                   <SecretInput id={i} describedBy={x} value={password ?? ""} placeholder={d.hasSavedPassword ? "Saved" : ""} onChange={(v) => { setError(null); setPassword(v || null); }} />

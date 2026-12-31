@@ -54,7 +54,7 @@ pub fn inspect_private(path: &Path) -> std::io::Result<Option<PrivateFile>> {
         format: "OpenSSH",
         hardware: false,
         created_at: file_time(&meta),
-        mode: files::mode(&meta),
+        mode: files::mode(path),
     };
     if text.contains("BEGIN OPENSSH PRIVATE KEY") {
         // This format keeps the public half readable even when the private half is encrypted.
@@ -218,6 +218,11 @@ fn scan(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Whether two saved paths are both set and lead to the same file.
+pub(crate) fn same_file(a: &Option<String>, b: &Option<String>) -> bool {
+    matches!((a, b), (Some(a), Some(b)) if files::same_path(Path::new(a), Path::new(b)))
+}
+
 const NOT_KEYS: [&str; 6] = ["known_hosts", "known_hosts.old", "config", "authorized_keys", "environment", ".DS_Store"];
 
 /// Finds key files in the .ssh folder (and one level below) and at `extra` paths, matches them
@@ -226,8 +231,9 @@ pub fn reconcile(records: &mut Vec<KeyRecord>, ssh_dir: &Path, extra: &[PathBuf]
     let mut candidates = vec![];
     scan(ssh_dir, 1, &mut candidates);
     candidates.extend(extra.iter().cloned());
+    let mut seen = HashSet::new();
+    candidates.retain(|p| seen.insert(files::path_key(p)));
     candidates.sort();
-    candidates.dedup();
 
     let mut found: Vec<Found> = vec![];
     let mut claimed: HashSet<PathBuf> = HashSet::new();
@@ -242,13 +248,13 @@ pub fn reconcile(records: &mut Vec<KeyRecord>, ssh_dir: &Path, extra: &[PathBuf]
         } else if matches!(inspect_private(&path), Ok(Some(_))) {
             let public = public_beside(&path);
             let public = public.exists().then_some(public);
-            claimed.extend(public.clone());
+            claimed.extend(public.as_deref().map(files::path_key));
             found.push(Found { private: Some(path), public });
         }
     }
     for p in publics {
         // Certificates (-cert.pub) parse as something else and are skipped here.
-        if !claimed.contains(&p) && inspect_public(&p).is_some() {
+        if !claimed.contains(&files::path_key(&p)) && inspect_public(&p).is_some() {
             found.push(Found { private: None, public: Some(p) });
         }
     }
@@ -263,8 +269,8 @@ pub fn reconcile(records: &mut Vec<KeyRecord>, ssh_dir: &Path, extra: &[PathBuf]
             .and_then(|p| inspect_private(p).ok().flatten()?.public)
             .or_else(|| f.public.as_ref().and_then(|p| inspect_public(p)))
             .map(|k| fingerprint(&k));
-        let same_file = |r: &KeyRecord| {
-            (private.is_some() && r.private_path == private) || (public.is_some() && r.public_path == public)
+        let same = |r: &KeyRecord| {
+            same_file(&r.private_path, &private) || same_file(&r.public_path, &public)
         };
         // A key that was moved or renamed on disk keeps its name and description here.
         let moved = |r: &KeyRecord| {
@@ -272,7 +278,7 @@ pub fn reconcile(records: &mut Vec<KeyRecord>, ssh_dir: &Path, extra: &[PathBuf]
                 && r.fingerprint == print
                 && [&r.private_path, &r.public_path].into_iter().flatten().all(|p| !Path::new(p).exists())
         };
-        let i = records.iter().position(same_file).or_else(|| records.iter().position(moved));
+        let i = records.iter().position(same).or_else(|| records.iter().position(moved));
         match i {
             Some(i) => {
                 let r = &mut records[i];
@@ -371,7 +377,7 @@ pub fn view(r: &KeyRecord, agent: &HashSet<String>) -> KeyView {
         format: private.as_ref().map(|p| p.format.to_string()),
         hardware: private.as_ref().is_some_and(|p| p.hardware),
         created_at: private.as_ref().and_then(|p| p.created_at).or(public_time),
-        too_open: private.as_ref().and_then(|p| p.mode).is_some_and(|m| m & 0o077 != 0),
+        too_open: private.as_ref().and_then(|p| p.mode).is_some_and(|m| !files::is_private(m)),
         mismatched,
         in_agent: print.as_ref().is_some_and(|f| agent.contains(f)),
         certificate: r.private_path.as_ref().and_then(|p| certificate(Path::new(p))).map(|c| certificate_view(&c)),
@@ -539,10 +545,10 @@ pub fn inspect_import(path: &Path, records: &[KeyRecord], ssh_dir: &Path) -> Res
             .hint("Choose a private key (OpenSSH, PEM or PuTTY format) or a .pub file."));
     }
     let print = public.as_ref().map(fingerprint);
-    let here = path.display().to_string();
+    let here = Some(path.display().to_string());
     let known = records.iter().find(|r| {
-        r.private_path.as_deref() == Some(&here)
-            || r.public_path.as_deref() == Some(&here)
+        same_file(&r.private_path, &here)
+            || same_file(&r.public_path, &here)
             || (print.is_some() && r.fingerprint == print)
     });
     let (algorithm, bits) = public.as_ref().map(describe).map_or((None, None), |(a, b)| (Some(a), b));
@@ -557,7 +563,7 @@ pub fn inspect_import(path: &Path, records: &[KeyRecord], ssh_dir: &Path) -> Res
         fingerprint: print,
         comment: public.map(|k| validate::printable(k.comment().as_ref(), 200)).unwrap_or_default(),
         already_known: known.map(|r| r.id.clone()),
-        in_ssh_dir: path.parent().is_some_and(|p| p == ssh_dir),
+        in_ssh_dir: path.parent().is_some_and(|p| files::same_path(p, ssh_dir)),
     })
 }
 

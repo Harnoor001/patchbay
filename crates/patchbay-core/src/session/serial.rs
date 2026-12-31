@@ -41,14 +41,25 @@ pub fn ports() -> Vec<Port> {
     all
 }
 
+/// Whether the port is there, though another program may be using it.
+pub fn present(path: &str) -> bool {
+    // Windows' ports are not files, so they can only be looked up.
+    if cfg!(windows) { ports().iter().any(|p| p.path.eq_ignore_ascii_case(path)) } else { std::path::Path::new(path).exists() }
+}
+
+/// How long one read may take. On Windows a port does one thing at a time, so typing waits for this.
+const PATIENCE: Duration = Duration::from_millis(if cfg!(windows) { 15 } else { 150 });
+
 fn is_pseudo(path: &str) -> bool {
     path.strip_prefix("/dev/ttys").is_some_and(|n| n.chars().all(|c| c.is_ascii_digit())) || path.starts_with("/dev/pts/")
 }
 
 fn explain(path: &str, e: &serialport::Error) -> AppError {
     let name = path.trim_start_matches("/dev/");
+    // Windows says the same for both, apart from a sentence in the user's own language.
+    let taken = if cfg!(windows) { present(path) } else { e.to_string().contains("busy") || e.to_string().contains("lock") };
     match e.kind {
-        serialport::ErrorKind::NoDevice if e.to_string().contains("busy") || e.to_string().contains("lock") => {
+        serialport::ErrorKind::NoDevice if taken => {
             AppError::new(Code::Refused, format!("Another program is using {name}.")).hint("Close it there first. Only one program at a time can use a serial port.")
         }
         serialport::ErrorKind::NoDevice | serialport::ErrorKind::Io(ErrorKind::NotFound) => {
@@ -80,7 +91,7 @@ pub fn open(path: &str, line: &Line) -> Result<Box<dyn SerialPort>> {
             Flow::Software => FlowControl::Software,
             Flow::Hardware => FlowControl::Hardware,
         })
-        .timeout(Duration::from_millis(150))
+        .timeout(PATIENCE)
         .open()
         .map_err(|e| explain(path, &e))
 }

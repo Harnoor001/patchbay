@@ -2,7 +2,7 @@
 //! that browses or copies works the same on each of them.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -14,6 +14,7 @@ use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::ftp::{Fetch, Ftp, Store};
+use super::here;
 use super::scp::{Commands, Pull, Push};
 use crate::error::{AppError, Code};
 use crate::validate::printable;
@@ -196,9 +197,10 @@ impl Disk {
     /// The full path, with links and `..` worked out.
     pub async fn real(&self, path: &str) -> io::Result<String> {
         match self {
+            Disk::Here if here::is_top(path) => Ok("/".into()),
             Disk::Here => {
-                let p = tokio::fs::canonicalize(path).await?;
-                p.into_os_string().into_string().map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "its name is not valid text"))
+                let p = tokio::fs::canonicalize(here::native(path)?).await?;
+                here::shown(&p).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "its name is not valid text"))
             }
             Disk::Sftp(s) => Ok(s.canonicalize(path).await?),
             Disk::Shell(s) => s.real(path).await,
@@ -209,8 +211,9 @@ impl Disk {
     /// `None` if there is nothing by that name.
     pub async fn look(&self, path: &str) -> io::Result<Option<Meta>> {
         match self {
+            Disk::Here if here::is_top(path) => Ok(Some(Meta { kind: Kind::Folder, link: false, size: 0, mode: None, modified: None, owner: None })),
             Disk::Here => {
-                let p = PathBuf::from(path);
+                let p = here::native(path)?;
                 match aside(move || look_here(&p, false)).await {
                     Ok(m) => Ok(Some(m)),
                     Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -249,8 +252,12 @@ impl Disk {
     /// What is in a folder, at most `most` entries, and whether there was more.
     pub async fn inside(&self, dir: &str, most: usize) -> io::Result<(Vec<(String, Meta)>, bool)> {
         match self {
+            Disk::Here if here::is_top(dir) => {
+                let drive = Meta { kind: Kind::Folder, link: false, size: 0, mode: None, modified: None, owner: None };
+                Ok((here::drives().into_iter().map(|d| (d, drive)).collect(), false))
+            }
             Disk::Here => {
-                let dir = PathBuf::from(dir);
+                let dir = here::native(dir)?;
                 aside(move || {
                     let (mut all, mut cut) = (vec![], false);
                     for e in std::fs::read_dir(&dir)? {
@@ -298,7 +305,7 @@ impl Disk {
 
     pub async fn make_folder(&self, path: &str) -> io::Result<()> {
         match self {
-            Disk::Here => tokio::fs::create_dir(path).await,
+            Disk::Here => tokio::fs::create_dir(here::native(path)?).await,
             Disk::Sftp(s) => Ok(s.create_dir(path).await?),
             Disk::Shell(s) => s.run("mkdir \"$1\"", &[path]).await.map(drop),
             Disk::Ftp(f) => f.make_folder(path).await,
@@ -308,7 +315,7 @@ impl Disk {
     /// Gives a file or folder another name. Whatever has that name already is replaced, so look first.
     pub async fn rename(&self, from: &str, to: &str) -> io::Result<()> {
         match self {
-            Disk::Here => tokio::fs::rename(from, to).await,
+            Disk::Here => tokio::fs::rename(here::native(from)?, here::native(to)?).await,
             Disk::Sftp(s) => {
                 if s.posix_rename(from, to).await? {
                     return Ok(());
@@ -327,7 +334,7 @@ impl Disk {
     /// Removes a file, or a link but not what it leads to.
     pub async fn remove_file(&self, path: &str) -> io::Result<()> {
         match self {
-            Disk::Here => tokio::fs::remove_file(path).await,
+            Disk::Here => tokio::fs::remove_file(here::native(path)?).await,
             Disk::Sftp(s) => Ok(s.remove_file(path).await?),
             Disk::Shell(s) => s.run("rm -f \"$1\"", &[path]).await.map(drop),
             Disk::Ftp(f) => f.remove_file(path).await,
@@ -337,7 +344,7 @@ impl Disk {
     /// Removes an empty folder.
     pub async fn remove_folder(&self, path: &str) -> io::Result<()> {
         match self {
-            Disk::Here => tokio::fs::remove_dir(path).await,
+            Disk::Here => tokio::fs::remove_dir(here::native(path)?).await,
             Disk::Sftp(s) => Ok(s.remove_dir(path).await?),
             Disk::Shell(s) => s.run("rmdir \"$1\"", &[path]).await.map(drop),
             Disk::Ftp(f) => f.remove_folder(path).await,
@@ -346,7 +353,7 @@ impl Disk {
 
     pub async fn read(&self, path: &str) -> io::Result<Reader> {
         Ok(match self {
-            Disk::Here => Reader::Here(tokio::fs::File::open(path).await?),
+            Disk::Here => Reader::Here(tokio::fs::File::open(here::native(path)?).await?),
             Disk::Sftp(s) => Reader::Sftp(Box::new(s.open(path).await?)),
             Disk::Shell(s) => Reader::Shell(Box::new(s.pull(path).await?)),
             Disk::Ftp(f) => Reader::Ftp(Box::new(f.read(path).await?)),
@@ -356,7 +363,7 @@ impl Disk {
     /// Starts a new file. Some servers have to know now how long it is going to be.
     pub async fn write(&self, path: &str, size: u64) -> io::Result<Writer> {
         Ok(match self {
-            Disk::Here => Writer::Here(tokio::fs::OpenOptions::new().write(true).create_new(true).open(path).await?),
+            Disk::Here => Writer::Here(tokio::fs::OpenOptions::new().write(true).create_new(true).open(here::native(path)?).await?),
             Disk::Sftp(s) => Writer::Sftp(Box::new(s.create(path).await?)),
             Disk::Shell(s) => Writer::Shell(Box::new(s.push(path, size).await?)),
             Disk::Ftp(f) => Writer::Ftp(Box::new(f.write(path).await?)),
@@ -374,7 +381,7 @@ impl Disk {
     pub async fn stamp(&self, path: &str, mode: Option<u32>, modified: Option<u32>) {
         match self {
             Disk::Here => {
-                let path = PathBuf::from(path);
+                let Ok(path) = here::native(path) else { return };
                 let _ = aside(move || {
                     let f = std::fs::File::options().append(true).open(path)?;
                     if let Some(t) = modified {
@@ -476,7 +483,8 @@ mod tests {
     #[tokio::test]
     async fn this_computer_is_a_disk_too() {
         let d = tempfile::tempdir().unwrap();
-        let at = |n: &str| d.path().join(n).display().to_string();
+        let root = here::shown(d.path()).unwrap();
+        let at = |n: &str| format!("{root}/{n}");
         let here = Disk::Here;
         here.make_folder(&at("a")).await.unwrap();
         let mut w = here.write(&at("f"), 3).await.unwrap();
@@ -484,17 +492,20 @@ mod tests {
         w.finish().await.unwrap();
         assert!(here.write(&at("f"), 3).await.is_err(), "a new file never takes the place of another");
         here.stamp(&at("f"), Some(0o777), Some(1_000_000)).await;
-        assert_eq!(here.look(&at("f")).await.unwrap().unwrap(), Meta { kind: Kind::File, link: false, size: 3, mode: Some(0o755), modified: Some(1_000_000), owner: None });
+        assert_eq!(here.look(&at("f")).await.unwrap().unwrap(), Meta { kind: Kind::File, link: false, size: 3, mode: cfg!(unix).then_some(0o755), modified: Some(1_000_000), owner: None });
         here.stamp(&at("f"), Some(0o400), None).await;
-        assert_eq!(here.look(&at("f")).await.unwrap().unwrap().mode, Some(0o600));
-        std::os::unix::fs::symlink(at("a"), at("to a")).unwrap();
-        std::os::unix::fs::symlink(at("nowhere"), at("lost")).unwrap();
-        let (mut all, cut) = here.inside(&d.path().display().to_string(), 10).await.unwrap();
+        assert_eq!(here.look(&at("f")).await.unwrap().unwrap().mode, cfg!(unix).then_some(0o600));
+        // Making a link takes special rights on Windows.
+        #[cfg(unix)]
+        for (to, link) in [("a", "to a"), ("nowhere", "lost")] {
+            std::os::unix::fs::symlink(at(to), at(link)).unwrap();
+        }
+        let (mut all, cut) = here.inside(&root, 10).await.unwrap();
         all.sort_by(|a, b| a.0.cmp(&b.0));
-        assert_eq!(all.iter().map(|(n, m)| (n.as_str(), m.kind, m.link)).collect::<Vec<_>>(), [
-            ("a", Kind::Folder, false), ("f", Kind::File, false), ("lost", Kind::Other, true), ("to a", Kind::Folder, true),
-        ]);
-        assert!(!cut && here.inside(&d.path().display().to_string(), 2).await.unwrap().1);
+        let links = [("lost", Kind::Other, true), ("to a", Kind::Folder, true)];
+        let expected: Vec<_> = [("a", Kind::Folder, false), ("f", Kind::File, false)].into_iter().chain(links.into_iter().filter(|_| cfg!(unix))).collect();
+        assert_eq!(all.iter().map(|(n, m)| (n.as_str(), m.kind, m.link)).collect::<Vec<_>>(), expected);
+        assert!(!cut && here.inside(&root, 1).await.unwrap().1);
         assert_eq!(here.look(&at("none")).await.unwrap(), None);
     }
 }

@@ -30,6 +30,7 @@ use crate::session::auth::{AuthContext, Gate, SavedFlags};
 use crate::session::connect::{self, Connection, Hop, Identity};
 use crate::session::files::{self, Files};
 use crate::session::ftp::{self, Site};
+use crate::session::here;
 use crate::session::prompt::{Answer, Prompts, Question, Ui};
 use crate::session::shell::{self, Backlog, Controls, End, Input, Start};
 use crate::session::reach::{self, Place, Way};
@@ -44,6 +45,7 @@ pub struct Paths {
     pub home: PathBuf,
     pub ssh_dir: PathBuf,
     pub data_dir: PathBuf,
+    pub downloads: PathBuf,
     pub system_known_hosts: Vec<PathBuf>,
 }
 
@@ -52,9 +54,16 @@ impl Paths {
         let home = dirs::home_dir().ok_or_else(|| AppError::new(Code::Io, "Your home folder could not be found."))?;
         Ok(Self {
             ssh_dir: home.join(".ssh"),
+            // On Windows people move this folder to another drive, and the system knows where.
+            downloads: dirs::download_dir().filter(|_| cfg!(windows)).unwrap_or_else(|| home.join("Downloads")),
             home,
             data_dir,
-            system_known_hosts: vec!["/etc/ssh/ssh_known_hosts".into()],
+            system_known_hosts: vec![if cfg!(windows) {
+                let shared = std::env::var_os("ProgramData").map_or_else(|| r"C:\ProgramData".into(), PathBuf::from);
+                shared.join(r"ssh\ssh_known_hosts")
+            } else {
+                "/etc/ssh/ssh_known_hosts".into()
+            }],
         })
     }
 }
@@ -84,7 +93,7 @@ pub trait Platform: Send + Sync {
     fn confirm(&self, _title: &str, _message: &str, _yes: &str) -> Later<bool> {
         Box::pin(async { false })
     }
-    /// Touch ID, or the login password.
+    /// Touch ID or the login password on a Mac, Windows Hello on Windows.
     fn can_prove_owner(&self) -> bool {
         false
     }
@@ -647,7 +656,7 @@ impl Core {
                 return Probe { host_id: h.id, reachable: false, millis: None, message };
             }
             if p.protocol == Protocol::Serial {
-                let there = std::path::Path::new(&p.hostname).exists();
+                let there = serial::present(&p.hostname);
                 let message = (!there).then(|| "It is not plugged in.".into());
                 return Probe { host_id: h.id, reachable: there, millis: None, message };
             }
@@ -766,6 +775,9 @@ impl Core {
         if self.owner_seen.lock().unwrap().is_some_and(|t| t.elapsed() < OWNER_FOR) {
             return Ok(());
         }
+        if cfg!(windows) && !self.platform.can_prove_owner() {
+            return Err(AppError::new(Code::NotAllowed, "Windows Hello is not set up, so saved passwords stayed locked.").hint("Set it up in Windows Settings, under Accounts, Sign-in options."));
+        }
         if !self.platform.prove_owner("use a saved password").await {
             return Err(AppError::new(Code::NotAllowed, "You were not recognised, so saved passwords stayed locked."));
         }
@@ -798,7 +810,7 @@ impl Core {
             return Ok(());
         }
         let ask = "Patchbay will be able to open terminals on this computer, with everything your account can do. You can switch this off in Settings.";
-        if on && !self.platform.confirm("Allow terminals on this Mac?", ask, "Allow").await {
+        if on && !self.platform.confirm(if cfg!(windows) { "Allow terminals on this PC?" } else { "Allow terminals on this Mac?" }, ask, "Allow").await {
             return Err(AppError::new(Code::NotAllowed, "Terminals on this computer are switched off."));
         }
         self.store.write(|db| {
@@ -1136,6 +1148,7 @@ impl Core {
                 if advanced.forward_x11 && matches!(purpose, Purpose::Shell) {
                     match self.platform.display() {
                         Some(d) => conn.offer_display(d),
+                        None if cfg!(windows) => sink.event(Event::Notice { message: "Programs on this server can show their windows here only through an X server, such as VcXsrv, which is free. Start it on this PC, then connect again.".into() }),
                         None => sink.event(Event::Notice { message: "Windows from this server need XQuartz, which is free from xquartz.org. Install it, then log out of your Mac and back in.".into() }),
                     }
                 }
@@ -1525,7 +1538,7 @@ impl Core {
     /// Some folders on this computer hold passwords, or decide what programs do. The user agrees in
     /// a system dialog before anything is read from there for a server, or changed there.
     pub async fn agree_private(&self, paths: impl IntoIterator<Item = &str>, doing: Touch<'_>) -> Result<()> {
-        let Some(place) = paths.into_iter().find_map(|p| private_place(&self.paths.home, Path::new(p))) else { return Ok(()) };
+        let Some(place) = paths.into_iter().find_map(|p| private_place(&self.paths.home, &here::native(p).ok()?)) else { return Ok(()) };
         let (title, message, yes) = match doing {
             Touch::Send(to) => (format!("Send files from {place} to {to}?"), "This part of your computer often holds passwords and sign-ins. Private keys are left out in any case.", "Send"),
             Touch::Receive(from) => (format!("Put files from {from} into {place}?"), "Programs on your computer read their settings here, so what arrives could change what they do.", "Copy"),
@@ -1993,10 +2006,20 @@ fn private_place(home: &Path, path: &Path) -> Option<String> {
     let real = |p: &Path| p.canonicalize().ok();
     let home = real(home)?;
     let full = real(path).or_else(|| Some(real(path.parent()?)?.join(path.file_name()?)))?;
-    if home.starts_with(&full) {
-        return Some(if home == full { "your home folder".into() } else { full.display().to_string() });
+    if home == full {
+        return Some("your home folder".into());
     }
-    let first = match full.strip_prefix(&home) {
+    if home.starts_with(&full) {
+        // Without the marks that Windows puts before a path that was looked up.
+        let plain = here::shown(&full).ok().and_then(|p| here::native(&p).ok());
+        return Some(plain.unwrap_or(full).display().to_string());
+    }
+    private_part(&home, &full)
+}
+
+#[cfg(not(windows))]
+fn private_part(home: &Path, full: &Path) -> Option<String> {
+    let first = match full.strip_prefix(home) {
         // iCloud Drive and its like live in the Library, and hold documents.
         Ok(rest) if rest.starts_with("Library/Mobile Documents") || rest.starts_with("Library/CloudStorage") => return None,
         Ok(rest) => rest.components().next()?.as_os_str().to_string_lossy().into_owned(),
@@ -2004,6 +2027,22 @@ fn private_place(home: &Path, path: &Path) -> Option<String> {
         Err(_) => return full.starts_with("/Library").then(|| "/Library".into()),
     };
     (first.starts_with('.') || first == "Library").then(|| format!("~/{first}"))
+}
+
+#[cfg(windows)]
+fn private_part(home: &Path, full: &Path) -> Option<String> {
+    let Ok(rest) = full.strip_prefix(home) else {
+        // Programs that start by themselves are kept here for everyone.
+        let shared = std::env::var_os("ProgramData").map_or_else(|| r"C:\ProgramData".into(), PathBuf::from).canonicalize().ok()?;
+        return full.starts_with(shared).then(|| "ProgramData".into());
+    };
+    // PowerShell runs what is in its folder each time it starts, and that is among the documents.
+    let shell = |c: std::path::Component| ["PowerShell", "WindowsPowerShell"].iter().any(|n| c.as_os_str().eq_ignore_ascii_case(n));
+    if rest.components().any(shell) {
+        return Some("the folder of PowerShell".into());
+    }
+    let first = rest.components().next()?.as_os_str().to_string_lossy();
+    (first.starts_with('.') || first.eq_ignore_ascii_case("AppData")).then(|| format!(r"~\{first}"))
 }
 
 /// Hangs up if nobody else is using the connection.

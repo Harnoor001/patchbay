@@ -39,7 +39,7 @@ export function whereabouts(d: SavedDatabase): string {
   return d.host !== "localhost" || port ? `at ${d.host}${port}` : "";
 }
 
-/** A port on this Mac for a database there. Not the usual one, which a database on this Mac may be using. */
+/** A port on this computer for a database there. Not the usual one, which a database here may be using. */
 export function portHere(there: number, taken: number[]): number {
   let n = there <= 55_535 ? there + 10_000 : there;
   while (taken.includes(n)) n++;

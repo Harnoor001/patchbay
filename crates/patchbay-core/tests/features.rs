@@ -19,6 +19,7 @@ use patchbay_core::session::prompt::{Answer, Question};
 use patchbay_core::session::x11::Display;
 use patchbay_core::{Code, rpc};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -71,17 +72,20 @@ async fn files_go_up_and_down_unchanged() {
     std::fs::write(here.join("sub/empty"), "").unwrap();
     std::fs::write(here.join("sub/deeper/it's; $(id) é 🔑.txt"), "odd").unwrap();
     std::fs::write(here.join("run.sh"), "#!/bin/sh\n").unwrap();
+    // Windows has no such mode, and making a link there takes special rights.
+    #[cfg(unix)]
     std::fs::set_permissions(here.join("run.sh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     std::fs::write(here.join(".DS_Store"), "x").unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink("/etc", here.join("sub/way out")).unwrap();
     let up = files.upload(std::slice::from_ref(&here), dir.clone(), OnConflict::Ask).unwrap();
     let t = transfer(&s, &up).await;
     assert_eq!((t.state, t.files, t.done, t.total), (State::Done, 4, t.total, 9_000_001 + 3 + 10), "{t:?}");
-    assert!(t.note.unwrap().contains("1 link"));
-    let sum = run(&l, &h, &format!("cd '{dir}/to send' && md5sum < big.bin && find . | sort && stat -c %a run.sh")).await.1;
-    let ours = Command::new("md5").arg("-q").arg(here.join("big.bin")).output().unwrap();
-    assert!(sum.starts_with(String::from_utf8_lossy(&ours.stdout).trim()), "{sum}");
-    assert!(sum.contains("./sub/deeper/it's; $(id) é 🔑.txt") && !sum.contains("DS_Store") && !sum.contains("way out") && !sum.contains("patchbay-part") && sum.ends_with("755\n"), "{sum}");
+    assert!(cfg!(windows) || t.note.unwrap().contains("1 link"));
+    let sum = run(&l, &h, &format!("cd '{dir}/to send' && sha256sum < big.bin && find . | sort && stat -c %a run.sh")).await.1;
+    let ours: String = Sha256::digest(&big).iter().map(|b| format!("{b:02x}")).collect();
+    assert!(sum.starts_with(&ours), "{sum}");
+    assert!(sum.contains("./sub/deeper/it's; $(id) é 🔑.txt") && !sum.contains("DS_Store") && !sum.contains("way out") && !sum.contains("patchbay-part") && (cfg!(windows) || sum.ends_with("755\n")), "{sum}");
 
     // Down again, twice, and the second copy gets another name.
     run(&l, &h, &format!("cd '{dir}/to send' && ln -s /etc loop && ln -s big.bin link.bin && mkfifo pipe")).await;
@@ -95,6 +99,7 @@ async fn files_go_up_and_down_unchanged() {
         assert_eq!(files.place(&id).unwrap(), got);
         assert!(std::fs::read(got.join("big.bin")).unwrap() == big && std::fs::read(got.join("link.bin")).unwrap() == big);
         assert!(got.join("sub/deeper/it's; $(id) é 🔑.txt").is_file() && !got.join("loop").exists());
+        #[cfg(unix)]
         assert_eq!(std::os::unix::fs::MetadataExt::mode(&got.join("run.sh").metadata().unwrap()) & 0o777, 0o755);
     }
     assert!(!std::fs::read_dir(&downloads).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains("part")));
@@ -103,7 +108,8 @@ async fn files_go_up_and_down_unchanged() {
     let list = files.list(Some(&format!("{dir}/to send/../to send"))).await.unwrap();
     assert_eq!(list.path, format!("{dir}/to send"));
     let entry = |n: &str| list.entries.iter().find(|e| e.name == n).unwrap();
-    assert_eq!((entry("big.bin").size, entry("big.bin").kind, entry("run.sh").mode.as_str()), (9_000_001, Kind::File, "rwxr-xr-x"));
+    assert_eq!((entry("big.bin").size, entry("big.bin").kind), (9_000_001, Kind::File));
+    assert!(cfg!(windows) || entry("run.sh").mode == "rwxr-xr-x");
     assert_eq!((entry("loop").kind, entry("loop").link, entry("pipe").kind), (Kind::Folder, true, Kind::Other));
 
     // Deleting removes the link, not what it leads to.
@@ -412,6 +418,7 @@ async fn panes_commands_status_and_containers_share_one_sign_in() {
     assert_eq!(run(&l, &left, "sleep 0.5; pgrep -fc 'nvidia-smi --query'").await.1.trim(), "0", "the status script ends with its channel");
 }
 
+#[cfg(unix)] // Windows has no nc. How it starts and ends these is tested in session/connect.rs.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs e2e/sshd"]
 async fn a_proxy_command_is_agreed_to_first() {
@@ -446,6 +453,7 @@ async fn a_proxy_command_is_agreed_to_first() {
     assert!(left.stdout.is_empty(), "no proxy is left running");
 }
 
+#[cfg(unix)] // Windows' agent is a system service, so there is no way to start one just for a test.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs e2e/sshd"]
 async fn the_agent_is_lent_only_where_asked() {
@@ -491,7 +499,19 @@ async fn windows_from_the_server_are_shown_here() {
         out
     };
     let authority = dir.path().join("authority");
-    std::fs::write(&authority, [entry("0"), entry("87")].concat()).unwrap();
+    // X servers for Windows listen on a port, the others on a socket.
+    #[cfg(windows)]
+    let (screen, name) = {
+        let screen = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let number = screen.local_addr().unwrap().port() - 6000;
+        (screen, format!("localhost:{number}"))
+    };
+    #[cfg(unix)]
+    let name = dir.path().join("screen:0").to_str().unwrap().to_owned();
+    #[cfg(unix)]
+    let screen = tokio::net::UnixListener::bind(&name).unwrap();
+    let number = name.rsplit(':').next().unwrap();
+    std::fs::write(&authority, [entry(number), entry("87")].concat()).unwrap();
     let mut p = l.profile(2201, Some("id_ed25519"));
 
     // Not asked for, so nothing is lent.
@@ -504,11 +524,10 @@ async fn windows_from_the_server_are_shown_here() {
     let h = l.host(p);
     let s = l.open(&h, trust);
     s.connected().await;
-    s.until("a word about XQuartz", |e, _| e.iter().any(|e| matches!(e, Event::Notice { message } if message.contains("XQuartz"))).then_some(())).await;
+    let needs = if cfg!(windows) { "VcXsrv" } else { "XQuartz" };
+    s.until("a word about what is missing", |e, _| e.iter().any(|e| matches!(e, Event::Notice { message } if message.contains(needs))).then_some(())).await;
 
-    let socket = dir.path().join("screen:0");
-    let screen = tokio::net::UnixListener::bind(&socket).unwrap();
-    *l.os.display.lock().unwrap() = Display::parse(socket.to_str().unwrap(), Some(authority.clone()));
+    *l.os.display.lock().unwrap() = Display::parse(&name, Some(authority.clone()));
     let s = l.open(&h, trust);
     s.connected().await;
     s.type_in("echo real-$(xauth list | grep -c 0123456789abcdef); xdpyinfo; echo over-$((3*3))\n").await;
@@ -596,6 +615,7 @@ async fn the_password_is_entered_where_sudo_asks() {
     assert_eq!(l.core.enter_password(&other.id, None).await.unwrap_err().code, Code::NotFound);
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_terminal_on_this_computer() {
     let l = lab();
@@ -622,6 +642,36 @@ async fn a_terminal_on_this_computer() {
     assert_eq!(s.closed().await, (None, true));
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(!Command::new("kill").args(["-0", &pid]).stderr(std::process::Stdio::null()).status().unwrap().success(), "the shell ends with its tab");
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminal_on_this_computer() {
+    let l = lab();
+    let open = async || {
+        let s = l.request(OpenRequest { purpose: Purpose::Local, cols: 91, rows: 27, ..Default::default() }, true, silent);
+        s.connected().await;
+        // Windows first asks where the cursor is, which a real terminal answers by itself.
+        s.sees("\u{1b}[6n").await;
+        s.type_in("\u{1b}[1;1R").await;
+        s
+    };
+    assert_eq!(l.request(OpenRequest { purpose: Purpose::Local, cols: 91, rows: 27, ..Default::default() }, true, silent).failed().await.code, Code::NotAllowed);
+    l.os.yes.store(true, Ordering::Relaxed);
+    let s = open().await;
+    s.type_in("echo \"local-$(9*9)-$($Host.UI.RawUI.WindowSize.Width)\"\r").await;
+    s.sees("local-81-91").await;
+    s.type_in("exit 6\r").await;
+    assert_eq!(s.closed().await, (Some(6), false));
+    // Closing the tab ends the shell, even in the middle of a flood of output.
+    let s = open().await;
+    s.type_in("echo \"pid-$PID-\"; while (1) { 'x' * 80 }\r").await;
+    let pid = s.until("pid", |_, t| t.split("pid-").skip(1).filter_map(|x| x.split_once('-')).map(|x| x.0.to_string()).find(|x| x.parse::<u32>().is_ok())).await;
+    l.core.close_session(&s.id);
+    assert_eq!(s.closed().await, (None, true));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let left = Command::new("tasklist").args(["/nh", "/fi", &format!("PID eq {pid}")]).output().unwrap();
+    assert!(!String::from_utf8_lossy(&left.stdout).contains(&pid), "the shell ends with its tab");
 }
 
 /// The program has to have run for a minute, so right after the server has started this takes that long.

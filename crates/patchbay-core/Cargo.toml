@@ -35,6 +35,19 @@ rustls = { version = "0.23.49", default-features = false, features = ["std", "tl
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["tls12", "aws_lc_rs"] }
 rustls-platform-verifier = "0.7.1"
 
+[target.'cfg(windows)'.dependencies]
+# Comes ready-made, or building would need the NASM assembler.
+aws-lc-rs = { version = "1", default-features = false, features = ["prebuilt-nasm"] }
+keyring-core = "1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
 [dev-dependencies]
 tokio = { version = "1", features = ["process"] }
 tempfile = "3"

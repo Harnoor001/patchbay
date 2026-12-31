@@ -207,7 +207,7 @@ async fn main() {
     let (home, port, token) = (PathBuf::from(&a[1]), a[2].clone(), a[3].clone());
     assert!(home.join(".patchbay-scratch").exists(), "refusing to run outside a scratch folder");
     let platform = Arc::new(Fake { home: home.clone(), clipboard: Mutex::default(), out: Mutex::default() });
-    let paths = Paths { ssh_dir: home.join(".ssh"), data_dir: home.join("data"), home, system_known_hosts: vec![] };
+    let paths = Paths { ssh_dir: home.join(".ssh"), data_dir: home.join("data"), downloads: home.join("Downloads"), home, system_known_hosts: vec![] };
     let agent = Agent { socket: a.get(4).map(PathBuf::from) };
     let core = Core::new(paths, Arc::new(MemoryStore::default()), agent, platform.clone()).expect("start core");
     let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}")).await.expect("bind");

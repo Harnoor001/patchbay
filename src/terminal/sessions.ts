@@ -11,6 +11,7 @@ import { asError, ipc } from "../lib/ipc";
 import { hasFiles, isFtp, isSsh } from "../lib/hosts";
 import { type Layout, panes, resize, split, without } from "../lib/layout";
 import { Meter, placeOf, turn, waitAfter } from "../lib/link";
+import { COMPUTER, commandFor, isMac } from "../lib/platform";
 import { type Group, type PaneKind, type SideName, type Tab, attempt, choose, get, set, toast, toastError, uid, useStore } from "../lib/store";
 import { asksPassword } from "../lib/sudo";
 import { duration } from "../lib/format";
@@ -21,7 +22,6 @@ import { Doing, brief } from "./doing";
 import { terminalColours } from "./themes";
 
 export const DEFAULT_FONT = "Commit Mono";
-const isMac = navigator.platform.startsWith("Mac");
 
 const find = (id: string) => get().tabs.find((t) => t.id === id);
 const patch = (id: string, change: Partial<Tab> | ((t: Tab) => Partial<Tab>)) =>
@@ -44,7 +44,7 @@ function cordOf(tabId: string) {
 }
 
 const colours = (s: TerminalSettings, tabId: string) => terminalColours(s.palette, terminalTheme(s), cordOf(tabId));
-const fontStack = (s: TerminalSettings) => `${s.fontFamily ? `"${s.fontFamily.replace(/"/g, "")}", ` : ""}"${DEFAULT_FONT}", Menlo, monospace`;
+const fontStack = (s: TerminalSettings) => `${s.fontFamily ? `"${s.fontFamily.replace(/"/g, "")}", ` : ""}"${DEFAULT_FONT}", Menlo, "Cascadia Mono", Consolas, monospace`;
 
 /** Sends keystrokes in order: one request at a time, joining whatever is typed meanwhile. */
 class Writer {
@@ -274,6 +274,14 @@ export class Session extends Link {
       if (text && get().snap?.settings.terminal.copyOnSelect) void ipc.call("copy_text", { text }).catch(() => {});
     });
     this.term.attachCustomKeyEventHandler((e) => {
+      const act = !isMac && this.clipboardKey(e);
+      if (act) {
+        if (e.type === "keydown") {
+          e.preventDefault();
+          act();
+        }
+        return false;
+      }
       if (find(tabId)?.state === "ended") {
         if (e.type === "keydown" && e.key === "Enter" && !e.metaKey && !e.ctrlKey) void this.connect();
         return false;
@@ -287,8 +295,21 @@ export class Session extends Link {
         }
       }
       // Leave app shortcuts to the app.
-      return !(e.metaKey && isMac) && !(e.ctrlKey && e.key === "Tab");
+      return !(e.metaKey && isMac) && !commandFor(e);
     });
+  }
+
+  /** Copy and paste as Windows Terminal has them. Ctrl+C still interrupts when nothing is selected. */
+  private clipboardKey(e: KeyboardEvent): (() => void) | undefined {
+    if (!e.ctrlKey || e.altKey || e.metaKey) return;
+    const key = e.key.toLowerCase();
+    if (e.shiftKey) return { c: () => this.copy(), v: () => void this.paste(), a: () => this.term.selectAll() }[key];
+    if (key === "c" && this.term.hasSelection()) {
+      return () => {
+        this.copy();
+        this.term.clearSelection();
+      };
+    }
   }
 
   private openLink(e: MouseEvent, url: string) {
@@ -361,7 +382,7 @@ export class Session extends Link {
   /** At the start of a sentence. */
   private where() {
     const tab = find(this.tabId);
-    return tab?.hostId ? `On ${get().snap?.hosts.find((h) => h.id === tab.hostId)?.name ?? "a deleted host"}` : "On this Mac";
+    return tab?.hostId ? `On ${get().snap?.hosts.find((h) => h.id === tab.hostId)?.name ?? "a deleted host"}` : `On this ${COMPUTER}`;
   }
 
   /** tmux keeps programs running while nothing is connected. */
@@ -439,7 +460,7 @@ export class Session extends Link {
     const id = this.live;
     this.term.focus();
     if (!typed && get().snap?.settings.touchId && !(await attempt(ipc.call("unlock_passwords"))).ok) return;
-    // Touch ID takes a moment. At any other place the password would be typed as a command.
+    // Touch ID or Windows Hello takes a moment. At any other place the password would be typed as a command.
     this.watch();
     if (!id || id !== this.live || !find(this.tabId)?.asks) return toast("The server is no longer asking for a password, so nothing was entered.");
     this.dismiss();
@@ -592,7 +613,7 @@ function copied(tabId: string, t: Transfer) {
   const took = Date.now() - (begun.get(t.id) ?? Date.now());
   begun.delete(t.id);
   if (!after || took < after || t.state === "cancelled" || looking(tabId)) return;
-  const place = t.to || "this Mac";
+  const place = t.to || `this ${COMPUTER}`;
   void tell(t.state === "done" ? `${t.name} is copied` : `${t.name} was not copied`, t.state === "done" ? `To ${place}, after ${duration(took)}.` : (t.note ?? "Something went wrong."), `pane ${tabId}`);
 }
 

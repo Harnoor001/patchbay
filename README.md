@@ -2,7 +2,7 @@
   <img src="src-tauri/icons/128x128@2x.png" width="128" alt="">
 </p>
 <h1 align="center">Patchbay</h1>
-<p align="center">A native macOS SSH manager that shows which key opens which server.</p>
+<p align="center">An SSH manager for macOS and Windows that shows which key opens which server.</p>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/hosts-dark.png">
@@ -13,7 +13,7 @@ Every server is a name with a cursor after it. The colour of the cursor is the k
 
 The name comes from the panel in a studio or telephone exchange where cables join one socket to another. This one joins your keys to your servers.
 
-Everything stays on your Mac. There is no account, sync or analytics.
+Everything stays on your computer. There is no account, sync or analytics.
 
 ## Features
 
@@ -21,7 +21,7 @@ Everything stays on your Mac. There is no account, sync or analytics.
 - Name, address, username, port, tags, notes, workspaces and pinning
 - Start typing anywhere to find one, and filter by tag, sign-in method and status
 - Several profiles for one server, such as direct, through a bastion, or as another user
-- Jump hosts, proxy commands, startup commands, environment variables, agent forwarding, and X11 forwarding with [XQuartz](https://www.xquartz.org)
+- Jump hosts, proxy commands, startup commands, environment variables, agent forwarding, and X11 forwarding with [XQuartz](https://www.xquartz.org) on a Mac or an X server such as [VcXsrv](https://github.com/marchaesen/vcxsrv) on Windows
 - Test a connection before saving it
 - Telnet and serial ports too, for switches, boards and older machines, with the same tabs and saved passwords. Patchbay says so wherever nothing is encrypted
 - Paste a whole `ssh user@host -p 2222 -J bastion` command, or a link such as `ftps://user@host`, and the form fills itself in
@@ -31,7 +31,7 @@ Everything stays on your Mac. There is no account, sync or analytics.
 - Open MySQL, MariaDB, PostgreSQL, MongoDB, Cassandra or Redis on a server with one click. Patchbay connects, starts the client that is installed there and signs in
 - With a username and password, or as a user of the server such as `root` or `postgres` through `sudo`
 - Inside a Docker or Podman container, or on another machine that only the server can reach
-- Or open its port on your Mac, for the database app you like
+- Or open its port on your computer, for the database app you like
 
 **SSH keys**
 - Finds the keys in `~/.ssh` and shows type, fingerprint and every server each one opens
@@ -55,21 +55,21 @@ Everything stays on your Mac. There is no account, sync or analytics.
 - Reconnects by itself when the network drops, and keeps the scrollback
 - Keeps programs running on the server between visits, with `tmux`
 - Brings back your tabs next time, if you like
-- A terminal on your own Mac, if you allow it
-- Or open any server in iTerm, Terminal, Warp or kitty instead, once or always
+- A terminal on your own computer, if you allow it
+- Or open any server in another terminal instead, once or always: iTerm, Terminal, Warp or kitty on a Mac, and Windows Terminal, PowerShell or Command Prompt on Windows
 
 **Files**
-- Two places side by side: this Mac or any server. Drag files across to copy them
-- Copy from one server to another. The files pass through your Mac without being saved on it
+- Two places side by side: this computer or any server. Drag files across to copy them
+- Copy from one server to another. The files pass through your computer without being saved on it
 - See the files of `root` or any other user, with that user's password through `su`, or your own through `sudo`
 - When a name is taken, replace the file, keep both, or skip it
-- Drop files in from the Finder, rename, delete, or edit one in your own editor
+- Drop files in from the Finder or File Explorer, rename, delete, or edit one in your own editor
 - Uses SFTP, and SCP on servers that have no SFTP
 - FTP servers too, encrypted with TLS unless you choose otherwise, and through jump hosts if needed
 - Or keep a server's files open beside its terminal
 
 **Ports and commands**
-- Open a port with one click: a notebook on the server in your browser, a page on your Mac for the server, or a SOCKS proxy
+- Open a port with one click: a notebook on the server in your browser, a page on your computer for the server, or a SOCKS proxy
 - Save commands, and run one on several servers with the results side by side
 - See processor, memory, disk and GPU use as it changes, and open a shell in a Docker or Podman container
 
@@ -79,12 +79,12 @@ Everything stays on your Mac. There is no account, sync or analytics.
 - Copies and commands on several servers count too, and scripts can send a notification themselves: `printf '\e]9;Model saved\a'`
 
 **Protection**
-- Touch ID before a saved password is used, if you like, and always before one is shown or copied
+- Touch ID or Windows Hello before a saved password is used, if you like, and always before one is shown or copied
 - Encrypted backups, which never contain private keys
 - Trust a certificate authority once, and every server it vouches for is known
 
 **Looks**
-- Light and dark, following your Mac or not
+- Light and dark, following your computer or not
 - One setting for the size of the whole interface, and another for the terminal
 
 **~/.ssh/config**
@@ -108,6 +108,8 @@ Everything stays on your Mac. There is no account, sync or analytics.
 
 ## Getting started
 
+### macOS
+
 You need macOS 13 or newer.
 
 1. **Check which Mac you have.** Apple menu → About This Mac. If it says "Chip" (Apple M1, M2…) you have Apple Silicon. If it says "Processor" (Intel Core…) you have Intel.
@@ -127,9 +129,19 @@ You need macOS 13 or newer.
 
 **Updating:** Patchbay asks once whether it may look for new versions every day. If you say yes, **Update to …** appears at the top when there is one. You can also look yourself in Settings → Updates.
 
+### Windows
+
+You need Windows 10 or 11. There is no ready-made download yet, so [build the installer yourself](#build-it-yourself). It installs for your account only and needs no administrator rights. It is not signed, so on another computer Windows shows "Windows protected your PC" until you choose More info, then Run anyway.
+
+**Updating:** Patchbay tells you when there is a new version and opens it on GitHub. Run the new installer over the old one.
+
 ## Build it yourself
 
-You need [Rust](https://rustup.rs), Node 22 or later, and the Xcode command line tools (`xcode-select --install`).
+You need [Rust](https://rustup.rs) and Node 22 or later. The first build takes several minutes.
+
+### On a Mac
+
+You also need the Xcode command line tools (`xcode-select --install`).
 
 ```sh
 git clone https://github.com/ips610/patchbay.git
@@ -139,34 +151,50 @@ scripts/release.sh
 cp -R target/app.noindex/Patchbay.app /Applications/
 ```
 
-The first build takes several minutes. To sign with your own certificate, pass its name: `scripts/release.sh "My Certificate"`. `scripts/package.sh` makes the two zips of a release.
+To sign with your own certificate, pass its name: `scripts/release.sh "My Certificate"`. `scripts/package.sh` makes the two zips of a release.
+
+### On Windows
+
+You also need the [C++ build tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/), with "Desktop development with C++" ticked.
+
+```powershell
+git clone https://github.com/ips610/patchbay.git
+cd patchbay
+npm install
+npm run release:windows
+```
+
+Then run the installer in `target\release\bundle\nsis`.
 
 ## Shortcuts
 
-| Keys | Action |
-|---|---|
-| `⌘K` | Find or connect |
-| `⌘N` / `⇧⌘N` | New host / new key |
-| `⌘1` to `⌘9`, `⌃Tab` | Switch tab |
-| `⌘D` / `⇧⌘D` | Split right / down |
-| `⌘]` / `⌘[` | Next / previous pane |
-| `⌥⌘I` | Type in all panes |
-| `⇧⌘F` / `⇧⌘I` | Files beside the terminal / server status |
-| `⌘→` / `⌘←` | Copy the chosen files to the other side |
-| `Esc` while dragging | Put the files back |
-| `⇧⌘T` | Terminal on this Mac |
-| `⌘W` | Close pane |
-| `⌘R`, or `Enter` in an ended session | Reconnect |
-| `⌘⏎` | Enter the saved password where `sudo` asks |
-| `⌘F` | Find in the terminal or the list |
-| `⌘+` / `⌘-` / `⌘0` | Bigger / smaller / usual text: the terminal's when one is in front, the interface's elsewhere |
-| `↑` `↓`, `Enter` | Choose a name in a list, then open it |
+| Mac | Windows | Action |
+|---|---|---|
+| `⌘K` | `Ctrl+Shift+K` | Find or connect |
+| `⌘N` / `⇧⌘N` | `Ctrl+Shift+N` / `Ctrl+Shift+G` | New host / new key |
+| `⌘1` to `⌘9`, `⌃Tab` | `Ctrl+Alt+1` to `Ctrl+Alt+9`, `Ctrl+Tab` | Switch tab |
+| `⌘D` / `⇧⌘D` | `Ctrl+Shift+D` / `Ctrl+Shift+E` | Split right / down |
+| `⌘]` / `⌘[` | `Ctrl+Alt+→` / `Ctrl+Alt+←` | Next / previous pane |
+| `⌥⌘I` | `Ctrl+Alt+Shift+I` | Type in all panes |
+| `⇧⌘F` / `⇧⌘I` | `Ctrl+Shift+O` / `Ctrl+Shift+I` | Files beside the terminal / server status |
+| `⌘→` / `⌘←` | `Ctrl+→` / `Ctrl+←` | Copy the chosen files to the other side |
+| `Esc` while dragging | `Esc` while dragging | Put the files back |
+| `⇧⌘T` | `Ctrl+Shift+L` | Terminal on this computer |
+| `⌘W` | `Ctrl+Shift+W` | Close pane |
+| `⌘R` | `Ctrl+Shift+R` | Reconnect. `Enter` in an ended session does the same |
+| `⌘⏎` | `Ctrl+Shift+Enter` | Enter the saved password where `sudo` asks |
+| `⌘F` | `Ctrl+Shift+F` | Find in the terminal or the list |
+| `⌘C` / `⌘V` | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy / paste in the terminal |
+| `⌘+` / `⌘-` / `⌘0` | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Bigger / smaller / usual text: the terminal's when one is in front, the interface's elsewhere |
+| `↑` `↓`, `Enter` | `↑` `↓`, `Enter` | Choose a name in a list, then open it |
+
+On Windows, Ctrl with a letter always goes to the shell. The one exception is `Ctrl+C`, which copies when text is selected.
 
 ## Security
 
 - Private keys are read only to sign in. Nothing in the app can return their contents to the interface.
-- Passwords and passphrases are saved only in the macOS Keychain, and only when you ask.
-- Servers are checked against `~/.ssh/known_hosts`. If a server's key changes, the connection stops with a clear warning. The certificate of an FTP server is checked by macOS, or shown to you before your password is sent.
+- Passwords and passphrases are saved only in the macOS Keychain or Windows Credential Manager, and only when you ask.
+- Servers are checked against `~/.ssh/known_hosts`. If a server's key changes, the connection stops with a clear warning. The certificate of an FTP server is checked by the system, or shown to you before your password is sent.
 - The app keeps no log.
 
 Details are in [docs/security.md](docs/security.md). Please report security problems privately through GitHub's security advisories, not in a public issue.
@@ -186,6 +214,7 @@ e2e/engine.sh                     # every engine test, most of them against thos
 cargo build -p patchbay-bridge
 npx playwright-core install webkit
 npm run test:ui                   # the real interface against that server, headless
+                                  # (BROWSER=chromium for the engine Windows uses)
 npm run test:app                  # a session inside the real app window
 docker compose -f e2e/sshd/compose.yml down
 docker compose -f e2e/databases/compose.yml --profile cassandra down
@@ -195,7 +224,12 @@ The tests make their own throwaway keys in `e2e/.run`, which git ignores. They n
 
 ## Not supported yet
 
-Remote desktops (RDP, VNC). FTP works in passive mode only. Config entries that use an unsupported option are imported with a note saying what was left out. Files can be dropped in from the Finder but not dragged out to it. Only macOS has been built and tested.
+Remote desktops (RDP, VNC). FTP works in passive mode only. Config entries that use an unsupported option are imported with a note saying what was left out. Files can be dropped in from the Finder or File Explorer but not dragged out to it. The share sheet and "Update now" are only on macOS. Linux has not been built as an app or tested.
+
+## Contributors
+
+- [Ishpuneet Singh](https://github.com/ips610): Patchbay, for macOS
+- [Harnoor Singh Khalsa](https://github.com/Harnoor001): the Windows version
 
 ## Licence
 

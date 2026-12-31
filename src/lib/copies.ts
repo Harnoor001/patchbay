@@ -4,6 +4,7 @@ import type { PointerEvent } from "react";
 import { link } from "../terminal/sessions";
 import { ipc } from "./ipc";
 import { panes } from "./layout";
+import { COMPUTER, HERE } from "./platform";
 import { type OnConflict, type Tab, attempt, get, set } from "./store";
 import type { Snapshot, Transfer } from "./types";
 
@@ -12,12 +13,12 @@ export const within = (dir: string, name: string) => (dir.endsWith("/") ? dir + 
 
 /** What the user calls the place a list shows. */
 export function placeName(t: Tab, snap: Snapshot | null = get().snap): string {
-  if (!t.hostId) return "This Mac";
+  if (!t.hostId) return HERE;
   const name = snap?.hosts.find((h) => h.id === t.hostId)?.name ?? "Deleted host";
   return t.pane.kind === "files" && t.pane.as ? `${name} as ${t.pane.as.user}` : name;
 }
 /** The same in the middle of a sentence. */
-export const inPlace = (name: string) => (name === "This Mac" || !name ? "this Mac" : name);
+export const inPlace = (name: string) => (name === HERE || !name ? `this ${COMPUTER}` : name);
 
 export const isBusy = (t: Transfer) => t.state === "running" || t.state === "counting";
 
@@ -54,7 +55,7 @@ export function listAt(x: number, y: number, from: string | null) {
   const list = el?.closest<HTMLElement>("[data-list]");
   if (!el || !list || list.dataset.list === from) return null;
   const tab = get().tabs.find((t) => t.id === list.dataset.list);
-  // What comes from the Finder is on this Mac already.
+  // What comes from the Finder or File Explorer is on this computer already.
   if (tab?.state !== "connected" || !tab.path || (!from && !tab.hostId)) return null;
   return { tabId: tab.id, folder: el.closest<HTMLElement>("[data-folder]")?.dataset.folder ?? null };
 }
@@ -69,7 +70,7 @@ const FAR_ENOUGH = 5;
 
 /**
  * Follows the pointer from a file to where it is let go. The browser's own drag and drop is not
- * available for this, because the window uses it for files from the Finder.
+ * available for this, because the window uses it for files from the Finder or File Explorer.
  */
 export function carry(e: PointerEvent, from: Tab, names: () => string[], done: (to: Tab, folder: string | null) => void) {
   if (e.button !== 0) return;

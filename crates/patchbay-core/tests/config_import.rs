@@ -24,7 +24,7 @@ impl Platform for Quiet {
 }
 
 fn core(dir: &Path) -> Arc<Core> {
-    let paths = Paths { home: dir.into(), ssh_dir: dir.join(".ssh"), data_dir: dir.join("data"), system_known_hosts: vec![] };
+    let paths = Paths { home: dir.into(), ssh_dir: dir.join(".ssh"), data_dir: dir.join("data"), downloads: dir.join("Downloads"), system_known_hosts: vec![] };
     Core::new(paths, Arc::new(MemoryStore::default()), Agent::default(), Arc::new(Quiet)).unwrap()
 }
 

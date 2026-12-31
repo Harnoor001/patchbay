@@ -2,6 +2,8 @@
 //! behind [`Core`]. The desktop shell and the test bridge are both thin layers over
 //! [`rpc::call`] and [`Core::open_session`].
 
+#[cfg(windows)]
+mod acl;
 pub mod agent;
 pub mod backup;
 pub mod containers;
@@ -11,6 +13,8 @@ pub mod error;
 pub mod external;
 pub mod files;
 pub mod import;
+#[cfg(windows)]
+mod job;
 pub mod keys;
 pub mod known_hosts;
 pub mod model;

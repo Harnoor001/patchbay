@@ -1,7 +1,7 @@
 //! Programs with windows that run on the server and show up here, through X11.
 //!
 //! The server is given a made-up password for the display. When a program connects, that password is
-//! checked and swapped for the real one, so the real one never leaves this Mac.
+//! checked and swapped for the real one, so the real one never leaves this computer.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -9,7 +9,9 @@ use std::time::Duration;
 use russh::client::Msg;
 use russh::Channel;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpStream, UnixStream};
+use tokio::net::TcpStream;
+#[cfg(unix)]
+use tokio::net::UnixStream;
 
 pub const PROTOCOL: &str = "MIT-MAGIC-COOKIE-1";
 /// A program says who it is right away. One that does not is let go.
@@ -17,8 +19,9 @@ const PATIENCE: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Place {
+    #[cfg(unix)]
     Socket(PathBuf),
-    /// Another program's display on this Mac, such as one from a different ssh.
+    /// Another program's display on this computer, such as one from a different ssh.
     Port(u16),
 }
 
@@ -37,23 +40,36 @@ impl Display {
         let (host, rest) = value.rsplit_once(':')?;
         let number = rest.split('.').next()?;
         let n: u16 = number.parse().ok()?;
-        let place = if host.starts_with('/') {
-            // The socket is named after the whole value, but some versions leave the number out.
-            let whole = PathBuf::from(format!("{host}:{number}"));
-            Place::Socket(if whole.exists() { whole } else { host.into() })
-        } else if host.is_empty() || host == "unix" {
-            Place::Socket(format!("/tmp/.X11-unix/X{n}").into())
-        } else if matches!(host, "localhost" | "127.0.0.1") {
-            Place::Port(n.checked_add(6000)?)
-        } else {
-            return None;
+        let place = match host {
+            #[cfg(unix)]
+            _ if host.starts_with('/') => {
+                // The socket is named after the whole value, but some versions leave the number out.
+                let whole = PathBuf::from(format!("{host}:{number}"));
+                Place::Socket(if whole.exists() { whole } else { host.into() })
+            }
+            #[cfg(unix)]
+            "" | "unix" => Place::Socket(format!("/tmp/.X11-unix/X{n}").into()),
+            // X servers for Windows have no sockets, so there the short form means a port as well.
+            #[cfg(windows)]
+            "" => Place::Port(n.checked_add(6000)?),
+            "localhost" | "127.0.0.1" => Place::Port(n.checked_add(6000)?),
+            _ => return None,
         };
         Some(Self { place, number: number.into(), authority })
     }
 
     pub fn from_env() -> Option<Self> {
         let authority = std::env::var_os("XAUTHORITY").map(PathBuf::from).or_else(|| std::env::home_dir().map(|h| h.join(".Xauthority")));
-        Self::parse(&std::env::var("DISPLAY").ok()?, authority)
+        match std::env::var("DISPLAY") {
+            Ok(v) => Self::parse(&v, authority),
+            // Those for Windows do not set it. They are the first display unless told otherwise.
+            Err(_) if cfg!(windows) => {
+                let first = std::net::SocketAddr::from(([127, 0, 0, 1], 6000));
+                std::net::TcpStream::connect_timeout(&first, Duration::from_millis(300)).ok()?;
+                Self::parse("localhost:0", authority)
+            }
+            Err(_) => None,
+        }
     }
 
     fn cookie(&self) -> Option<Vec<u8>> {
@@ -128,6 +144,7 @@ impl Forward {
         let Ok(Some(head)) = tokio::time::timeout(PATIENCE, hello).await else { return };
         let hello = greeting(&head, self.display.cookie());
         match &self.display.place {
+            #[cfg(unix)]
             Place::Socket(p) => join(UnixStream::connect(p).await, program, &hello).await,
             Place::Port(n) => join(TcpStream::connect(("127.0.0.1", *n)).await, program, &hello).await,
         }
@@ -185,9 +202,14 @@ mod tests {
     #[test]
     fn displays_and_their_passwords() {
         let at = |v: &str| Display::parse(v, None).map(|d| (d.place, d.number));
+        #[cfg(windows)]
+        assert_eq!(at(":1.0"), Some((Place::Port(6001), "1".into())));
+        #[cfg(unix)]
         assert_eq!(at(":0"), Some((Place::Socket("/tmp/.X11-unix/X0".into()), "0".into())));
+        #[cfg(unix)]
         assert_eq!(at("unix:3.1"), Some((Place::Socket("/tmp/.X11-unix/X3".into()), "3".into())));
         assert_eq!(at("localhost:10.0"), Some((Place::Port(6010), "10".into())));
+        #[cfg(unix)]
         assert_eq!(at("/nowhere/org.xquartz:0"), Some((Place::Socket("/nowhere/org.xquartz".into()), "0".into())));
         for bad in ["", "0", ":", ":x", "other.example.org:0", "localhost:60000"] {
             assert_eq!(at(bad), None, "{bad}");

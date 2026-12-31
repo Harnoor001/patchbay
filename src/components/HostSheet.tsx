@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AUTH_LABEL, ENCRYPTION_LABEL, PROTOCOL_LABEL, USUAL_PORTS, address, allTags, isFtp, isSsh, portName, usualPort } from "../lib/hosts";
 import { asError, ipc } from "../lib/ipc";
+import { COMPUTER, VAULT, baseName, isWindows } from "../lib/platform";
 import { parsePasted } from "../lib/sshCommand";
 import { refresh, set, toast, uid, useStore } from "../lib/store";
 import type { AppError, AuthMethod, ConnectionInfo, Encryption, Host, Jump, Line, Profile, Protocol, Question, SerialPort, SessionEvent } from "../lib/types";
@@ -95,7 +96,7 @@ function Form({ original, startOn, passwordsFirst }: { original: Host | null; st
     // Without a port in it, `ada@example.edu` is taken for SSH.
     const port = x.port === 22 && protocol !== "ssh" && !text.includes(":22") ? usual : (x.port ?? (protocol !== p.protocol ? usual : undefined));
     if (x.password) setPasswords((o) => ({ ...o, [p.id]: x.password! }));
-    const key = x.identityFile && keys.find((k) => k.privatePath?.endsWith(`/${x.identityFile!.split("/").at(-1)}`));
+    const key = x.identityFile && keys.find((k) => k.privatePath && baseName(k.privatePath) === baseName(x.identityFile!));
     editProfile({
       protocol,
       encryption,
@@ -170,7 +171,7 @@ function Form({ original, startOn, passwordsFirst }: { original: Host | null; st
     return n;
   };
   const sudoField = (
-    <Field label="Password for sudo" hint={sudo[p.id] ? "Will be saved in Keychain." : p.hasSavedSudo ? "Saved in Keychain. Type a new one to replace it." : "Only if sudo wants another one than the password above."} wide>
+    <Field label="Password for sudo" hint={sudo[p.id] ? `Will be saved in ${VAULT}.` : p.hasSavedSudo ? `Saved in ${VAULT}. Type a new one to replace it.` : "Only if sudo wants another one than the password above."} wide>
       {(id, d) => (
         <div className="row nowrap">
           <SecretInput id={id} describedBy={d} value={sudo[p.id] ?? ""} placeholder={p.hasSavedSudo && sudo[p.id] === undefined ? "Saved" : "Same as the password"} onChange={(v) => setSudo((o) => forget(o, v))} />
@@ -180,7 +181,7 @@ function Form({ original, startOn, passwordsFirst }: { original: Host | null; st
     </Field>
   );
   const passwordField = (
-    <Field label="Password" hint={passwords[p.id] ? "Will be saved in Keychain." : p.hasSavedPassword ? "A password is saved in Keychain. Type a new one to replace it." : ftp ? "Leave empty to be asked each time." : !ssh ? `Optional. One click enters it where the ${p.protocol === "serial" ? "equipment" : "server"} asks.` : p.auth === "password" ? "Leave empty to be asked each time." : "Optional. One click enters it where sudo asks. Also used to sign in if the key is not accepted."} wide>
+    <Field label="Password" hint={passwords[p.id] ? `Will be saved in ${VAULT}.` : p.hasSavedPassword ? `A password is saved in ${VAULT}. Type a new one to replace it.` : ftp ? "Leave empty to be asked each time." : !ssh ? `Optional. One click enters it where the ${p.protocol === "serial" ? "equipment" : "server"} asks.` : p.auth === "password" ? "Leave empty to be asked each time." : "Optional. One click enters it where sudo asks. Also used to sign in if the key is not accepted."} wide>
       {(id, d) => (
         <div className="row nowrap">
           <SecretInput id={id} describedBy={d} value={passwords[p.id] ?? ""} placeholder={p.hasSavedPassword && passwords[p.id] === undefined ? "Saved" : ""} onChange={(v) => { setTest(null); setPasswords((o) => forget(o, v)); }} />
@@ -324,11 +325,11 @@ function Form({ original, startOn, passwordsFirst }: { original: Host | null; st
                   </Check>
                   <Check checked={p.advanced.forwardX11} onChange={(forwardX11) => editAdvanced({ forwardX11 })}>
                     Show windows of programs on this server
-                    <small>Plots, editors and other X11 programs open here, with the free XQuartz app. A program on the server can also see and use your other XQuartz windows while you are connected.</small>
+                    <small>Plots, editors and other X11 programs open here, with {isWindows ? "an X server such as the free VcXsrv running on this PC" : "the free XQuartz app"}. A program on the server can also see and use your other {isWindows ? "windows there" : "XQuartz windows"} while you are connected.</small>
                   </Check>
                 </div>
                 {!p.jumps.length && (
-                  <Field label="Proxy command" hint="Runs on this Mac to reach the server, such as cloudflared. You are asked before it runs the first time. %h and %p stand for the address and port." wide>
+                  <Field label="Proxy command" hint={`Runs on this ${COMPUTER} to reach the server, such as cloudflared. You are asked before it runs the first time. %h and %p stand for the address and port.`} wide>
                     {(id, d) => <input id={id} aria-describedby={d} className="input mono" value={p.proxyCommand} placeholder="cloudflared access ssh --hostname %h" spellCheck={false} onChange={(e) => editProfile({ proxyCommand: e.target.value })} />}
                   </Field>
                 )}
@@ -389,7 +390,7 @@ function Form({ original, startOn, passwordsFirst }: { original: Host | null; st
 
 const SPEEDS = [9600, 19_200, 38_400, 57_600, 115_200, 230_400, 460_800, 921_600];
 
-/** The serial ports of this Mac. One that is plugged in while this is open appears by itself. */
+/** The serial ports of this computer. One that is plugged in while this is open appears by itself. */
 function PortPicker({ value, onChange }: { value: string; onChange: (path: string) => void }) {
   const [ports, setPorts] = useState<SerialPort[] | null>(null);
   const [typing, setTyping] = useState(false);
@@ -416,10 +417,10 @@ function PortPicker({ value, onChange }: { value: string; onChange: (path: strin
   const usb = ports?.some((x) => x.name);
   if (typing) {
     return (
-      <Field label="Port" hint="Its path on this Mac, such as /dev/cu.usbserial-110." wide>
+      <Field label="Port" hint={isWindows ? "Its name in Device Manager, such as COM3." : "Its path on this Mac, such as /dev/cu.usbserial-110."} wide>
         {(id, d) => (
           <div className="row nowrap">
-            <input id={id} aria-describedby={d} className="input mono" autoFocus value={value} placeholder="/dev/cu.usbserial-110" spellCheck={false} autoCapitalize="off" autoCorrect="off" onChange={(e) => onChange(e.target.value)} />
+            <input id={id} aria-describedby={d} className="input mono" autoFocus value={value} placeholder={isWindows ? "COM3" : "/dev/cu.usbserial-110"} spellCheck={false} autoCapitalize="off" autoCorrect="off" onChange={(e) => onChange(e.target.value)} />
             <Button onClick={() => setTyping(false)}>Show the list</Button>
           </div>
         )}

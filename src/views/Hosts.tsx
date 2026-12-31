@@ -12,6 +12,7 @@ import { AUTH_LABEL, type Filters, NO_FILTERS, PROTOCOL_LABEL, STATUS_LABEL, typ
 import { ipc } from "../lib/ipc";
 import { advice } from "../lib/keyAdvice";
 import { lookToday } from "../components/updates";
+import { COMPUTER } from "../lib/platform";
 import { attempt, choose, liveHosts, refresh, saveSettings, set, tidy, useStore } from "../lib/store";
 import type { AuthMethod, Host, Key, Probe, Profile, Workspace } from "../lib/types";
 import { PromptCard } from "../components/Connecting";
@@ -119,7 +120,7 @@ export function Hosts() {
           !snap.hosts.length ? (
             <div className="nothing">
               <h1>No hosts yet</h1>
-              <p>Add a server by its address, or paste an ssh command you already use into the address field. Your keys stay on this Mac.</p>
+              <p>Add a server by its address, or paste an ssh command you already use into the address field. Your keys stay on this {COMPUTER}.</p>
               <div className="row">
                 <Button tone="primary" onClick={() => set({ sheet: { host: null } })}>New host</Button>
                 {!snap.keys.length && <Button onClick={() => set({ view: "keys", keyDialog: "generate" })}>Generate a key</Button>}
@@ -214,7 +215,7 @@ function Details({ h, status, onOpen }: { h: Host; status: Status; onOpen: () =>
             {name} <Icon name="down" size={13} />
           </MenuButton>
           {key && <small>{keyType(key)}, {tidy(key.privatePath ?? key.publicPath) || "in the SSH agent"}</small>}
-          {missing && key && <small className="bad">The private key is not on this Mac.</small>}
+          {missing && key && <small className="bad">The private key is not on this {COMPUTER}.</small>}
         </Fact>}
         <Fact name="Password">
           {guest ? "Not needed, signs in as a guest" : p.hasSavedPassword ? <Secret what={{ of: "login", hostId: h.id, profileId: p.id }} name={`password of ${h.name}`} /> : <Add h={h} />}

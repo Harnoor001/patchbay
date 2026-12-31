@@ -11,6 +11,7 @@ use patchbay_core::model::*;
 use patchbay_core::secrets::{password_account, secret_for_tests as secret};
 use patchbay_core::session::Event;
 use patchbay_core::session::files::{Kind, Listing, State, Transfer};
+use patchbay_core::session::here::shown;
 use patchbay_core::session::prompt::{Answer, Question};
 use patchbay_core::{AppError, Code, rpc};
 use serde_json::{Value, json};
@@ -147,22 +148,24 @@ async fn there_and_back(at: (u16, Encryption)) {
         l.core.paths.home.join("Documents").canonicalize().unwrap()
     });
     l.os.yes.store(true, std::sync::atomic::Ordering::Relaxed);
-    let t = copy(&l, &s, &mac, &[&format!("{dir}/src")], docs.to_str().unwrap(), "ask").await;
+    let t = copy(&l, &s, &mac, &[&format!("{dir}/src")], &shown(&docs).unwrap(), "ask").await;
     assert_eq!((t.state, t.files, t.done, t.total), (State::Done, 48, t.total, t.total), "{name}: {t:?}");
     let there = docs.join("src");
     assert_eq!(std::fs::metadata(there.join("plain.txt")).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs(), 1_706_933_106, "{name}: to the second");
     assert_eq!(std::fs::metadata(there.join("big.bin")).unwrap().len(), 3_000_000);
-    let t = copy(&l, &mac, &s, &[there.to_str().unwrap()], &format!("{dir}/links"), "ask").await;
+    let t = copy(&l, &mac, &s, &[&shown(&there).unwrap()], &format!("{dir}/links"), "ask").await;
     assert_eq!((t.state, t.files), (State::Done, 48), "{name}: {t:?}");
     let (a, b) = (run(&l, &ssh, &format!("cd {dir}/src && {SUMS}")).await, run(&l, &ssh, &format!("cd {dir}/links/src && {SUMS}")).await);
+    // Windows does not have all of these names, and gives the nearest that it has.
+    let a = if cfg!(windows) { a.replace(['"', '*'], "_") } else { a };
     assert!(a.lines().count() == 51 && a == b, "{name}: {a}\n{b}");
-    assert_eq!(run(&l, &ssh, &format!("cd {dir}/links/src && stat -c '%a %Y' plain.txt; find . -name '.*part*' -o -name '*-old'")).await, "640 1706933106\n", "{name}");
+    assert_eq!(run(&l, &ssh, &format!("cd {dir}/links/src && stat -c '%a %Y' plain.txt; find . -name '.*part*' -o -name '*-old'")).await, if cfg!(windows) { "644 1706933106\n" } else { "640 1706933106\n" }, "{name}");
 
     // Asked first, then replaced, and what a link leads to is replaced without losing the link.
     std::fs::write(there.join("to-file"), "changed").unwrap();
-    let args = json!({ "id": mac.id, "to": s.id, "paths": [there.join("to-file")], "dir": format!("{dir}/links"), "onConflict": "ask" });
+    let args = json!({ "id": mac.id, "to": s.id, "paths": [shown(&there.join("to-file")).unwrap()], "dir": format!("{dir}/links"), "onConflict": "ask" });
     assert_eq!(call(&l, "files_copy", args).await.unwrap()["conflicts"], json!(["to-file"]), "{name}");
-    let t = copy(&l, &mac, &s, &[there.join("to-file").to_str().unwrap()], &format!("{dir}/links"), "replace").await;
+    let t = copy(&l, &mac, &s, &[&shown(&there.join("to-file")).unwrap()], &format!("{dir}/links"), "replace").await;
     assert_eq!(t.state, State::Done, "{name}: {t:?}");
     assert_eq!(run(&l, &ssh, &format!("cd {dir}/links && cat file && readlink to-file && ls -A")).await.matches("part").count(), 0);
     assert_eq!(run(&l, &ssh, &format!("cd {dir}/links && cat file && readlink to-file")).await, "changedfile\n", "{name}");
@@ -417,7 +420,7 @@ async fn stopping_editing_and_hanging_up() {
     run(&l, &ssh, &format!("mkdir {dir} && echo one > {dir}/note.txt")).await;
     let big = l.core.paths.home.join("big");
     std::fs::File::create(&big).unwrap().set_len(3_000_000_000).unwrap();
-    let r = call(&l, "files_copy", json!({ "id": mac.id, "to": s.id, "paths": [&big], "dir": dir, "onConflict": "ask" })).await.unwrap();
+    let r = call(&l, "files_copy", json!({ "id": mac.id, "to": s.id, "paths": [shown(&big).unwrap()], "dir": dir, "onConflict": "ask" })).await.unwrap();
     let id = r["transfer"].as_str().unwrap().to_string();
     s.until("it to be under way", |e, _| e.iter().any(|e| matches!(e, Event::Transfer { transfer } if transfer.done > 0)).then_some(())).await;
     // Looking around goes on meanwhile.
@@ -450,7 +453,7 @@ async fn stopping_editing_and_hanging_up() {
     // tests are busy with the others.
     assert_eq!(run(&l, &ssh, "pkill -u tester -P $(cat /run/proftpd-2307.pid) && echo gone; sleep 0.3").await, "gone\n");
     assert_eq!(list(&l, &s, &dir).await.entries.len(), 1);
-    let t = copy(&l, &s, &mac, &[&path], l.core.paths.home.to_str().unwrap(), "ask").await;
+    let t = copy(&l, &s, &mac, &[&path], &shown(&l.core.paths.home).unwrap(), "ask").await;
     assert_eq!(t.state, State::Done, "{t:?}");
     run(&l, &ssh, &format!("rm -r {dir}")).await;
     l.core.close_all().await;

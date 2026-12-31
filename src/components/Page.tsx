@@ -1,5 +1,6 @@
 import { type CSSProperties, type KeyboardEvent as ReactKeyEvent, type MouseEvent, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { Cursor, type CursorState } from "./Cursor";
+import { isMac } from "../lib/platform";
 import { cx } from "./ui";
 
 export interface Name {
@@ -184,7 +185,7 @@ function useKeys({ ids, chosen, onChoose, onOpen, field, find }: { ids: string[]
       const t = e.target as HTMLElement;
       const finding = t === field.current;
       if (e.defaultPrevented || document.querySelector("dialog[open], .menu") || (!finding && t.closest("input, textarea, select"))) return;
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f" && !e.shiftKey && field.current) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f" && (!isMac || !e.shiftKey) && field.current) {
         e.preventDefault();
         field.current.focus();
         return field.current.select();

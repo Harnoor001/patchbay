@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use common::*;
 use patchbay_core::Code;
+#[cfg(unix)]
 use patchbay_core::agent::Agent;
 use patchbay_core::core::TestRequest;
 use patchbay_core::model::*;
@@ -411,6 +412,7 @@ async fn startup_command_and_environment() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs e2e/sshd"]
+#[cfg(unix)] // Windows' agent is a system service, so there is no way to start one just for a test.
 async fn the_agent() {
     let d = tempfile::tempdir().unwrap();
     let sock = d.path().join("a");
@@ -463,7 +465,7 @@ async fn testing_before_saving() {
     assert_eq!(l.core.test_connection(req(&p, "x"), rec(Box::new(trust))).await.unwrap_err().code, Code::Invalid);
 }
 
-/// What iTerm or Terminal would run, run here by the same `/bin/sh`.
+/// What iTerm or Terminal would run, run here by the same `/bin/sh`. On Windows, what Command Prompt would.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs e2e/sshd"]
 async fn another_terminal_app_reaches_the_same_place() {
@@ -471,7 +473,10 @@ async fn another_terminal_app_reaches_the_same_place() {
     let gate = l.host(l.profile(2201, Some("id_ed25519")));
     let mut p = l.profile(2299, Some("lab_ecdsa"));
     p.jumps = vec![Jump::Host { host_id: gate.id.clone(), profile_id: None }];
-    p.advanced.env = vec![EnvVar { name: "PATCHBAY_TEST".into(), value: "100% \"$(id)\" \\ ok".into() }, EnvVar { name: "PATCHBAY_TWO".into(), value: "second".into() }];
+    // Windows' ssh keeps the doubled `%` that newer versions turn back into one, so it is refused there.
+    let percent = if cfg!(windows) { "" } else { "%" };
+    let odd_value = format!("100{percent} \"$(id)\" \\ ok");
+    p.advanced.env = vec![EnvVar { name: "PATCHBAY_TEST".into(), value: odd_value.clone() }, EnvVar { name: "PATCHBAY_TWO".into(), value: "second".into() }];
     p.advanced.startup_command = "echo \"[$PATCHBAY_TEST|$PATCHBAY_TWO|$SSH_CONNECTION]\"\nexit 5".into();
     let h = l.host(p);
     // Trust both servers first. The other terminal shares the same known_hosts.
@@ -480,16 +485,36 @@ async fn another_terminal_app_reaches_the_same_place() {
     let launch = OPENED.lock().unwrap().clone().unwrap();
     let text = std::fs::read_to_string(&launch).unwrap() + &std::fs::read_to_string(launch.with_extension("conf")).unwrap();
     assert!(!text.contains("PRIVATE"));
-    let out = tokio::time::timeout(Duration::from_secs(20), tokio::process::Command::new("/bin/sh").arg(&launch).env("TERM", "xterm").stdin(std::process::Stdio::null()).output())
+    #[cfg(unix)]
+    let run = {
+        let mut c = Command::new("/bin/sh");
+        c.arg(&launch);
+        c
+    };
+    #[cfg(windows)]
+    let run = {
+        use patchbay_core::external::windows::{Shell, command, ssh};
+        use std::os::windows::process::CommandExt;
+        let mut c = command(Shell::CommandPrompt, &Shell::CommandPrompt.program().unwrap(), &ssh().unwrap(), &launch);
+        c.creation_flags(0); // In this window, so the output can be read.
+        c
+    };
+    let mut run = tokio::process::Command::from(run);
+    let out = tokio::time::timeout(Duration::from_secs(20), run.env("TERM", "xterm").stdin(std::process::Stdio::null()).output())
         .await
         .unwrap()
         .unwrap();
     let said = String::from_utf8_lossy(&out.stdout);
-    assert!(said.contains("[100% \"$(id)\" \\ ok|second|"), "{said}\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(said.contains(&format!("[{odd_value}|second|")), "{said}\n{}", String::from_utf8_lossy(&out.stderr));
     assert!(said.contains(" 2299]"), "{said}");
     assert_eq!(out.status.code(), Some(5));
     let mut odd = l.profile(2201, Some("id_ed25519"));
     odd.advanced.env = vec![EnvVar { name: "PATCHBAY_X".into(), value: "${HOME}".into() }];
     assert!(l.core.open_external("t", &l.host(odd).id, None, None).await.is_err(), "ssh would expand this one");
+    if cfg!(windows) {
+        let mut odd = l.profile(2201, Some("id_ed25519"));
+        odd.advanced.env = vec![EnvVar { name: "PATCHBAY_X".into(), value: "100%".into() }];
+        assert!(l.core.open_external("t", &l.host(odd).id, None, None).await.is_err());
+    }
     assert!(l.core.open_external("not-installed", &h.id, None, None).await.is_err());
 }

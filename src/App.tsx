@@ -9,6 +9,7 @@ import { CORDS } from "./lib/cords";
 import { listAt, upload, within } from "./lib/copies";
 import { list, plural } from "./lib/format";
 import { ipc } from "./lib/ipc";
+import { commandFor } from "./lib/platform";
 import { type View, choose, get, go, openSessions, saveSettings, set, toast, toastError, useStore } from "./lib/store";
 import { nextSize } from "./lib/sizes";
 import { openPorts } from "./lib/tasks";
@@ -108,37 +109,19 @@ function run(id: string) {
   COMMANDS[id]?.();
 }
 
-const KEYS: Record<string, string> = {
-  k: "palette", t: "palette", d: "split-right", n: "new-host", ",": "settings", w: "close-tab", r: "reconnect", f: "find", enter: "enter-password",
-  "=": "zoom-in", "+": "zoom-in", "-": "zoom-out", "0": "zoom-reset", "]": "next-pane", "[": "previous-pane",
-};
-const SHIFTED: Record<string, string> = {
-  n: "new-key", t: "local", d: "split-down", f: "files", i: "server", "]": "next-tab", "[": "previous-tab", "}": "next-tab", "{": "previous-tab", "+": "zoom-in",
-};
-
 function shortcut(e: KeyboardEvent) {
-  const mac = navigator.platform.startsWith("Mac");
-  if (e.ctrlKey && e.key === "Tab") {
-    e.preventDefault();
-    return run(e.shiftKey ? "previous-tab" : "next-tab");
-  }
-  // On other systems Ctrl belongs to the shell, so the app uses Ctrl+Shift.
-  if (mac ? !e.metaKey || e.ctrlKey : !(e.ctrlKey && e.shiftKey)) return;
-  if (/^[1-9]$/.test(e.key)) {
-    const g = get().groups[Number(e.key) - 1];
-    if (g) {
-      e.preventDefault();
-      showTab(g.front);
-    }
-    return;
-  }
-  // With Option held, the key itself says more than the letter it makes.
-  const key = e.altKey ? e.code.replace(/^Key/, "").toLowerCase() : e.key.toLowerCase();
-  const id = e.altKey ? { i: "type-in-all" }[key] : (mac && e.shiftKey ? SHIFTED : KEYS)[key];
+  const id = commandFor(e);
   if (!id || (id === "find" && get().view !== "sessions" && get().view !== "files")) return;
   if (id === "enter-password" && !(get().view === "sessions" && get().tabs.find((t) => t.id === get().activeTab)?.asks)) return;
-  e.preventDefault();
-  run(id);
+  if (!id.startsWith("tab-")) {
+    e.preventDefault();
+    return run(id);
+  }
+  const g = get().groups[Number(id.slice(4)) - 1];
+  if (g) {
+    e.preventDefault();
+    showTab(g.front);
+  }
 }
 
 function useTheme() {
@@ -177,7 +160,7 @@ export function App() {
     const quiet = (e: MouseEvent) => !(e.target as HTMLElement).closest("input, textarea") && e.preventDefault();
     addEventListener("contextmenu", quiet);
     ipc.on("menu", ((id: string) => run(id)) as never);
-    // Files from the Finder. In a tab they go to its list of files wherever they are let go.
+    // Files from the Finder or File Explorer. In a tab they go to its list of files wherever they are let go.
     const landing = (at?: { x: number; y: number } | null) => {
       const fallback = dropTarget();
       return (at && listAt(at.x, at.y, null)) || (fallback ? { tabId: fallback.id, folder: null } : null);
